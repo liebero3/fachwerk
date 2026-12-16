@@ -12,9 +12,15 @@ erDiagram
     PLANSTAND ||--o{ BEDARF : &quot;enthaelt&quot;
     PLANSTAND ||--o{ EINSATZ : &quot;enthaelt&quot;
     PLANSTAND ||--o{ JAHRGANGSGERUEST : &quot;enthaelt&quot;
-    PLANSTAND ||--o{ EINGANGSPROGNOSE : &quot;enthaelt&quot;
     PLANSTAND ||--o{ LERNGRUPPE : &quot;enthaelt&quot;
     PLANSTAND ||--o{ FACHRAHMEN : &quot;enthaelt&quot;
+    PLANSTAND ||--o{ FACHSCHAFTSSTATUS : &quot;enthaelt&quot;
+    PROGNOSESZENARIO ||--o{ EINGANGSPROGNOSE : &quot;enthaelt&quot;
+    FACH |o--o{ QUALIFIKATION : &quot;bezieht sich auf&quot;
+    FACH |o--o{ AUFGABE : &quot;gehoert zu&quot;
+    FACH ||--o{ FACHRAHMEN : &quot;hat Rahmen in&quot;
+    FACH ||--o{ FACHSCHAFTSSTATUS : &quot;hat Status in&quot;
+    FACH |o--o{ WUNSCH : &quot;ist gewuenscht in&quot;
     PERSON ||--o{ KAPAZITAET : &quot;hat je Planstand&quot;
     PERSON ||--o{ PERSON_QUALIFIKATION : &quot;besitzt&quot;
     QUALIFIKATION ||--o{ PERSON_QUALIFIKATION : &quot;wird nachgewiesen durch&quot;

@@ -60,7 +60,7 @@ Auch das ist Plan und noch nicht gebaut.
 
 Fachwerk soll eine Website werden, die nur im Verwaltungsnetz der Schule erreichbar ist, also in dem abgeschirmten Netz, in dem auch die Schulverwaltungssoftware läuft. Aus dem Internet wäre sie nicht zu sehen.
 
-Namen, Fächer, Stundenumfang und Unterrichtseinsatz soll niemand doppelt pflegen müssen. Das Werkzeug liest sie aus dem SVWS-Server, der Schulverwaltungssoftware des Landes, mit der auch SchILD-NRW 3 arbeitet. Von Hand kommt nur hinzu, was dort nicht steht, vor allem der Aufgabenkatalog und die Wünsche der Lehrkräfte.
+Namen, Fächer, Stundenumfang und Unterrichtseinsatz soll niemand doppelt pflegen müssen. Das Werkzeug liest sie standardmäßig aus einer SVWS-SQLite-Sicherung ein (perspektivisch auch direkt vom SVWS-Server, der Datenbank hinter SchILD-NRW 3). Von Hand kommt nur hinzu, was dort nicht steht, vor allem der Aufgabenkatalog und die Wünsche der Lehrkräfte.
 
 Für die Unterrichtsverteilung ist dieser Ablauf vorgesehen: Die Lehrkräfte geben ihre Einsatzwünsche an, die Fachschaften schlagen vor, wer welche Lerngruppe übernimmt, und das Werkzeug zeigt, wo die Vorschläge der Fächer nicht zusammenpassen. Es rechnet keine Verteilung aus und schlägt niemanden für eine Aufgabe vor. Die Entscheidung bleibt bei der Schulleitung. Offen ist noch, auf welchem Weg Lehrkräfte ihre Angaben eingeben, denn das Verwaltungsnetz erreichen sie nicht von jedem Arbeitsplatz aus.
 
