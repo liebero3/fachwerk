@@ -22,6 +22,7 @@ Wer eine Schule leitet oder an der Unterrichtsverteilung mitarbeitet, kennt dies
 - Welche Aufgabe hängt an einer einzigen Person?
 - Wer möchte eine Aufgabe übernehmen, wer möchte eine abgeben?
 - Was ändert sich, wenn zwei Lehrkräfte Lerngruppen tauschen?
+- Was bedeutet es für jedes Fach, wenn wir von drei auf vier Eingangsklassen wechseln, bis hinauf in die Oberstufe?
 
 Die Antworten stecken heute meist in mehreren Listen, die nebeneinander gepflegt werden: in der Übersicht des Kollegiums mit Fächern und Stunden, in den Unterlagen zu Einsätzen und Wünschen der einzelnen Lehrkräfte, im Geschäftsverteilungsplan. Diese Listen sagen, wer da ist und wer was macht. Sie sagen nicht, wie viel von einer Aufgabe die Schule eigentlich braucht. Deshalb sieht man an ihnen nicht, wo etwas fehlt, jedenfalls nicht rechtzeitig.
 
@@ -30,6 +31,8 @@ Die Antworten stecken heute meist in mehreren Listen, die nebeneinander gepflegt
 Fachwerk geht von den Aufgaben aus und nicht von den Personen. In einem Aufgabenkatalog steht alles, was an der Schule zu tun ist: der Unterricht in jedem Fach und jeder Stufe, die Funktionen, die Beauftragungen, die Vorhaben aus dem Schulprogramm. Bei jeder Aufgabe steht, wie viel davon gebraucht wird und wer sie trägt, tragen darf oder tragen möchte.
 
 So fällt auf, wo Bedarf und Besetzung nicht zusammenpassen, heute und in den kommenden Jahren. Und wer eine Umbesetzung erwägt, kann sie vorab durchrechnen und sehen, was sie an anderer Stelle auslöst.
+
+Das Werkzeug gibt dabei Übersicht und trifft keine Entscheidung. Es schlägt niemanden für eine Aufgabe vor und formuliert keine Ausschreibung. Es zeigt, was ist, was fehlt und was eine Änderung nach sich zieht, damit die Schulleitung entscheiden kann.
 
 ## Ein Beispiel
 

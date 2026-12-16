@@ -12,7 +12,7 @@ Drei Werkzeuge der Personalplanung an Schulen, das Personaltableau, das Portfoli
 | Portfolio | **tut** und **will** (Einsatz, Wunsch) |
 | Kompetenzmatrix | **steht wie** (Kompetenz, Engagement) |
 
-In allen dreien fehlt die Aufgabe als eigener Gegenstand und damit das Soll. Das Gesamtwerkzeug stellt deshalb einen Aufgabenkatalog der Schule in die Mitte: Unterricht je Fach und Stufe, Funktionen, Beauftragungen, Vorhaben aus dem Schulprogramm. An jeder Aufgabe hängen der Bedarf aus Stundentafel oder Schulprogramm und die Personen, die sie tragen, tragen dürfen oder tragen möchten. Tableau und Portfolio werden daraus erzeugt und nicht mehr gepflegt. Stammdaten und Unterrichtseinsatz kommen aus SchILD. Das Werkzeug ist eine Website im Verwaltungsnetz der Schule.
+In allen dreien fehlt die Aufgabe als eigener Gegenstand und damit das Soll. Das Gesamtwerkzeug stellt deshalb einen Aufgabenkatalog der Schule in die Mitte: Unterricht je Fach und Stufe, Funktionen, Beauftragungen, Vorhaben aus dem Schulprogramm. An jeder Aufgabe hängen der Bedarf aus Stundentafel oder Schulprogramm und die Personen, die sie tragen, tragen dürfen oder tragen möchten. Tableau und Portfolio werden daraus erzeugt und nicht mehr gepflegt. Stammdaten und Unterrichtseinsatz kommen aus SchILD. Das Werkzeug ist eine Website im Verwaltungsnetz der Schule. Es dient vor allem der Unterrichtsverteilung und der Personalplanung über mehrere Jahre. Es gibt der Schulleitung Übersicht und trifft keine Entscheidung.
 
 ## Ein Beispiel
 
@@ -23,7 +23,7 @@ Eine Chemielehrkraft geht in zwei Jahren in den Ruhestand. Das Tableau meldet dr
 - Die Gefahrstoffbeauftragung hängt an dieser einen Person. Niemand sonst hat die Fachkunde.
 - Für die Wettbewerbsbetreuung gibt es zwei Interessierte im Haus.
 
-Daraus folgt das Profil für eine Ausschreibung im Fach Chemie: annähernd eine volle Stelle im Fach, Oberstufe mit Leistungskurs und die Bereitschaft, die Fachkunde Gefahrstoffe zu erwerben. Die Wettbewerbsbetreuung muss nicht hinein, weil sie intern besetzbar ist. Das hält den Bewerberkreis im Mangelfach offen.
+Damit liegt auf dem Tisch, was eine Ausschreibung im Fach Chemie abdecken muss: annähernd eine volle Stelle im Fach, Oberstufe mit Leistungskurs und die Bereitschaft, die Fachkunde Gefahrstoffe zu erwerben. Die Wettbewerbsbetreuung muss nicht hinein, weil sie intern besetzbar ist. Das hält den Bewerberkreis im Mangelfach offen. Rechnet man weiter, zeigt sich auch, was der Wechsel von drei auf vier Eingangsklassen bedeutet: Bis die breiten Jahrgänge in der Oberstufe ankommen, braucht allein Chemie rund 15 Stunden mehr.
 
 ## Unterrichtsverteilung mit den Fachschaften
 
@@ -41,7 +41,7 @@ Die Einstufungen der Kompetenzmatrix kommen nicht in den Datenbestand. Eine Eins
 | Lücken der nächsten zwei bis fünf Jahre werden früh sichtbar | Nur so gut wie die Datenpflege in SchILD, besonders im zweiten Halbjahr |
 | Aufgaben, die an einer einzigen Person hängen, fallen auf | Rechtlich offen: Die VO-DV II nennt weder Vereinbarungen noch Wünsche zu Sonderaufgaben, und Personalentwicklungsplanung ist dort ein Zweck der Schulaufsicht |
 | Wünsche der Lehrkräfte treffen auf offenen Bedarf | Ohne Lehrerrat und Datenschutzbeauftragte nicht einführbar |
-| Das Ausschreibungsprofil ergibt sich aus Daten | Sorge vor Durchleuchtung und vor Neid wegen offen ausgewiesener Anrechnungsstunden |
+| Die Grundlagen für eine Ausschreibung liegen als Daten vor | Sorge vor Durchleuchtung und vor Neid wegen offen ausgewiesener Anrechnungsstunden |
 | Umbesetzungen lassen sich vorab als Variante durchrechnen | Belastung, die nicht im Katalog steht, bleibt unsichtbar |
 | Ein Bestand statt dreier Listen | Die Vorschau ist eine grobe Rechnung und kann genauer wirken, als sie ist |
 | Fachschaften verteilen selbst, und Widersprüche zwischen den Fächern fallen sofort auf | Lehrkräfte erreichen eine Seite im Verwaltungsnetz nicht ohne Weiteres |

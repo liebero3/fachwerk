@@ -5,8 +5,10 @@ Stand 16. Dezember 2026. Reihenfolge nach Abhängigkeit.
 ## A. Dritte Fassung absichern
 
 - [ ] A1. Die neuen Teile gegenlesen: Abschnitt 2.4, Abfrage 5, Abschnitt 7.9 und alle Stellen, die deshalb geändert wurden. Bisher sind nur Rechnungen, Tabellen, Feldnamen und Querverweise maschinell geprüft, ein durchgehendes Lesen der dritten Fassung fehlt.
-- [ ] A2. Unabhängige Kritik der neuen Teile durch ein anderes Modell, wie bei der ersten Fassung. Prüffragen: Trägt der Fachrahmen in der Praxis? Fehlt etwas für eine vollständige Unterrichtsverteilung (Klassenleitungen, Teilzeit, Kooperationskurse, Wechsel zum Halbjahr, Epochenunterricht)? Wo überschneidet sich der Baustein mit dem Modul des SVWS?
+- [ ] A2. Unabhängige Kritik der neuen Teile durch ein anderes Modell, wie bei der ersten Fassung. Prüffragen: Trägt der Fachrahmen in der Praxis? Fehlt etwas für eine vollständige Unterrichtsverteilung (Klassenleitungen, Teilzeit, Kooperationskurse, Wechsel zum Halbjahr, Epochenunterricht)? Wo überschneidet sich der Baustein mit dem Modul des SVWS? Trägt die Hochrechnung bei geänderter Zügigkeit (Abschnitt 5, Abfrage 6), und sind `eingangsprognose` und `uebergang` die richtigen Stellen dafür?
 - [ ] A3. Die Annahmen in den Abschnitten 2.4, 7.3 und 7.9 an einer Schule prüfen: Größe des Kollegiums, Umfang des Geschäftsverteilungsplans, heutiger Weg der Einsatzwünsche, heutiger Aufwand der Unterrichtsverteilung, Vorgaben an die Fachschaften, Zugang der Lehrkräfte zum Verwaltungsnetz. In das Konzept kommen nur verallgemeinerte Ergebnisse.
+
+- [ ] A4. Ziel 6 (Pflichten und Fristen im Blick behalten) an einem Geschäftsverteilungsplan prüfen: Was lässt sich abbilden, was müsste von Hand gepflegt werden, und lohnt das?
 
 ## B. Vom Datenmodell zur Website (weiterhin Konzept)
 
@@ -28,6 +30,7 @@ Stand 16. Dezember 2026. Reihenfolge nach Abhängigkeit.
 ## Bekannte Lücken in der Prüfung
 
 - Die dritte Fassung ist nicht durchgehend gegengelesen und in ihren neuen Teilen nicht unabhängig kritisiert (A1, A2).
+- Der Abschnitt „Wozu das Werkzeug dient“, die Hochrechnung in Abschnitt 5 und Abfrage 6 sind nachgetragen. Die Zahlen sind nachgerechnet, die Regeln hat niemand unabhängig geprüft.
 - ASR A2.2 (Brandschutzhelfer): nur von einem Recherche-Agenten gelesen, eine Gegenprobe gelang nicht.
 - §§ 69 und 70 StrlSchG: nur als Zitat in der RISU-NRW gelesen.
 - Datenschutz-Grundverordnung und § 50 BeamtStG: ohne Nachlesen genannt.
