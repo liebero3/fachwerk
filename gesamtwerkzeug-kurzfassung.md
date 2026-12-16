@@ -27,7 +27,7 @@ Damit liegt auf dem Tisch, was eine Ausschreibung im Fach Chemie abdecken muss: 
 
 ## Unterrichtsverteilung mit den Fachschaften
 
-Die Schulleitung legt fest, wie viele Stunden jede Lehrkraft in welches ihrer Fächer einbringt, gestützt auf deren Wünsche. Jede Fachschaft teilt die Lerngruppen ihres Fachs selbst auf. Das Werkzeug legt die Vorschläge übereinander und zeigt, wo sie nicht aufgehen: offene Lerngruppen, Lehrkräfte über ihrem Stundensoll, Unterricht ohne Lehrbefähigung. Die Entscheidung bleibt bei der Schulleitung.
+Die Schulleitung setzt (optional, mit weicher Toleranz) den Fachrahmen je Lehrkraft, gestützt auf deren Wünsche. Jede Fachschaft teilt die Lerngruppen ihres Fachs in einer strukturierten Vorlage selbst auf; die Schulleitung liest die Formulare ein (die Fachschaften benötigen kein eigenes Schreibrecht). Das Werkzeug legt die Vorschläge übereinander und zeigt, wo sie nicht aufgehen: offene Lerngruppen, Lehrkräfte über ihrem Stundensoll, Unterricht ohne Lehrbefähigung, Schienen- oder Epochenkonflikte. Die Entscheidung bleibt bei der Schulleitung.
 
 ## Was bewusst nicht gespeichert wird
 
