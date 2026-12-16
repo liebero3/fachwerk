@@ -1,0 +1,53 @@
+# Gesamtwerkzeug Personal: Kurzfassung
+
+Stand 16. Dezember 2026. Die ausführliche Fassung mit Datenmodell, Rechnung und Fundstellen steht in `gesamtwerkzeug-hauptentwurf.md`.
+
+## Die Idee
+
+Drei Werkzeuge der Personalplanung an Schulen, das Personaltableau, das Portfolio und die Kompetenzmatrix, beschreiben dieselbe Sache aus drei Richtungen, nämlich das Verhältnis einer Person zu einer Aufgabe.
+
+| Werkzeug | Aussage über Person und Aufgabe |
+| --- | --- |
+| Personaltableau | **darf** (Lehrbefähigung, Stundenumfang) |
+| Portfolio | **tut** und **will** (Einsatz, Wunsch) |
+| Kompetenzmatrix | **steht wie** (Kompetenz, Engagement) |
+
+In allen dreien fehlt die Aufgabe als eigener Gegenstand und damit das Soll. Das Gesamtwerkzeug stellt deshalb einen Aufgabenkatalog der Schule in die Mitte: Unterricht je Fach und Stufe, Funktionen, Beauftragungen, Vorhaben aus dem Schulprogramm. An jeder Aufgabe hängen der Bedarf aus Stundentafel oder Schulprogramm und die Personen, die sie tragen, tragen dürfen oder tragen möchten. Tableau und Portfolio werden daraus erzeugt und nicht mehr gepflegt. Stammdaten und Unterrichtseinsatz kommen aus SchILD. Das Werkzeug ist eine Website im Verwaltungsnetz der Schule.
+
+## Ein Beispiel
+
+Eine Chemielehrkraft geht in zwei Jahren in den Ruhestand. Das Tableau meldet drei Lehrkräfte mit Chemie und 76,5 Pflichtstunden bei 46 Stunden Bedarf, also reichlich. Das Gesamtwerkzeug zeigt mehr:
+
+- Vier Stunden Chemie werden schon heute fachfremd erteilt. Ein Tausch von vier Stunden zwischen zwei Lehrkräften behebt das, ohne dass sich ein anderes Fach oder ein Stundensaldo ändert. Solche Tausche rechnet das Werkzeug vorab als Variante durch.
+- Nach dem Abgang sind 20 Stunden unbesetzt, darunter beide Leistungskurse, und vier weitere werden fachfremd erteilt. Vier der 20 entstehen, weil zwei breitere Jahrgänge aufrücken.
+- Die Gefahrstoffbeauftragung hängt an dieser einen Person. Niemand sonst hat die Fachkunde.
+- Für die Wettbewerbsbetreuung gibt es zwei Interessierte im Haus.
+
+Daraus folgt das Profil für eine Ausschreibung im Fach Chemie: annähernd eine volle Stelle im Fach, Oberstufe mit Leistungskurs und die Bereitschaft, die Fachkunde Gefahrstoffe zu erwerben. Die Wettbewerbsbetreuung muss nicht hinein, weil sie intern besetzbar ist. Das hält den Bewerberkreis im Mangelfach offen.
+
+## Unterrichtsverteilung mit den Fachschaften
+
+Die Schulleitung legt fest, wie viele Stunden jede Lehrkraft in welches ihrer Fächer einbringt, gestützt auf deren Wünsche. Jede Fachschaft teilt die Lerngruppen ihres Fachs selbst auf. Das Werkzeug legt die Vorschläge übereinander und zeigt, wo sie nicht aufgehen: offene Lerngruppen, Lehrkräfte über ihrem Stundensoll, Unterricht ohne Lehrbefähigung. Die Entscheidung bleibt bei der Schulleitung.
+
+## Was bewusst nicht gespeichert wird
+
+Die Einstufungen der Kompetenzmatrix kommen nicht in den Datenbestand. Eine Einschätzung gilt für einen Moment und für eine Aufgabe, und in einer Tabelle wird daraus ein Etikett an der Person. Gespeichert wird nur, was Schulleitung und Lehrkraft gemeinsam vereinbaren. Die Matrix bleibt das Raster für die Vorbereitung des Gesprächs.
+
+## Chancen und Risiken
+
+| Chancen | Risiken und Grenzen |
+| --- | --- |
+| Zeigt die tatsächliche Fachversorgung einschließlich fachfremdem Unterricht | Der Aufgabenkatalog muss erst aufgebaut werden (geschätzt zwei bis drei Arbeitstage) |
+| Lücken der nächsten zwei bis fünf Jahre werden früh sichtbar | Nur so gut wie die Datenpflege in SchILD, besonders im zweiten Halbjahr |
+| Aufgaben, die an einer einzigen Person hängen, fallen auf | Rechtlich offen: Die VO-DV II nennt weder Vereinbarungen noch Wünsche zu Sonderaufgaben, und Personalentwicklungsplanung ist dort ein Zweck der Schulaufsicht |
+| Wünsche der Lehrkräfte treffen auf offenen Bedarf | Ohne Lehrerrat und Datenschutzbeauftragte nicht einführbar |
+| Das Ausschreibungsprofil ergibt sich aus Daten | Sorge vor Durchleuchtung und vor Neid wegen offen ausgewiesener Anrechnungsstunden |
+| Umbesetzungen lassen sich vorab als Variante durchrechnen | Belastung, die nicht im Katalog steht, bleibt unsichtbar |
+| Ein Bestand statt dreier Listen | Die Vorschau ist eine grobe Rechnung und kann genauer wirken, als sie ist |
+| Fachschaften verteilen selbst, und Widersprüche zwischen den Fächern fallen sofort auf | Lehrkräfte erreichen eine Seite im Verwaltungsnetz nicht ohne Weiteres |
+
+## Vor einer Einführung
+
+1. Lehrerrat und Datenschutzbeauftragte an Feldern, Sichten und Löschfristen beteiligen, bevor echte Daten verwendet werden.
+2. Das Werkzeug zuerst mit erfundenen Daten prüfen (fällt eine absichtlich entfernte Fachschaft auf?) und nach der Klärung an einem abgeschlossenen Schuljahr (stimmen die Summen?).
+3. In Schritten einführen: erst der Unterricht, dann die Aufgaben außerhalb des Unterrichts, dann die freiwillige Selbstauskunft, zuletzt die Vereinbarungen.

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><title>Datenmodell Aufgabenkarte</title>
+<style>
+.panel{background:#fff;color:#111;padding:16px;border-radius:var(--radius,8px);overflow-x:auto}
+.panel svg{max-width:100%;height:auto}
+.hint{color:var(--muted-foreground,#666);font-size:12px;margin:8px 0 0}
+#err{color:#b00020;white-space:pre-wrap;font-family:monospace}
+</style></head><body>
+<div class="panel"><pre class="mermaid" id="dm">
+erDiagram
+    PLANSTAND ||--o{ KAPAZITAET : &quot;enthaelt&quot;
+    PLANSTAND ||--o{ BEDARF : &quot;enthaelt&quot;
+    PLANSTAND ||--o{ EINSATZ : &quot;enthaelt&quot;
+    PLANSTAND ||--o{ JAHRGANGSGERUEST : &quot;enthaelt&quot;
+    PLANSTAND ||--o{ LERNGRUPPE : &quot;enthaelt&quot;
+    PLANSTAND ||--o{ FACHRAHMEN : &quot;enthaelt&quot;
+    PERSON ||--o{ KAPAZITAET : &quot;hat je Planstand&quot;
+    PERSON ||--o{ PERSON_QUALIFIKATION : &quot;besitzt&quot;
+    QUALIFIKATION ||--o{ PERSON_QUALIFIKATION : &quot;wird nachgewiesen durch&quot;
+    AUFGABE ||--o{ VORAUSSETZUNG : &quot;verlangt&quot;
+    QUALIFIKATION ||--o{ VORAUSSETZUNG : &quot;ist gefordert in&quot;
+    SCHULPROGRAMMZIEL |o--o{ AUFGABE : &quot;wird umgesetzt durch&quot;
+    AUFGABE ||--o{ BEDARF : &quot;hat Soll je Planstand&quot;
+    AUFGABE ||--o{ STUNDENTAFEL : &quot;hat Wochenstunden je Jahrgang&quot;
+    AUFGABE ||--o{ LERNGRUPPE : &quot;gliedert sich in&quot;
+    PERSON ||--o{ EINSATZ : &quot;tut&quot;
+    AUFGABE ||--o{ EINSATZ : &quot;wird getragen von&quot;
+    PERSON ||--o{ FACHRAHMEN : &quot;bringt je Fach ein&quot;
+    LERNGRUPPE ||--o{ ZUTEILUNG : &quot;wird unterrichtet von&quot;
+    PERSON ||--o{ ZUTEILUNG : &quot;unterrichtet&quot;
+    PERSON ||--o{ WUNSCH : &quot;will&quot;
+    AUFGABE |o--o{ WUNSCH : &quot;ist gewuenscht von&quot;
+    LERNGRUPPE |o--o{ WUNSCH : &quot;ist gewuenscht von&quot;
+    QUALIFIKATION |o--o{ WUNSCH : &quot;ist Ziel von&quot;
+    PERSON ||--o{ VEREINBARUNG : &quot;hat vereinbart&quot;
+    AUFGABE ||--o{ VEREINBARUNG : &quot;ist Gegenstand von&quot;
+</pre><div id="err"></div></div>
+<p class="hint">Datenmodell des Hauptentwurfs, Stand 16. Dezember 2026. Quelle ist der Mermaid-Block in Abschnitt 2.1.</p>
+<script type="module">
+import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+mermaid.initialize({startOnLoad:false,theme:'neutral',securityLevel:'strict',er:{useMaxWidth:true}});
+try{ await mermaid.run({querySelector:'#dm'}); document.body.dataset.rendered='ok'; }
+catch(e){ document.getElementById('err').textContent='Fehler: '+(e&&e.message||e); document.body.dataset.rendered='fehler'; }
+</script>
+</body></html>
