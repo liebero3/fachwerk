@@ -2,7 +2,10 @@
 
 Wer unterrichtet in zwei Jahren die Leistungskurse in Chemie? Wer übernimmt die Sammlung, wenn die Fachvorsitzende in den Ruhestand geht? Und an wem hängt eigentlich die Gefahrstoffbeauftragung?
 
-Fachwerk ist der Plan für ein Werkzeug, das Schulleitungen in Nordrhein-Westfalen bei solchen Fragen hilft.
+Fachwerk ist der Plan für ein Werkzeug, das Schulleitungen in Nordrhein-Westfalen bei solchen Fragen hilft. Es soll vor allem zwei Dinge leisten:
+
+- **Die Unterrichtsverteilung erstellen**, zusammen mit den Fachschaften und mit den Einsatzwünschen der Lehrkräfte.
+- **Das Personal mittel- und langfristig planen**: sehen, wo in zwei, drei oder fünf Jahren Stunden fehlen oder eine Aufgabe verwaist, solange noch Zeit zum Handeln ist.
 
 **Vorweg: Das Werkzeug gibt es noch nicht.** Hier liegt bisher nur der Plan. Er beschreibt, was das Werkzeug können soll, mit welchen Angaben es arbeitet und wo seine Grenzen liegen. Ein Programm zum Herunterladen oder Ausprobieren gibt es nicht.
 
@@ -56,7 +59,7 @@ Fachwerk soll eine Website werden, die nur im Verwaltungsnetz der Schule erreich
 
 Namen, Fächer, Stundenumfang und Unterrichtseinsatz soll niemand doppelt pflegen müssen. Das Werkzeug liest sie aus dem SVWS-Server, der Schulverwaltungssoftware des Landes, mit der auch SchILD-NRW 3 arbeitet. Von Hand kommt nur hinzu, was dort nicht steht, vor allem der Aufgabenkatalog und die Wünsche der Lehrkräfte.
 
-Auch bei der Unterrichtsverteilung soll das Werkzeug helfen: Die Lehrkräfte geben ihre Einsatzwünsche an, die Fachschaften schlagen vor, wer welche Lerngruppe übernimmt, und das Werkzeug zeigt, wo die Vorschläge der Fächer nicht zusammenpassen. Es rechnet keine Verteilung aus und schlägt niemanden für eine Aufgabe vor. Die Entscheidung bleibt bei der Schulleitung. Offen ist noch, auf welchem Weg Lehrkräfte ihre Angaben eingeben, denn das Verwaltungsnetz erreichen sie nicht von jedem Arbeitsplatz aus.
+Für die Unterrichtsverteilung ist dieser Ablauf vorgesehen: Die Lehrkräfte geben ihre Einsatzwünsche an, die Fachschaften schlagen vor, wer welche Lerngruppe übernimmt, und das Werkzeug zeigt, wo die Vorschläge der Fächer nicht zusammenpassen. Es rechnet keine Verteilung aus und schlägt niemanden für eine Aufgabe vor. Die Entscheidung bleibt bei der Schulleitung. Offen ist noch, auf welchem Weg Lehrkräfte ihre Angaben eingeben, denn das Verwaltungsnetz erreichen sie nicht von jedem Arbeitsplatz aus.
 
 Einschätzungen über Personen, etwa zu Kompetenz oder Engagement, speichert das Werkzeug bewusst nicht. Festgehalten wird nur, was Schulleitung und Lehrkraft gemeinsam vereinbaren.
 
