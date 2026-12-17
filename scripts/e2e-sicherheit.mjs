@@ -828,6 +828,16 @@ async function main() {
           "Stufe 4 (P1-6): Überschreiben bereits gepinnter Kern-Schlüssel per Sync-Token -> 409",
         );
 
+        // N-3 Live-Probe: 12 unauthentisierte Sync-Fehlversuche dürfen den echten Kern-Sync NICHT aussperren (kein 429)!
+        for (let i = 0; i < 12; i++) {
+          const rBadSync = await fetch(`${pBase}/api/sync/rueck`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: "Bearer angreifer-falsches-token-0000000" },
+            body: JSON.stringify({}),
+          });
+          assert(rBadSync.status === 401, `Stufe 4 (N-3): Unauth Sync-Versuch #${i + 1} -> 401`);
+        }
+
         // 1. Live-Sync: Kern sendet signiertes & verschlüsseltes Hin-Paket ans Portal
         const rSync1 = await fetch(`${base}/api/portal`, {
           method: "POST",
@@ -835,7 +845,7 @@ async function main() {
           body: JSON.stringify({ aktion: "sync_mit_portal" }),
         });
         const sync1Json = await rSync1.json();
-        assert(rSync1.status === 200 && sync1Json.hin_paket_nr === 1, "Stufe 4: 1-Klick-Sync #1 Kern -> Portal -> 200");
+        assert(rSync1.status === 200 && sync1Json.hin_paket_nr === 1, "Stufe 4 (N-3): 1-Klick-Sync #1 Kern -> Portal -> 200 trotz vorheriger Fehlversuche");
 
         // Demo-Login als fiktive Lehrkraft P_001 (HOF) im Portal
         const rDemoLogin = await fetch(`${pBase}/api/demo-login`, {

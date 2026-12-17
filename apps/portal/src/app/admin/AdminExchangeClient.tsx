@@ -16,6 +16,7 @@ export function AdminExchangeClient({
   hatKernKeys: initialHatKernKeys,
   letzteHinNr,
   letzteRueckNr,
+  quarantaeneAnzahl: initialQuarantaene,
   stand,
 }: {
   portalPublicKeys: { sign_pub_jwk: Record<string, unknown>; enc_pub_jwk: Record<string, unknown> };
@@ -24,11 +25,13 @@ export function AdminExchangeClient({
   hatKernKeys: boolean;
   letzteHinNr: number;
   letzteRueckNr: number;
+  quarantaeneAnzahl: number;
   stand: string | null;
 }) {
   const [syncToken, setSyncToken] = useState("");
   const [kernKeysText, setKernKeysText] = useState("");
   const [hatKernKeys, setHatKernKeys] = useState(initialHatKernKeys);
+  const [quarantaeneAnzahl, setQuarantaeneAnzahl] = useState(initialQuarantaene);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
@@ -110,15 +113,27 @@ export function AdminExchangeClient({
         leer?: boolean;
         paket_nr?: number;
         offene_mutationen?: number;
+        quarantaene_anzahl?: number;
+        weitere_offen?: boolean;
+        verbleibende_mutationen?: number;
         umschlag?: unknown;
         error?: string;
       };
+      if (typeof json.quarantaene_anzahl === "number") {
+        setQuarantaeneAnzahl(json.quarantaene_anzahl);
+      }
       if (!res.ok || !json.ok) {
         setMsg({ type: "err", text: json.error || "Rück-Paket konnte nicht erzeugt werden." });
         return;
       }
       if (json.leer) {
-        setMsg({ type: "ok", text: "Keine neuen Änderungen zum Export vorhanden." });
+        setMsg({
+          type: "ok",
+          text:
+            (json.quarantaene_anzahl ?? 0) > 0
+              ? `Keine übertragbaren Änderungen vorhanden (${json.quarantaene_anzahl} defekte Einträge in Quarantäne).`
+              : "Keine neuen Änderungen zum Export vorhanden.",
+        });
         return;
       }
       const blob = new Blob([JSON.stringify(json.umschlag, null, 2)], { type: "application/json" });
@@ -128,9 +143,18 @@ export function AdminExchangeClient({
       a.download = `fachwerk-rueck-paket-nr${json.paket_nr}.json`;
       a.click();
       URL.revokeObjectURL(url);
+      const extraHinweise: string[] = [];
+      if (json.weitere_offen) {
+        extraHinweise.push(`weitere ${json.verbleibende_mutationen ?? "?"} Änderungen folgen nach Quittung im nächsten Paket`);
+      }
+      if ((json.quarantaene_anzahl ?? 0) > 0) {
+        extraHinweise.push(`${json.quarantaene_anzahl} defekte Einträge in Quarantäne`);
+      }
       setMsg({
         type: "ok",
-        text: `Verschlüsseltes Rück-Paket Nr. ${json.paket_nr} (${json.offene_mutationen} Änderungen) heruntergeladen.`,
+        text: `Verschlüsseltes Rück-Paket Nr. ${json.paket_nr} (${json.offene_mutationen} Änderungen) heruntergeladen${
+          extraHinweise.length > 0 ? ` · ${extraHinweise.join(" · ")}` : ""
+        }.`,
       });
     } finally {
       setBusy(false);
@@ -146,6 +170,11 @@ export function AdminExchangeClient({
         </div>
         <div className="font-mono">
           Hin #{letzteHinNr} · Rück #{letzteRueckNr}
+          {quarantaeneAnzahl > 0 && (
+            <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-amber-950 font-semibold">
+              Quarantäne: {quarantaeneAnzahl}
+            </span>
+          )}
         </div>
       </div>
 

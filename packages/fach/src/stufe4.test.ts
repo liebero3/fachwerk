@@ -298,7 +298,11 @@ describe("@fachwerk/fach – Stufe 4 (Portal-Paketaustausch, Vereinbarungen, Rü
         uebernehmePortalRueckPaket(conn, { umschlag: rueck1Umschlag, benutzer_kennung: "sl@test" }),
       ).rejects.toThrow(/Replay-Schutz/);
 
-      // 4-Stationen-Rückmeldung + P2-34 (Sekretariat hakt ab -> erledigt_am synchronisiert; Statuswechsel schließt svws_berichtigung)
+      // 4-Stationen-Rückmeldung + P2-34 / N-5:
+      // - In Station 3 (`im_svws_berichtigen`) bleibt `erledigt_am` noch NULL (Sekretariat hat noch nicht berichtigt!)
+      // - Schlüssel trägt das einheitliche Präfix `RUECKMELDUNG::RM_TEST_1`
+      // - Abhaken im Sekretariat setzt `erledigt_am`, Wiederöffnen setzt es wieder auf NULL!
+      // - Statuswechsel weg von `im_svws_berichtigen` schließt `svws_berichtigung` und setzt `erledigt_am`.
       const lage = berechneLagebild(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-12-17");
       expect(lage.fristen.some((f) => f.kategorie === "rueckmeldung" && f.id === "rm_RM_TEST_1")).toBe(true);
       const ant = beantworteRueckmeldung(conn, {
@@ -309,6 +313,14 @@ describe("@fachwerk/fach – Stufe 4 (Portal-Paketaustausch, Vereinbarungen, Rü
         benutzer_kennung: "sl@test",
       });
       expect(ant.svws_berichtigung_id).toBeTruthy();
+      const berRowInit = conn.db
+        .select()
+        .from(svws_berichtigung)
+        .where(eq(svws_berichtigung.berichtigung_id, ant.svws_berichtigung_id!))
+        .all()[0]!;
+      expect(berRowInit.schluessel).toBe("RUECKMELDUNG::RM_TEST_1");
+      expect(listeRueckmeldungen(conn, { person_id: "P_001" })[0]?.erledigt_am).toBeNull();
+
       setzeSvwsBerichtigungStatus(conn, {
         berichtigung_id: ant.svws_berichtigung_id!,
         status: "erledigt",
@@ -316,12 +328,15 @@ describe("@fachwerk/fach – Stufe 4 (Portal-Paketaustausch, Vereinbarungen, Rü
       });
       expect(listeRueckmeldungen(conn, { person_id: "P_001" })[0]?.erledigt_am).toBeTruthy();
 
-      // Wieder öffnen & Status von im_svws_berichtigen auf bestaetigt wechseln -> schließt svws_berichtigung (P2-34)!
+      // Wieder öffnen -> `erledigt_am` wird wieder auf NULL zurückgesetzt (N-5)!
       setzeSvwsBerichtigungStatus(conn, {
         berichtigung_id: ant.svws_berichtigung_id!,
         status: "offen",
         benutzer_kennung: "sek@test",
       });
+      expect(listeRueckmeldungen(conn, { person_id: "P_001" })[0]?.erledigt_am).toBeNull();
+
+      // Statuswechsel weg von im_svws_berichtigen -> schließt svws_berichtigung & setzt erledigt_am!
       beantworteRueckmeldung(conn, {
         rueckmeldung_id: "RM_TEST_1",
         status: "bestaetigt",
@@ -335,6 +350,7 @@ describe("@fachwerk/fach – Stufe 4 (Portal-Paketaustausch, Vereinbarungen, Rü
         .where(eq(svws_berichtigung.berichtigung_id, ant.svws_berichtigung_id!))
         .all()[0]!;
       expect(berRowAfter.status).toBe("erledigt");
+      expect(listeRueckmeldungen(conn, { person_id: "P_001" })[0]?.erledigt_am).toBeTruthy();
 
       // Ungültige plan_id bei beantworteRueckmeldung -> 400 (nicht 500 FK-Fehler, P2-34)
       expect(() =>
@@ -596,6 +612,8 @@ describe("@fachwerk/fach – Stufe 4 (Portal-Paketaustausch, Vereinbarungen, Rü
     try {
       expect(() => validierePortalUrl("http://portal.schule.example")).toThrow(/https:\/\//);
       expect(() => validierePortalUrl("http://169.254.169.254/latest")).toThrow(/gesperrt/);
+      expect(() => validierePortalUrl("https://[::ffff:169.254.169.254]/")).toThrow(/gesperrt/);
+      expect(() => validierePortalUrl("https://2852039166/")).toThrow(/gesperrt/);
       expect(() => validierePortalUrl("https://user:pass@portal.schule.example")).toThrow(/Zugangsdaten/);
       expect(validierePortalUrl("https://portal.schule.example/")).toBe("https://portal.schule.example");
       expect(validierePortalUrl("http://127.0.0.1:3001")).toBe("http://127.0.0.1:3001");

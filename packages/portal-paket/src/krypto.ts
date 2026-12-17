@@ -151,18 +151,63 @@ export function generiereKopplungscodeSalz(): string {
   return crypto.randomBytes(16).toString("hex");
 }
 
+const KOPPLUNGSCODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 } as const;
+
+function normalisiereKopplungscode(rawCode: string): string {
+  return rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
 /**
- * Normalisiert und hasht einen Einmal-Kopplungscode mit scrypt (N=16384, r=8, p=1) und individuellem Salz (P2-2).
+ * Berechnet ein nicht geheimes 4-Zeichen-Nachschlage-Tag aus einer `code_id` (N-4),
+ * damit das Portal bei der Einlösung O(1) gezielt nur den passenden Code mit scrypt prüft.
+ */
+export function berechneKopplungscodeTag(codeId: string): string {
+  const digest = crypto.createHash("sha256").update(`fachwerk-kpl-tag-v1:${codeId}`, "utf8").digest();
+  let tag = "";
+  for (let i = 0; i < 4; i++) {
+    tag += KOPPLUNGSCODE_ALPHABET[digest[i]! % KOPPLUNGSCODE_ALPHABET.length];
+  }
+  return tag;
+}
+
+/** Extrahiert das 4-Zeichen-Nachschlage-Tag aus einem getaggten Kopplungscode (`FW-TTTT-XXXX-XXXX-XXXX`). */
+export function extrahiereKopplungscodeTag(rawCode: string): string | null {
+  const norm = normalisiereKopplungscode(rawCode);
+  // Format mit Tag: "FW" (2) + Tag (4) + 12 Zufallszeichen = 18 Zeichen
+  if (norm.startsWith("FW") && norm.length === 18) {
+    return norm.slice(2, 6);
+  }
+  return null;
+}
+
+/**
+ * Normalisiert und hasht einen Einmal-Kopplungscode synchron mit scrypt (N=16384, r=8, p=1) und individuellem Salz (P2-2).
  */
 export function hashKopplungscode(rawCode: string, saltHex: string): string {
-  const normalized = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const normalized = normalisiereKopplungscode(rawCode);
   return crypto
-    .scryptSync(`fachwerk-oidc-kopplung-v2:${normalized}`, Buffer.from(saltHex, "hex"), 32, {
-      N: 16384,
-      r: 8,
-      p: 1,
-    })
+    .scryptSync(`fachwerk-oidc-kopplung-v2:${normalized}`, Buffer.from(saltHex, "hex"), 32, SCRYPT_PARAMS)
     .toString("hex");
+}
+
+/**
+ * Asynchrones scrypt für die Code-Prüfung im Portal (N-4: blockiert weder Event-Loop noch SQLite-Transaktionen).
+ */
+export function hashKopplungscodeAsync(rawCode: string, saltHex: string): Promise<string> {
+  const normalized = normalisiereKopplungscode(rawCode);
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(
+      `fachwerk-oidc-kopplung-v2:${normalized}`,
+      Buffer.from(saltHex, "hex"),
+      32,
+      SCRYPT_PARAMS,
+      (err, derived) => {
+        if (err) reject(err);
+        else resolve(derived.toString("hex"));
+      },
+    );
+  });
 }
 
 /** Vergleicht zwei 64-Hex-Hashes konstantzeitig. */
@@ -172,10 +217,13 @@ export function vergleicheHashKonstantzeit(aHex: string, bHex: string): boolean 
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-/** Erzeugt einen menschenlesbaren Einmal-Kopplungscode mit Rejection-Sampling ohne Modulo-Bias (P2-2). */
-export function generiereKopplungscode(): string {
+/**
+ * Erzeugt einen menschenlesbaren Einmal-Kopplungscode mit Rejection-Sampling ohne Modulo-Bias (P2-2).
+ * Bei Angabe einer `codeId` wird ein nicht geheimes 4-Zeichen-Nachschlage-Tag vorangestellt (N-4, O(1)-Lookup),
+ * ohne die vollen 12 geheimen Zufallszeichen (~59,4 Bit Entropie) zu verkürzen.
+ */
+export function generiereKopplungscode(codeId?: string): string {
   // 31 Zeichen (ohne verwechselbare 0/O, 1/I/L); 31 * 8 = 248 -> Bytes >= 248 verwerfen
-  const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
   const maxUnbiased = 248;
   let chars = "";
   while (chars.length < 12) {
@@ -183,11 +231,15 @@ export function generiereKopplungscode(): string {
     for (let i = 0; i < buf.length && chars.length < 12; i++) {
       const b = buf[i]!;
       if (b < maxUnbiased) {
-        chars += alphabet[b % alphabet.length];
+        chars += KOPPLUNGSCODE_ALPHABET[b % KOPPLUNGSCODE_ALPHABET.length];
       }
     }
   }
-  return `FW-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
+  const secretPart = `${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
+  if (codeId) {
+    return `FW-${berechneKopplungscodeTag(codeId)}-${secretPart}`;
+  }
+  return `FW-${secretPart}`;
 }
 
 function sha256Hex(input: string): string {

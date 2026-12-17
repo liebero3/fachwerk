@@ -29,8 +29,10 @@ services:
       - fachwerk_data:/app/data
       - fachwerk_backups:/app/backups
     networks:
-      # P2-28: Verwaltungsnetz-Kern liegt in einem eigenen internen Docker-Netz (getrennt vom DMZ-Portal).
-      - fachwerk_kern_intern
+      # N-1 / P2-28: Eigenes Bridge-Netz für den Kern (strikt getrennt von fachwerk_portal_netz,
+      # damit das DMZ-Portal den Kern nicht direkt erreichen kann; kein internal: true, damit
+      # 127.0.0.1:3000 und der optionale ausgehende HTTPS-Sync funktionieren).
+      - fachwerk_kern_netz
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -86,8 +88,7 @@ volumes:
   fachwerk_portal_data:
 
 networks:
-  fachwerk_kern_intern:
+  fachwerk_kern_netz:
     driver: bridge
-    internal: true
   fachwerk_portal_netz:
     driver: bridge
