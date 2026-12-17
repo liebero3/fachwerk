@@ -1,21 +1,41 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { KollegiumZeile } from "@fachwerk/fach";
+import { PersonenSchublade } from "@/components/PersonenSchublade";
 
-export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
+export function KollegiumTable({
+  zeilen,
+  planId,
+  varianteId,
+}: {
+  zeilen: KollegiumZeile[];
+  planId: string;
+  varianteId?: string | null;
+}) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"alle" | "lehrkraefte" | "saldo" | "abgang">("alle");
+  const [filter, setFilter] = useState<
+    "alle" | "lehrkraefte" | "saldo" | "abgang" | "wechsel" | "platzhalter"
+  >("alle");
+  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return zeilen.filter((z) => {
       if (filter === "lehrkraefte" && z.personalgruppe !== "Lehrkraft") return false;
       if (filter === "saldo" && Math.abs(z.saldo_ch) <= 100) return false;
-      if (filter === "abgang" && !z.befristet_bis && z.abgang_sicherheit !== "angekündigt" && z.abgang_sicherheit !== "feststehend") {
+      if (
+        filter === "abgang" &&
+        !z.befristet_bis &&
+        z.abgang_sicherheit !== "angekündigt" &&
+        z.abgang_sicherheit !== "feststehend"
+      ) {
         return false;
       }
+      if (filter === "wechsel" && !z.wechsel_im_halbjahr) return false;
+      if (filter === "platzhalter" && !z.ist_platzhalter) return false;
       if (!q) return true;
       return (
         z.kuerzel.toLowerCase().includes(q) ||
@@ -33,6 +53,15 @@ export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
     .filter((z) => z.einheit === "Unterrichtsstunden")
     .reduce((a, z) => a + z.unterricht_ist_ch + z.doppelbesetzung_ch, 0);
 
+  const wechselCount = zeilen.filter((z) => z.wechsel_im_halbjahr).length;
+  const platzhalterCount = zeilen.filter((z) => z.ist_platzhalter).length;
+
+  function personHref(personId: string) {
+    const qs = new URLSearchParams({ plan: planId });
+    if (varianteId) qs.set("variante", varianteId);
+    return `/kollegium/${encodeURIComponent(personId)}?${qs.toString()}`;
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
@@ -43,7 +72,7 @@ export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Suche nach Kürzel, Name oder Fach…"
             aria-label="Kollegium filtern"
-            className="w-64 rounded border border-slate-300 px-3 py-1.5 text-sm"
+            className="w-60 rounded border border-slate-300 px-3 py-1.5 text-sm"
           />
           {(
             [
@@ -51,7 +80,9 @@ export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
               ["lehrkraefte", "Nur Lehrkräfte"],
               ["saldo", "Saldo > ±1,0"],
               ["abgang", "Abgang / Befristung"],
-            ] as const
+              ["wechsel", `Wechsel im HJ (${wechselCount})`],
+              ...(platzhalterCount > 0 ? ([["platzhalter", `Platzhalter (${platzhalterCount})`]] as const) : []),
+            ] as ReadonlyArray<readonly [typeof filter, string]>
           ).map(([id, label]) => (
             <button
               key={id}
@@ -85,7 +116,8 @@ export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
               <th className="px-3 py-2.5 text-right">Soll</th>
               <th className="px-3 py-2.5 text-right">Ist</th>
               <th className="px-3 py-2.5 text-right">Saldo</th>
-              <th className="px-3 py-2.5">Frist / Abgang</th>
+              <th className="px-3 py-2.5">Frist / Wechsel / Abgang</th>
+              <th className="px-3 py-2.5 text-right">Blatt</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -100,7 +132,11 @@ export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
                       ? "bg-amber-100 text-amber-950 font-medium"
                       : "bg-emerald-50 text-emerald-900";
               return (
-                <tr key={z.person_id} className="hover:bg-slate-50">
+                <tr
+                  key={z.person_id}
+                  onClick={() => setSelectedPersonId(z.person_id)}
+                  className="cursor-pointer hover:bg-slate-50"
+                >
                   <td className="px-3 py-2 font-mono font-semibold text-slate-900">
                     {z.kuerzel}
                     {z.ist_platzhalter && (
@@ -110,8 +146,10 @@ export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
                     )}
                   </td>
                   <td className="px-3 py-2 text-slate-900">
-                    {z.name}
-                    {z.vorname ? `, ${z.vorname}` : ""}
+                    <span className="font-medium">
+                      {z.name}
+                      {z.vorname ? `, ${z.vorname}` : ""}
+                    </span>
                     {z.status && <span className="ml-2 text-xs text-slate-500">({z.status})</span>}
                   </td>
                   <td className="px-3 py-2 text-xs text-slate-700">
@@ -120,7 +158,9 @@ export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
                         <span className="font-medium">{z.faecher.join(", ") || "–"}</span>
                         {z.einsatz_je_fach.length > 0 && (
                           <div className="text-slate-500">
-                            {z.einsatz_je_fach.map((e) => `${e.kuerzel} ${formatHours(e.stunden_ch)}`).join(" · ")}
+                            {z.einsatz_je_fach
+                              .map((e) => `${e.kuerzel} ${formatHours(e.stunden_ch)}`)
+                              .join(" · ")}
                           </div>
                         )}
                       </div>
@@ -142,7 +182,9 @@ export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
                       `${formatHours(z.umfang_ch)} Zeitstd.`
                     )}
                   </td>
-                  <td className="px-3 py-2 text-right font-mono">{isLk ? formatHours(z.unterrichtssoll_ch) : "–"}</td>
+                  <td className="px-3 py-2 text-right font-mono">
+                    {isLk ? formatHours(z.unterrichtssoll_ch) : "–"}
+                  </td>
                   <td className="px-3 py-2 text-right font-mono">
                     {isLk ? formatHours(z.unterricht_ist_ch + z.doppelbesetzung_ch) : "–"}
                   </td>
@@ -151,12 +193,29 @@ export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
                       {isLk ? formatHours(z.saldo_ch, true) : "–"}
                     </span>
                   </td>
-                  <td className="px-3 py-2 text-xs text-slate-600">
-                    {z.befristet_bis
-                      ? `befristet bis ${z.befristet_bis}`
-                      : z.abgang_voraussichtlich && z.abgang_sicherheit !== "rechnerisch"
-                        ? `${z.abgang_voraussichtlich} (${z.abgang_sicherheit})`
-                        : "–"}
+                  <td className="px-3 py-2 text-xs text-slate-600 space-y-0.5">
+                    {z.wechsel_im_halbjahr && z.wechsel_hinweis && (
+                      <div className="inline-block rounded bg-blue-100 px-1.5 py-0.5 text-[11px] font-medium text-blue-900">
+                        {z.wechsel_hinweis}
+                      </div>
+                    )}
+                    {z.befristet_bis && <div>befristet bis {z.befristet_bis}</div>}
+                    {z.abgang_voraussichtlich && z.abgang_sicherheit !== "rechnerisch" && (
+                      <div>
+                        Abgang {z.abgang_voraussichtlich} ({z.abgang_sicherheit})
+                      </div>
+                    )}
+                    {!z.wechsel_im_halbjahr &&
+                      !z.befristet_bis &&
+                      !(z.abgang_voraussichtlich && z.abgang_sicherheit !== "rechnerisch") && <span>–</span>}
+                  </td>
+                  <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
+                    <Link
+                      href={personHref(z.person_id)}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      Öffnen
+                    </Link>
                   </td>
                 </tr>
               );
@@ -164,6 +223,13 @@ export function KollegiumTable({ zeilen }: { zeilen: KollegiumZeile[] }) {
           </tbody>
         </table>
       </div>
+
+      <PersonenSchublade
+        personId={selectedPersonId}
+        planId={planId}
+        varianteId={varianteId}
+        onClose={() => setSelectedPersonId(null)}
+      />
     </div>
   );
 }

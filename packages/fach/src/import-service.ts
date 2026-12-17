@@ -10,6 +10,7 @@ import {
   fach_extern,
   fachrahmen,
   fachschaftsstatus,
+  import_entwurf,
   jahrgangsgeruest,
   kapazitaet,
   klasse_extern,
@@ -99,6 +100,7 @@ export interface PrueflisteErgebnis {
 
 /** Lädt den aktuellen SQLite-Bestand als reinen PlanAbzug für die Fachlogik. */
 export function ladePlanAbzugAusDb(db: FachwerkDb): PlanAbzug {
+  const einstellung = db.select().from(schule_einstellung).limit(1).all()[0] ?? null;
   return {
     planstaende: db.select().from(planstand).all(),
     faecher: db.select().from(fach).all(),
@@ -116,6 +118,21 @@ export function ladePlanAbzugAusDb(db: FachwerkDb): PlanAbzug {
     zuteilungen: db.select().from(zuteilung).all(),
     wuensche: db.select().from(wunsch).all(),
     variante_aenderungen: db.select().from(variante_aenderung).all(),
+    prognoseszenarien: db.select().from(prognoseszenario).all(),
+    eingangsprognosen: db.select().from(eingangsprognose).all(),
+    uebergangsannahmen: db.select().from(uebergangsannahme).all(),
+    import_entwuerfe: db
+      .select({
+        entwurf_id: import_entwurf.entwurf_id,
+        modus: import_entwurf.modus,
+        ziel_plan_id: import_entwurf.ziel_plan_id,
+        status: import_entwurf.status,
+        erstellt_am: import_entwurf.erstellt_am,
+        aktualisiert_am: import_entwurf.aktualisiert_am,
+      })
+      .from(import_entwurf)
+      .all(),
+    schule_einstellung: einstellung,
   };
 }
 

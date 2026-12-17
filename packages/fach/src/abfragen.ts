@@ -682,10 +682,29 @@ export function berechneGanzkursKorridor(
 /**
  * Berechnet die vollständige Kollegiumsliste (erzeugtes Personaltableau) für einen Planstand.
  */
-export function berechneKollegiumListe(abzug: PlanAbzug, zielPlanId: string): KollegiumZeile[] {
+export function berechneKollegiumListe(
+  abzug: PlanAbzug,
+  zielPlanId: string,
+  zuteilungenOverride?: ZuteilungRec[],
+): KollegiumZeile[] {
+  const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
   const fachById = new Map(abzug.faecher.map((f) => [f.fach_id, f]));
   const qualById = new Map(abzug.qualifikationen.map((q) => [q.qualifikation_id, q]));
-  const wirksam = ermittleWirksameZuteilungen(abzug, zielPlanId);
+  const wirksam = ermittleWirksameZuteilungen(abzug, zielPlanId, zuteilungenOverride);
+  const alleZuteilungen = zuteilungenOverride ?? abzug.zuteilungen;
+
+  const relevanteLgIds = new Set<string>();
+  if (plan) {
+    const isHj1 = plan.halbjahr.endsWith("-1");
+    const isHj2 = plan.halbjahr.endsWith("-2");
+    for (const l of abzug.lerngruppen) {
+      const imPaar = l.plan_id === plan.plan_id || (plan.partner_plan_id !== null && l.plan_id === plan.partner_plan_id);
+      if (!imPaar) continue;
+      if (isHj1 && !(l.gilt_in === "beide" || l.gilt_in === "nur 1. HJ")) continue;
+      if (isHj2 && !(l.gilt_in === "beide" || l.gilt_in === "nur 2. HJ")) continue;
+      relevanteLgIds.add(l.lerngruppe_id);
+    }
+  }
 
   const anrMap = new Map<string, Centihours>();
   for (const e of abzug.einsaetze) {
@@ -712,10 +731,32 @@ export function berechneKollegiumListe(abzug: PlanAbzug, zielPlanId: string): Ko
   }
 
   const kapByPerson = new Map<string, (typeof abzug.kapazitaeten)[number]>();
+  const kapAllByPerson = new Map<string, Array<(typeof abzug.kapazitaeten)[number]>>();
   for (const k of abzug.kapazitaeten
     .filter((x) => x.plan_id === zielPlanId)
     .sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab))) {
     if (!kapByPerson.has(k.person_id)) kapByPerson.set(k.person_id, k);
+    const arr = kapAllByPerson.get(k.person_id) ?? [];
+    arr.push(k);
+    kapAllByPerson.set(k.person_id, arr);
+  }
+
+  // Unterjährige Zuteilungswechsel (gilt_ab > plan.gilt_ab oder gilt_bis < plan.gilt_bis)
+  const zutWechselByPerson = new Map<string, string>();
+  if (plan) {
+    for (const z of alleZuteilungen) {
+      if (!relevanteLgIds.has(z.lerngruppe_id)) continue;
+      if (z.gilt_ab > plan.gilt_bis || z.gilt_bis < plan.gilt_ab) continue;
+      if (z.gilt_ab > plan.gilt_ab) {
+        if (!zutWechselByPerson.has(z.person_id)) {
+          zutWechselByPerson.set(z.person_id, `Zuteilung ab ${z.gilt_ab}`);
+        }
+      } else if (z.gilt_bis < plan.gilt_bis) {
+        if (!zutWechselByPerson.has(z.person_id)) {
+          zutWechselByPerson.set(z.person_id, `Zuteilung bis ${z.gilt_bis}`);
+        }
+      }
+    }
   }
 
   const zeilen: KollegiumZeile[] = [];
@@ -746,6 +787,29 @@ export function berechneKollegiumListe(abzug: PlanAbzug, zielPlanId: string): Ko
       .map(([kuerzel, stunden_ch]) => ({ kuerzel, stunden_ch }))
       .sort((a, b) => b.stunden_ch - a.stunden_ch);
 
+    // Wechsel im Halbjahr erkennen
+    const hinweise: string[] = [];
+    const kaps = kapAllByPerson.get(p.person_id) ?? [];
+    if (kaps.length > 1) {
+      hinweise.push(`Kapazitätsänderung ab ${kaps[1]!.gilt_ab}`);
+    } else if (plan && (k.gilt_ab > plan.gilt_ab || k.gilt_bis < plan.gilt_bis)) {
+      hinweise.push(`Kapazität ${k.gilt_ab}–${k.gilt_bis}`);
+    }
+    const zHinw = zutWechselByPerson.get(p.person_id);
+    if (zHinw) hinweise.push(zHinw);
+    if (plan && p.befristet_bis && p.befristet_bis >= plan.gilt_ab && p.befristet_bis <= plan.gilt_bis) {
+      hinweise.push(`Befristet bis ${p.befristet_bis}`);
+    }
+    if (
+      plan &&
+      p.abgang_voraussichtlich &&
+      p.abgang_sicherheit !== "rechnerisch" &&
+      p.abgang_voraussichtlich >= plan.gilt_ab &&
+      p.abgang_voraussichtlich <= plan.gilt_bis
+    ) {
+      hinweise.push(`Abgang ${p.abgang_voraussichtlich}`);
+    }
+
     zeilen.push({
       person_id: p.person_id,
       kuerzel: p.kuerzel,
@@ -770,7 +834,10 @@ export function berechneKollegiumListe(abzug: PlanAbzug, zielPlanId: string): Ko
       einsatz_je_fach: einsatzJeFach,
       befristet_bis: p.befristet_bis,
       abgang_voraussichtlich: p.abgang_voraussichtlich,
+      abgang_art: p.abgang_art,
       abgang_sicherheit: p.abgang_sicherheit,
+      wechsel_im_halbjahr: hinweise.length > 0,
+      wechsel_hinweis: hinweise.length > 0 ? hinweise.join(" · ") : null,
     });
   }
 

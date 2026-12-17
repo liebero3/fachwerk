@@ -1,0 +1,99 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { berechneAbgangsvorschau, berechnePersonenblatt, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { getKernConnection } from "@/lib/db";
+import { loesePlanKontext } from "@/lib/plan-context";
+import { requireSchulleitung } from "@/lib/session";
+import { PersonenblattClient } from "./PersonenblattClient";
+
+export const dynamic = "force-dynamic";
+
+export default async function PersonenblattPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ personId: string }>;
+  searchParams: Promise<{ plan?: string; variante?: string }>;
+}) {
+  await requireSchulleitung();
+  const { personId } = await params;
+  const sp = await searchParams;
+  const { db } = getKernConnection();
+  const abzug = ladePlanAbzugAusDb(db);
+  const ctx = loesePlanKontext(abzug, sp.plan, sp.variante);
+
+  if (!ctx.plan) {
+    notFound();
+  }
+
+  const heute = new Date().toISOString().slice(0, 10);
+  const blatt = berechnePersonenblatt(
+    abzug,
+    ctx.plan.plan_id,
+    personId,
+    heute,
+    ctx.zuteilungenOverride,
+  );
+  if (!blatt) {
+    notFound();
+  }
+
+  const rawAv = berechneAbgangsvorschau(abzug, ctx.plan.plan_id, personId);
+  const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
+  const selbstauskunftAktiv = abzug.schule_einstellung?.selbstauskunft_aktiv ?? false;
+
+  const abgangsvorschau = {
+    unterricht: rawAv.unterricht,
+    aufgaben: rawAv.aufgaben.map((a) => ({
+      aufgabe_id: a.aufgabe_id,
+      bezeichnung: a.bezeichnung,
+      rolle: a.rolle,
+      anrechnung_ch: a.anrechnung_ch,
+      weitere_traeger_labels: a.weitere_traeger.map((id) => {
+        const p = personById.get(id);
+        return p ? `${p.kuerzel} (${p.name})` : id;
+      }),
+      qualifizierte_reserve_labels: a.qualifizierte_reserve.map((id) => {
+        const p = personById.get(id);
+        return p ? `${p.kuerzel} (${p.name})` : id;
+      }),
+      interessierte_labels: selbstauskunftAktiv
+        ? a.interessierte.map((id) => {
+            const p = personById.get(id);
+            return p ? `${p.kuerzel} (${p.name})` : id;
+          })
+        : [],
+      einzelabhaengig_ohne_reserve: a.einzelabhaengig_ohne_reserve,
+    })),
+  };
+
+  const backQs = new URLSearchParams({ plan: ctx.plan.plan_id });
+  if (ctx.varianteId) backQs.set("variante", ctx.varianteId);
+
+  return (
+    <section className="space-y-4">
+      <div className="no-print flex items-center justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900">
+            Personenblatt: {blatt.person.kuerzel} – {blatt.person.name}
+            {blatt.person.vorname ? `, ${blatt.person.vorname}` : ""}
+          </h1>
+        </div>
+        <Link
+          href={`/kollegium?${backQs.toString()}`}
+          className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          ← Zurück zum Kollegium
+        </Link>
+      </div>
+
+      <PersonenblattClient
+        blatt={blatt}
+        abgangsvorschau={abgangsvorschau}
+        schuleName={abzug.schule_einstellung?.schulname ?? "Fachwerk"}
+        druckDatum={heute}
+        schreibgeschuetzt={ctx.plan.art === "abgeschlossen" || Boolean(ctx.variante)}
+      />
+    </section>
+  );
+}
