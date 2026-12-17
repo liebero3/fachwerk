@@ -28,6 +28,8 @@ import {
   stundentafel,
   toCentihours,
   uebergangsannahme,
+  uv_fassung,
+  uv_konflikt_status,
   variante_aenderung,
   vereinbarung,
   voraussetzung,
@@ -133,6 +135,17 @@ export function ladePlanAbzugAusDb(db: FachwerkDb): PlanAbzug {
       .from(import_entwurf)
       .all(),
     schule_einstellung: einstellung,
+    fachschaftsstatus: db.select().from(fachschaftsstatus).all(),
+    fachrahmen: db.select().from(fachrahmen).all(),
+    uv_konflikt_status: db.select().from(uv_konflikt_status).all(),
+    uv_fassungen: db.select().from(uv_fassung).all(),
+    vereinbarung_hinweise: db
+      .select({
+        person_id: vereinbarung.person_id,
+        ruecksprache_bis: vereinbarung.ruecksprache_bis,
+      })
+      .from(vereinbarung)
+      .all(),
   };
 }
 
@@ -186,18 +199,27 @@ export function erstelleImportPruefliste(
     else imSvwsBerichtigen.push(w);
   }
 
-  // I2: Prüfen, ob im Ziel-Planstand bereits geplante Zeilen existieren, die beim Folgeimport geschützt werden
+  // I2 & N5 & N6: Geplante Zeilen, fehlende geplante Lerngruppen & Verweise auf entfallene Lerngruppen prüfen
   const targetPlanId = paket.abschnitt.halbjahr;
-  const geplanteLgs = db
-    .select({ id: lerngruppe.lerngruppe_id })
+  const incomingLgIds = new Set(paket.lerngruppen.map((lg) => `LG_${targetPlanId}_${lg.svws_key}`));
+  const bestehendePlanLgs = db
+    .select({
+      id: lerngruppe.lerngruppe_id,
+      bezeichnung: lerngruppe.bezeichnung,
+      zeilenart: lerngruppe.zeilenart,
+    })
     .from(lerngruppe)
     .all()
     .filter((l) => l.id.startsWith(`LG_${targetPlanId}_`));
-  const bestehendeGeplantZut = db
+  const alleZutsFuerPlan = db
     .select({ lg: zuteilung.lerngruppe_id, zeilenart: zuteilung.zeilenart })
     .from(zuteilung)
     .all()
-    .filter((z) => z.zeilenart === "geplant" && z.lg.startsWith(`LG_${targetPlanId}_`)).length;
+    .filter((z) => z.lg.startsWith(`LG_${targetPlanId}_`));
+  const lgsMitGeplantZut = new Set(
+    alleZutsFuerPlan.filter((z) => z.zeilenart === "geplant").map((z) => z.lg),
+  );
+  const bestehendeGeplantZut = alleZutsFuerPlan.filter((z) => z.zeilenart === "geplant").length;
   const bestehendeGeplantKap = db
     .select({ plan_id: kapazitaet.plan_id, zeilenart: kapazitaet.zeilenart })
     .from(kapazitaet)
@@ -207,8 +229,50 @@ export function erstelleImportPruefliste(
     zuEntscheiden.push({
       kategorie: "zu_entscheiden",
       code: "GEPLANTE_DATEN_GESCHUETZT",
-      text: `Im Planstand ${targetPlanId} existieren manuell geplante Daten (${bestehendeGeplantZut} Zuteilungen, ${bestehendeGeplantKap} Kapazitäten, ${geplanteLgs.length} bekannte Lerngruppen) – diese werden beim Import nicht überschrieben.`,
+      text: `Im Planstand ${targetPlanId} existieren manuell geplante Daten (${bestehendeGeplantZut} Zuteilungen, ${bestehendeGeplantKap} Kapazitäten, ${bestehendePlanLgs.length} bekannte Lerngruppen) – diese werden beim Import nicht überschrieben.`,
     });
+  }
+
+  // N5: Geplante Lerngruppen oder Lerngruppen mit geplanten Zuteilungen melden, die im neuen Paket fehlen
+  const fehlendeGeplanteLgs = bestehendePlanLgs.filter(
+    (l) => !incomingLgIds.has(l.id) && (l.zeilenart === "geplant" || lgsMitGeplantZut.has(l.id)),
+  );
+  if (fehlendeGeplanteLgs.length > 0) {
+    const beispiel = fehlendeGeplanteLgs
+      .slice(0, 5)
+      .map((l) => l.bezeichnung)
+      .join(", ");
+    zuEntscheiden.push({
+      kategorie: "zu_entscheiden",
+      code: "GEPLANTE_LERNGRUPPE_FEHLT_IM_PAKET",
+      text: `${fehlendeGeplanteLgs.length} Lerngruppe(n) mit geplanten Daten fehlen im neuen SVWS-Paket (${beispiel}${fehlendeGeplanteLgs.length > 5 ? " …" : ""}) – bleiben geschützt und bitte prüfen.`,
+    });
+  }
+
+  // N6: Vorab prüfen, ob entfallene importierte Lerngruppen noch durch vorgaenger_id oder wunsch referenziert werden
+  const entfalleneImpIds = new Set(
+    bestehendePlanLgs
+      .filter((l) => l.zeilenart === "importiert" && !incomingLgIds.has(l.id) && !lgsMitGeplantZut.has(l.id))
+      .map((l) => l.id),
+  );
+  if (entfalleneImpIds.size > 0) {
+    const vorgRefs = db
+      .select({ vorgaenger_id: lerngruppe.vorgaenger_id })
+      .from(lerngruppe)
+      .all()
+      .filter((r) => r.vorgaenger_id !== null && entfalleneImpIds.has(r.vorgaenger_id)).length;
+    const wunschRefs = db
+      .select({ lerngruppe_id: wunsch.lerngruppe_id })
+      .from(wunsch)
+      .all()
+      .filter((r) => r.lerngruppe_id !== null && entfalleneImpIds.has(r.lerngruppe_id)).length;
+    if (vorgRefs > 0 || wunschRefs > 0) {
+      zuEntscheiden.push({
+        kategorie: "zu_entscheiden",
+        code: "VERWEISE_AUF_ENTFALLENE_LERNGRUPPEN",
+        text: `${vorgRefs} Vorgänger-Verweis(e) und ${wunschRefs} Wunsch-Verweis(e) zeigen auf im SVWS entfallene Lerngruppen und werden bei der Übernahme sauber gelöst.`,
+      });
+    }
   }
 
   // I10: Nicht zuordenbare Lehrbefähigungen je Fachkürzel aggregiert zur Kenntnis melden
@@ -312,6 +376,7 @@ export function uebernehmeImportPaket(
   entfernteVeralteteZuteilungen: number;
   entfernteVeralteteLerngruppen: number;
   geschuetzteGeplantZeilen: number;
+  geloesteVerweise: number;
 } {
   const stand = paket.erzeugt_am.slice(0, 10);
   const planId = paket.abschnitt.halbjahr;
@@ -330,6 +395,7 @@ export function uebernehmeImportPaket(
   let entfernteVeralteteZuteilungen = 0;
   let entfernteVeralteteLerngruppen = 0;
   let geschuetzteGeplantZeilen = 0;
+  let geloesteVerweise = 0;
 
   withImmediateTransaction(conn.sqlite, () => {
     // 0. Schuleinstellungen aktualisieren (Datenschutz-Schalter bleiben standardmäßig aus!)
@@ -832,7 +898,7 @@ export function uebernehmeImportPaket(
       }
     }
 
-    // I1: Veraltete importierte Lerngruppen dieses Planstands entfernen (nur wenn keine geplanten Zuteilungen daran hängen!)
+    // I1 & N6: Veraltete importierte Lerngruppen dieses Planstands entfernen (vorab FK-Verweise sauber lösen!)
     const existingImpLgs = conn.sqlite
       .prepare(
         `SELECT l.lerngruppe_id
@@ -843,11 +909,20 @@ export function uebernehmeImportPaket(
            )`,
       )
       .all(planId) as Array<{ lerngruppe_id: string }>;
+    const clearVorgaenger = conn.sqlite.prepare(
+      `UPDATE lerngruppe SET vorgaenger_id = NULL WHERE vorgaenger_id = ?`,
+    );
+    const clearWunschRef = conn.sqlite.prepare(
+      `UPDATE wunsch SET lerngruppe_id = NULL WHERE lerngruppe_id = ?`,
+    );
     const delLg = conn.sqlite.prepare(
       `DELETE FROM lerngruppe WHERE lerngruppe_id = ? AND zeilenart = 'importiert'`,
     );
     for (const el of existingImpLgs) {
       if (!activeLgIds.has(el.lerngruppe_id)) {
+        const r1 = clearVorgaenger.run(el.lerngruppe_id);
+        const r2 = clearWunschRef.run(el.lerngruppe_id);
+        geloesteVerweise += Number(r1.changes) + Number(r2.changes);
         delLg.run(el.lerngruppe_id);
         entfernteVeralteteLerngruppen += 1;
       }
@@ -1163,6 +1238,7 @@ export function uebernehmeImportPaket(
     entfernteVeralteteZuteilungen,
     entfernteVeralteteLerngruppen,
     geschuetzteGeplantZeilen,
+    geloesteVerweise,
   };
 }
 
@@ -1178,6 +1254,8 @@ export function importiereMusterschuleJson(
   withImmediateTransaction(conn.sqlite, () => {
     // Vorhandene Fachdaten zurücksetzen (Auth-Tabellen bleiben unberührt!)
     const clearOrder = [
+      "uv_konflikt_status",
+      "uv_fassung",
       "variante_aenderung",
       "besetzungsvorgang",
       "zuteilung",

@@ -90,6 +90,8 @@ async function main() {
       // Unauthentifizierte Seiten -> 307 /login (auch per RSC!)
       for (const p of [
         "/",
+        "/uv",
+        "/uv/druck?typ=einsatzmitteilung",
         "/kollegium",
         "/kollegium/P_001",
         "/faecher",
@@ -107,6 +109,10 @@ async function main() {
       for (const [m, p] of [
         ["GET", "/api/suche?q=HOF"],
         ["GET", "/api/personen/P_001"],
+        ["GET", "/api/uv?plan=2027/28-1"],
+        ["POST", "/api/uv"],
+        ["GET", "/api/uv/vorlage?plan=2027/28-1&fach=F_CH"],
+        ["GET", "/api/uv/export?plan=2027/28-1&format=csv"],
         ["POST", "/api/stundentafel"],
         ["POST", "/api/varianten"],
         ["POST", "/api/szenarien"],
@@ -137,6 +143,7 @@ async function main() {
 
       // Cross-Origin 403 & null/kaputtes JSON 400
       for (const [m, p] of [
+        ["POST", "/api/uv"],
         ["POST", "/api/stundentafel"],
         ["POST", "/api/varianten"],
         ["POST", "/api/szenarien"],
@@ -191,6 +198,14 @@ async function main() {
 
       const pages = [
         ["/", "Lagebild"],
+        ["/uv?plan=2027/28-1&schritt=1", "Gesamtbilanz 1. Halbjahr"],
+        ["/uv?plan=2027/28-1&schritt=5&sicht=konflikte", "Offene Punkte"],
+        ["/uv?plan=2027/28-1&schritt=5&sicht=tafel", "Tastaturbedienung"],
+        ["/uv?plan=2027/28-1&schritt=5&sicht=lehrkraefte", "Freie Stunden zuerst"],
+        ["/uv?plan=2027/28-1&schritt=6", "Weg 1: Übergabeliste"],
+        ["/uv/druck?typ=vorlage&plan=2027/28-1&fach=F_CH", "Fachschaftsvorlage:"],
+        ["/uv/druck?typ=einsatzmitteilung&plan=2027/28-1", "Einsatzmitteilungen"],
+        ["/uv/druck?typ=klassenuebersicht&plan=2027/28-1", "Klassenübersichten"],
         ["/kollegium?plan=2026/27-1", "Kollegium"],
         ["/kollegium/P_001?plan=2026/27-1", "stille Kontrolle"],
         ["/faecher?plan=2026/27-1&fach=F_CH&tab=bilanz", "Fachpotenzial"],
@@ -210,7 +225,7 @@ async function main() {
           }
         }
       }
-      console.log(`  OK: Keines der ${geburtsdaten.length} Geburtsdaten taucht auf den 9 Seiten auf`);
+      console.log(`  OK: Keines der ${geburtsdaten.length} Geburtsdaten taucht auf den ${pages.length} Seiten auf`);
 
       // P0-2: Stundentafel-Bedarfs-Update auf gültig -> 400
       const badSt = await fetch(`${base}/api/stundentafel`, {
@@ -244,6 +259,66 @@ async function main() {
         badDelta.status === 400 && !String(badDeltaJson.error).includes("FOREIGN KEY"),
         "P1-1/P2-5: Delta auf gültigen Plan sauber abgewiesen (400)",
       );
+
+      // Stufe 2 Live-Checks: Excel-Vorlage downloaden + zurückprüfen (idempotent), CSV/Excel Übergabeliste, Schutz gegen gültigen Plan
+      const xlVorlage = await fetch(`${base}/api/uv/vorlage?plan=2027/28-1&fach=F_CH&format=xlsx`, {
+        headers: { Cookie: cookies },
+      });
+      const xlBytes = new Uint8Array(await xlVorlage.arrayBuffer());
+      assert(
+        xlVorlage.status === 200 && xlBytes.byteLength > 3000 && xlBytes[0] === 0x50 && xlBytes[1] === 0x4b,
+        "Stufe 2: Excel-Fachschaftsvorlage (.xlsx) erzeugt",
+      );
+
+      const xlCheck = await fetch(`${base}/api/uv/vorlage?plan=2027/28-1&fach=F_CH`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", Cookie: cookies, Origin: base },
+        body: xlBytes,
+      });
+      const xlCheckJson = await xlCheck.json();
+      assert(
+        xlCheck.status === 200 && xlCheckJson.ok && xlCheckJson.pruefung.fehler_anzahl === 0,
+        "Stufe 2: Excel-Rücklauf erfolgreich geprüft (0 Fehler)",
+      );
+
+      // Rohe SQLite-Bytes an /api/uv/vorlage abweisen
+      const badSqliteUpload = await fetch(`${base}/api/uv/vorlage?plan=2027/28-1`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", Cookie: cookies, Origin: base },
+        body: Buffer.from("SQLite format 3\0test"),
+      });
+      assert(badSqliteUpload.status === 400, "Stufe 2: Rohe SQLite an /api/uv/vorlage abgewiesen (400)");
+
+      const csvExp = await fetch(`${base}/api/uv/export?plan=2027/28-1&format=csv`, {
+        headers: { Cookie: cookies },
+      });
+      const csvText = await csvExp.text();
+      assert(
+        csvExp.status === 200 && csvText.includes("1_Klassenleitung") && csvText.includes("3_Klassenverband"),
+        "Stufe 2: Weg-1-Übergabeliste CSV enthält alle SVWS-Bereiche",
+      );
+
+      const xlExp = await fetch(`${base}/api/uv/export?plan=2027/28-1&format=xlsx`, {
+        headers: { Cookie: cookies },
+      });
+      const xlExpBytes = new Uint8Array(await xlExp.arrayBuffer());
+      assert(
+        xlExp.status === 200 && xlExpBytes.byteLength > 4000 && xlExpBytes[0] === 0x50 && xlExpBytes[1] === 0x4b,
+        "Stufe 2: Weg-1-Übergabeliste Excel (.xlsx) erzeugt",
+      );
+
+      // UV-Mutation auf gültigem Plan abgewiesen (400)
+      const uvOnGueltig = await fetch(`${base}/api/uv`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({
+          aktion: "vorbelegung_setzen",
+          plan_id: "2026/27-1",
+          lerngruppe_id: "LG_0001",
+          person_id: "P_001",
+        }),
+      });
+      assert(uvOnGueltig.status === 400, "Stufe 2: UV-Änderung auf gültigem Plan abgewiesen (400)");
 
       // 2. Durchlauf: 2FA-Pflicht aktiv -> RSC-Abruf ohne 2FA darf KEINE Schul-/Plan-/Variantennamen leaken (P2-1)!
       await stopServer(srv.proc);

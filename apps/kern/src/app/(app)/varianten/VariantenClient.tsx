@@ -199,6 +199,7 @@ export function VariantenClient({
   // P0-1: Standard-Zeitraum = tatsächlicher Zeitraum der Zuteilung (Ganzjahr bei gilt_in='beide')
   const [zeitraumModus, setZeitraumModus] = useState<"zuteilung" | "hj1" | "hj2">("zuteilung");
   const [begruendung, setBegruendung] = useState("");
+  const [confirmBasisGeaendert, setConfirmBasisGeaendert] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
@@ -311,7 +312,11 @@ export function VariantenClient({
       const res = await fetch(`/api/varianten/${encodeURIComponent(vergleich.variante_plan_id)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ aktion: "uebernehmen", erwartete_basis_version: basisVersion }),
+        body: JSON.stringify({
+          aktion: "uebernehmen",
+          erwartete_basis_version: basisVersion,
+          bestaetige_basis_aenderung: confirmBasisGeaendert,
+        }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -465,7 +470,12 @@ export function VariantenClient({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={busy || vergleich.deltas.length === 0 || vergleich.hauptplan_konflikte_anzahl > 0}
+                disabled={
+                  busy ||
+                  vergleich.deltas.length === 0 ||
+                  vergleich.hauptplan_konflikte_anzahl > 0 ||
+                  (vergleich.basis_geaendert_seit_erstellung && !confirmBasisGeaendert)
+                }
                 onClick={handleApplyVariante}
                 className="rounded bg-emerald-800 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
               >
@@ -481,6 +491,24 @@ export function VariantenClient({
               </button>
             </div>
           </div>
+
+          {vergleich.basis_geaendert_seit_erstellung && (
+            <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-2">
+              <p>
+                <strong>Hauptplan seit Varianten-Anlage verändert (R1):</strong> Die Variante wurde auf
+                Hauptplan-Version {vergleich.basis_erstellt_version} erstellt; aktueller Stand ist Version{" "}
+                {vergleich.basis_aktuell_version}. Bitte prüfen Sie den aktuellen Vergleich vor der Übernahme.
+              </p>
+              <label className="inline-flex items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={confirmBasisGeaendert}
+                  onChange={(e) => setConfirmBasisGeaendert(e.target.checked)}
+                />
+                <span>Vergleich gegen aktuellen Hauptplan geprüft – Übernahme trotzdem freigeben</span>
+              </label>
+            </div>
+          )}
 
           {vergleich.hauptplan_konflikte_anzahl > 0 && (
             <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-950">

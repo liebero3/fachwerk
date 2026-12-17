@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { berechneLagebild, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { berechneLagebild, berechneUvWorkspace, ladePlanAbzugAusDb } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
@@ -51,6 +51,24 @@ export default async function LagebildPage({
   const lagebild = berechneLagebild(abzug, ctx.planId, heute, ctx.zuteilungenOverride, ctx.varianteId);
   const lauf = jahreslaufHinweis(ctx.plan?.halbjahr);
 
+  // Aktiver UV-Fortschritt (UI/UX-Konzept 4.1 Punkt 3): aktiver Planungs-Stand oder erster Planungs-Stand
+  const uvPlan =
+    ctx.plan?.art === "Planung"
+      ? ctx.plan
+      : abzug.planstaende
+          .filter((p) => p.art === "Planung")
+          .sort((a, b) => a.halbjahr.localeCompare(b.halbjahr))[0] ?? null;
+  const uvWs = uvPlan
+    ? berechneUvWorkspace(abzug, uvPlan.plan_id, heute, {
+        zuteilungenOverride: ctx.planId === uvPlan.plan_id ? ctx.zuteilungenOverride : undefined,
+        varianteBezeichnung: ctx.planId === uvPlan.plan_id ? ctx.variante?.bezeichnung ?? null : null,
+      })
+    : null;
+  const uvEingelesenOderEntschieden = uvWs
+    ? uvWs.faecher.filter((f) => f.status === "eingelesen" || f.status === "entschieden").length
+    : 0;
+  const uvEntschieden = uvWs ? uvWs.faecher.filter((f) => f.status === "entschieden").length : 0;
+
   const planQs = new URLSearchParams();
   if (ctx.planId) planQs.set("plan", ctx.planId);
   if (ctx.varianteId) planQs.set("variante", ctx.varianteId);
@@ -89,6 +107,12 @@ export default async function LagebildPage({
         </div>
         {ctx.plan && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Link
+              href={`/uv${suffix}`}
+              className="rounded bg-blue-800 px-3 py-1.5 font-medium text-white hover:bg-blue-900"
+            >
+              Unterrichtsverteilung
+            </Link>
             <Link
               href={`/system/stundentafel${suffix}`}
               className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
@@ -273,6 +297,45 @@ export default async function LagebildPage({
           )}
         </div>
       </div>
+
+      {/* Aktiver UV-Fortschritt (UI/UX-Konzept 4.1 Punkt 3) */}
+      {uvWs && uvPlan && (
+        <div className="rounded-lg border border-blue-200 bg-blue-50/50 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="text-xs font-semibold uppercase tracking-wide text-blue-900">
+              Aktiver UV-Fortschritt – Planung {uvPlan.halbjahr}
+            </div>
+            <div className="text-sm text-slate-900">
+              <strong>
+                {uvEingelesenOderEntschieden} von {uvWs.faecher.length}
+              </strong>{" "}
+              Fächern eingelesen ({uvEntschieden} entschieden) ·{" "}
+              <span className={uvWs.konflikt_zaehler.blocker_offen > 0 ? "font-semibold text-red-800" : "text-emerald-800"}>
+                🔴 {uvWs.konflikt_zaehler.blocker_offen} Blocker
+              </span>{" "}
+              ·{" "}
+              <span className={uvWs.konflikt_zaehler.entscheiden_offen > 0 ? "font-semibold text-amber-900" : "text-slate-600"}>
+                🟠 {uvWs.konflikt_zaehler.entscheiden_offen} zu entscheiden
+              </span>{" "}
+              · 🟡 {uvWs.konflikt_zaehler.hinweis_offen} Hinweise
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Link
+              href={`/uv?plan=${encodeURIComponent(uvPlan.plan_id)}&schritt=4`}
+              className="rounded border border-blue-300 bg-white px-3 py-1.5 font-medium text-blue-950 hover:bg-blue-50"
+            >
+              Rückläufe erfassen
+            </Link>
+            <Link
+              href={`/uv?plan=${encodeURIComponent(uvPlan.plan_id)}&schritt=5`}
+              className="rounded bg-blue-800 px-3 py-1.5 font-semibold text-white hover:bg-blue-900"
+            >
+              Abgleich öffnen →
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* Block 2 & 3: Nächste Entscheidungen & Fristen + Fachampel (Ausnahmen zuerst) */}
       {ctx.plan && (

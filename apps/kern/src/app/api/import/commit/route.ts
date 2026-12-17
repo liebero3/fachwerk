@@ -2,9 +2,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { createVerifiedBackup, hasSqliteMagicBytes, ImportPaketV1Schema } from "@fachwerk/schema";
-import { erstelleImportPruefliste, importiereMusterschuleJson, uebernehmeImportPaket } from "@fachwerk/fach";
+import {
+  erstelleImportPruefliste,
+  importiereMusterschuleJson,
+  ladePlanAbzugAusDb,
+  uebernehmeImportPaket,
+  uebernehmePlanungZuGueltig,
+  vergleicheImportPaketMitUvPlan,
+} from "@fachwerk/fach";
 import { getBackupDir, getKernConnection } from "@/lib/db";
-import { assertSameOrigin, readLimitedBody, verifyImportPaketSha256 } from "@/lib/http";
+import { assertSameOrigin, fachErrorResponse, readLimitedBody, verifyImportPaketSha256 } from "@/lib/http";
 import { isUebungsmodusEnabled, requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -111,6 +118,19 @@ export async function POST(req: Request) {
     );
   }
 
+  const modus = typeof body.modus === "string" ? body.modus : "aktualisieren";
+  const uvPlanId = typeof body.uv_plan_id === "string" ? body.uv_plan_id : parsed.data.abschnitt.halbjahr;
+
+  if (modus === "rueckkontrolle") {
+    try {
+      const abzug = ladePlanAbzugAusDb(conn.db);
+      const rueckkontrolle = vergleicheImportPaketMitUvPlan(abzug, uvPlanId, parsed.data);
+      return NextResponse.json({ ok: true, mode: "rueckkontrolle", rueckkontrolle });
+    } catch (err) {
+      return fachErrorResponse(err, "Rückkontroll-Abgleich fehlgeschlagen.");
+    }
+  }
+
   const pruef = erstelleImportPruefliste(conn.db, parsed.data);
   if (!pruef.summenprobe.ok) {
     return NextResponse.json(
@@ -120,6 +140,22 @@ export async function POST(req: Request) {
   }
 
   try {
+    if (modus === "planung_zu_gueltig") {
+      const userKennung = authRes.session.user.email || authRes.session.user.name;
+      const res = uebernehmePlanungZuGueltig(conn, parsed.data, {
+        uv_plan_id: uvPlanId,
+        backup_dir: getBackupDir(),
+        benutzer_kennung: userKennung,
+        uebungsdaten: Boolean(body.uebungsdaten ?? false),
+      });
+      return NextResponse.json({
+        ok: true,
+        mode: "planung_zu_gueltig",
+        ...res,
+        backupPath: res.backupPath ? path.basename(res.backupPath) : null,
+      });
+    }
+
     const res = uebernehmeImportPaket(conn, parsed.data, {
       backupDir: getBackupDir(),
       uebungsdaten: Boolean(body.uebungsdaten ?? false),
@@ -131,9 +167,6 @@ export async function POST(req: Request) {
       backupPath: res.backupPath ? path.basename(res.backupPath) : null,
     });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Übernahme fehlgeschlagen (Transaktion zurückgerollt)." },
-      { status: 422 },
-    );
+    return fachErrorResponse(err, "Übernahme fehlgeschlagen (Transaktion zurückgerollt).");
   }
 }

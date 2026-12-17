@@ -1,0 +1,543 @@
+import crypto from "node:crypto";
+import type ExcelJSType from "exceljs";
+import { berechneFachschaftsVorlageDaten, type UebergabelisteDaten } from "./stufe2-export.ts";
+import { berechneUvWorkspace, ermittleJahrespaar, holeJahrespaarLerngruppen } from "./stufe2-uv.ts";
+import { Fachfehler } from "./validierung.ts";
+import type { PlanAbzug } from "./types.ts";
+
+async function loadExcelJS(): Promise<typeof ExcelJSType> {
+  const mod = await import("exceljs");
+  return (mod.default ?? mod) as typeof ExcelJSType;
+}
+
+export const FACHSCHAFT_FORMULAR_VERSION = "1";
+
+function safeExcelText(val: string | null | undefined): string {
+  const s = val ?? "";
+  // Schutz vor Formelausführung in Excel/LibreOffice bei nutzergepflegten Texten
+  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+}
+
+function zeilenFingerprint(lg: {
+  lerngruppe_id: string;
+  jahrgang: string;
+  bezeichnung: string;
+  wochenstunden_ch: number;
+  gilt_in: string;
+}): string {
+  const raw = `${lg.lerngruppe_id}|${lg.jahrgang}|${lg.bezeichnung}|${lg.wochenstunden_ch}|${lg.gilt_in}`;
+  return crypto.createHash("sha256").update(raw, "utf-8").digest("hex").slice(0, 12);
+}
+
+/**
+ * Erzeugt eine geschützte Excel-Fachschaftsvorlage (`.xlsx`) mit `exceljs` (B5 6.1 & UI/UX 4.2 Punkt 3):
+ * - Freigegebenes Filtern und Sortieren, gesperrte Strukturspalten
+ * - Geschützte Metadaten im versteckten Blatt `_fachwerk_meta` (`plan_id`, `fach_id`, `formular_version`)
+ * - Zeilenweiser Struktur-Fingerprint je Lerngruppe für 100 % idempotenten Rücklauf
+ * - Enthält bewusst KEINE Stunden einer Lehrkraft in anderen Fächern!
+ */
+export async function erzeugeFachschaftsExcel(
+  abzug: PlanAbzug,
+  planId: string,
+  fachId: string,
+): Promise<{ buffer: Buffer; filename: string; lerngruppen_anzahl: number }> {
+  const daten = berechneFachschaftsVorlageDaten(abzug, planId, fachId);
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "Fachwerk";
+  wb.created = new Date();
+
+  const sheet = wb.addWorksheet("Fachschaftsvorschlag", {
+    views: [{ state: "frozen", ySplit: 4 }],
+  });
+
+  // Kopfzeilen
+  sheet.mergeCells("A1:I1");
+  sheet.getCell("A1").value = `${daten.schulname} – Fachschaftsvorlage ${daten.fach.bezeichnung} (${daten.fach.kuerzel}) – Schuljahr ${daten.schuljahr}`;
+  sheet.getCell("A1").font = { bold: true, size: 12 };
+
+  sheet.mergeCells("A2:I2");
+  sheet.getCell("A2").value =
+    "Hinweis: Nur Spalten „Vorschlag (Kürzel)“ und „Bemerkung“ ausfüllen. 📌-Vorbelegungen der Schulleitung bitte nicht überschreiben – abweichende Hinweise in „Bemerkung“ eintragen. Stunden in anderen Fächern sind bewusst ausgeblendet.";
+  sheet.getCell("A2").font = { italic: true, size: 9, color: { argb: "FF475569" } };
+
+  const headers = [
+    "Jahrgang",
+    "Klasse / Kurs",
+    "Kursart",
+    "Std.",
+    "Halbjahre",
+    "Vorjahr",
+    "Vorbelegung (SL)",
+    "Vorschlag (Kürzel)",
+    "Bemerkung",
+    "LG_ID",
+    "FINGERPRINT",
+  ];
+  const headerRow = sheet.getRow(4);
+  headerRow.values = headers;
+  headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } };
+  headerRow.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E293B" } };
+
+  sheet.columns = [
+    { width: 10 },
+    { width: 18 },
+    { width: 16 },
+    { width: 8 },
+    { width: 13 },
+    { width: 11 },
+    { width: 16 },
+    { width: 18 },
+    { width: 34 },
+    { width: 22, hidden: true },
+    { width: 15, hidden: true },
+  ];
+
+  // AutoFilter auf sichtbare Spalten (Sortieren & Filtern im geschützten Blatt freigegeben!)
+  sheet.autoFilter = {
+    from: { row: 4, column: 1 },
+    to: { row: Math.max(4, 4 + daten.lerngruppen.length), column: 9 },
+  };
+
+  let rowIdx = 5;
+  for (const lg of daten.lerngruppen) {
+    const fp = zeilenFingerprint(lg);
+    const r = sheet.getRow(rowIdx);
+    const hatVorb = Boolean(lg.vorbelegung_kuerzel);
+    r.values = [
+      safeExcelText(lg.jahrgang),
+      safeExcelText(lg.bezeichnung),
+      safeExcelText(lg.kursart),
+      Number((lg.wochenstunden_ch / 100).toFixed(2)),
+      safeExcelText(lg.gilt_in),
+      safeExcelText(lg.vorgaenger_kuerzel ?? ""),
+      hatVorb ? `📌 ${safeExcelText(lg.vorbelegung_kuerzel)}` : "",
+      safeExcelText(lg.vorschlag_kuerzel ?? ""),
+      safeExcelText(lg.vorschlag_bemerkung ?? ""),
+      lg.lerngruppe_id,
+      fp,
+    ];
+
+    // Strukturzellen sperren, nur Vorschlag (wenn nicht 📌-vorbelegt) & Bemerkung entsperren!
+    for (let c = 1; c <= 11; c++) {
+      r.getCell(c).protection = { locked: true };
+    }
+    if (!hatVorb) {
+      r.getCell(8).protection = { locked: false };
+      r.getCell(8).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF0F9FF" } };
+    } else {
+      r.getCell(7).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEF3C7" } };
+      r.getCell(8).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } };
+    }
+    r.getCell(9).protection = { locked: false };
+    r.getCell(9).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8FAFC" } };
+    rowIdx += 1;
+  }
+
+  // Blattschutz ohne Passwort (schützt vor versehentlichem Überschreiben, erlaubt Filtern & Sortieren!)
+  await sheet.protect("", {
+    selectLockedCells: true,
+    selectUnlockedCells: true,
+    sort: true,
+    autoFilter: true,
+    formatRows: true,
+    formatColumns: true,
+  });
+
+  // Blatt 2: Qualifizierte Lehrkräfte dieses Fachs (OHNE Stunden aus anderen Fächern!)
+  const lkSheet = wb.addWorksheet("Fach-Kollegium (Info)");
+  lkSheet.addRow(["Kürzel", "Name", "Sek I", "Sek II", "Hinweis"]);
+  lkSheet.getRow(1).font = { bold: true };
+  lkSheet.columns = [{ width: 12 }, { width: 26 }, { width: 20 }, { width: 20 }, { width: 24 }];
+  for (const lk of daten.qualifizierte_lehrkraefte) {
+    lkSheet.addRow([
+      safeExcelText(lk.kuerzel),
+      safeExcelText(`${lk.name}${lk.vorname ? `, ${lk.vorname}` : ""}`),
+      safeExcelText(lk.rang_sek1 ?? "–"),
+      safeExcelText(lk.rang_sek2 ?? "–"),
+      safeExcelText(lk.ist_platzhalter ? "Platzhalter (N. N.)" : (lk.abgang_hinweis ?? "")),
+    ]);
+  }
+  await lkSheet.protect("", { selectLockedCells: true, sort: true, autoFilter: true });
+
+  // Blatt 3: Versteckte Metadaten für idempotenten Rücklauf
+  const metaSheet = wb.addWorksheet("_fachwerk_meta", { state: "veryHidden" });
+  metaSheet.addRow(["key", "value"]);
+  metaSheet.addRow(["formular_version", FACHSCHAFT_FORMULAR_VERSION]);
+  metaSheet.addRow(["plan_id", planId]);
+  metaSheet.addRow(["fach_id", fachId]);
+  metaSheet.addRow(["fach_kuerzel", daten.fach.kuerzel]);
+  metaSheet.addRow(["schuljahr", daten.schuljahr]);
+  metaSheet.addRow(["erzeugt_am", new Date().toISOString()]);
+
+  const arrBuf = await wb.xlsx.writeBuffer();
+  const safeSj = daten.schuljahr.replace(/[^0-9A-Za-z_-]/g, "-");
+  const safeKrz = daten.fach.kuerzel.replace(/[^0-9A-Za-z_-]/g, "");
+  return {
+    buffer: Buffer.from(arrBuf),
+    filename: `fachwerk-vorlage-${safeSj}-${safeKrz}.xlsx`,
+    lerngruppen_anzahl: daten.lerngruppen.length,
+  };
+}
+
+export interface ExcelRuecklaufZeile {
+  lerngruppe_id: string;
+  jahrgang: string;
+  bezeichnung: string;
+  wochenstunden_ch: number;
+  gilt_in: string;
+  eingelesen_kuerzel: string | null;
+  aufgeloest_person_id: string | null;
+  bemerkung: string | null;
+  vorbelegung_kuerzel: string | null;
+  bisher_vorschlag_kuerzel: string | null;
+  entscheidung_kuerzel: string | null;
+  status:
+    | "unveraendert"
+    | "neu_oder_geaendert"
+    | "abweichung_von_vorbelegung"
+    | "entscheidung_geschuetzt"
+    | "unbekanntes_kuerzel"
+    | "struktur_abweichung";
+  hinweis: string;
+}
+
+export interface ExcelRuecklaufPruefung {
+  plan_id: string;
+  fach_id: string;
+  fach_kuerzel: string;
+  formular_version: string;
+  zeilen: ExcelRuecklaufZeile[];
+  fehler_anzahl: number;
+  neu_oder_geaendert_anzahl: number;
+  unveraendert_anzahl: number;
+  abweichung_vorbelegung_anzahl: number;
+  entscheidung_geschuetzt_anzahl: number;
+}
+
+/**
+ * Liest eine zurückgesendete Fachschafts-Excel-Datei (`exceljs`) ein, prüft Metadaten &
+ * zeilenweisen Struktur-Fingerprint und erstellt die Vergleichsansicht „Quelle gegen Entscheidung“.
+ */
+export async function pruefeFachschaftsExcel(
+  abzug: PlanAbzug,
+  planId: string,
+  buffer: Buffer | Uint8Array,
+  erwartetesFachId?: string,
+): Promise<ExcelRuecklaufPruefung> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  try {
+    await wb.xlsx.load(buffer as unknown as ArrayBuffer);
+  } catch {
+    throw new Fachfehler("Die hochgeladene Datei ist keine gültige Excel-Datei (.xlsx).", 400);
+  }
+
+  const metaSheet = wb.getWorksheet("_fachwerk_meta");
+  const mainSheet = wb.getWorksheet("Fachschaftsvorschlag");
+  if (!metaSheet || !mainSheet) {
+    throw new Fachfehler(
+      "Die Excel-Datei enthält keine Fachwerk-Metadaten (_fachwerk_meta / Fachschaftsvorschlag). Bitte die aus Fachwerk erzeugte Vorlage verwenden.",
+      400,
+    );
+  }
+
+  const meta = new Map<string, string>();
+  metaSheet.eachRow((row, idx) => {
+    if (idx === 1) return;
+    const k = String(row.getCell(1).value ?? "").trim();
+    const v = String(row.getCell(2).value ?? "").trim();
+    if (k) meta.set(k, v);
+  });
+
+  const formVer = meta.get("formular_version") ?? "";
+  const metaPlanId = meta.get("plan_id") ?? "";
+  const metaFachId = meta.get("fach_id") ?? "";
+  if (formVer !== FACHSCHAFT_FORMULAR_VERSION) {
+    throw new Fachfehler(`Unbekannte Formularversion „${formVer}“ (erwartet ${FACHSCHAFT_FORMULAR_VERSION}).`, 400);
+  }
+
+  const paar = ermittleJahrespaar(abzug, planId);
+  if (!paar) throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
+  const paarIds = new Set([paar.plan.plan_id, ...(paar.partner ? [paar.partner.plan_id] : [])]);
+  if (!paarIds.has(metaPlanId)) {
+    throw new Fachfehler(
+      `Excel-Vorlage gehört zu Planstand „${metaPlanId}“, aktiv ist jedoch ${paar.plan.halbjahr}.`,
+      400,
+    );
+  }
+  if (erwartetesFachId && metaFachId !== erwartetesFachId) {
+    throw new Fachfehler("Excel-Vorlage gehört zu einem anderen Fach.", 400);
+  }
+
+  const f = abzug.faecher.find((x) => x.fach_id === metaFachId);
+  if (!f) throw new Fachfehler(`Fach aus Excel-Metadaten nicht gefunden: ${metaFachId}`, 404);
+
+  const ws = berechneUvWorkspace(abzug, paar.plan.plan_id, new Date().toISOString().slice(0, 10));
+  if (!ws) throw new Fachfehler("UV-Workspace konnte nicht geladen werden.", 500);
+
+  const paarLgIds = new Set(holeJahrespaarLerngruppen(abzug, paar).map((l) => l.lerngruppe_id));
+  const lgById = new Map(ws.lerngruppen.filter((l) => l.fach_id === metaFachId).map((l) => [l.lerngruppe_id, l]));
+  const personByKrz = new Map(abzug.personen.map((p) => [p.kuerzel.trim().toUpperCase(), p]));
+
+  const zeilen: ExcelRuecklaufZeile[] = [];
+  const seenLg = new Set<string>();
+
+  mainSheet.eachRow((row, rowNumber) => {
+    if (rowNumber < 5) return;
+    const lgId = String(row.getCell(10).value ?? "").trim();
+    const fpExcel = String(row.getCell(11).value ?? "").trim();
+    if (!lgId) return;
+    if (seenLg.has(lgId)) return;
+    seenLg.add(lgId);
+
+    const rawKrz = String(row.getCell(8).value ?? "").trim().replace(/^'/, "");
+    const rawBem = String(row.getCell(9).value ?? "").trim().replace(/^'/, "");
+    const normKrz = rawKrz ? rawKrz.toUpperCase() : null;
+    const normBem = rawBem || null;
+
+    const lg = lgById.get(lgId);
+    if (!lg || !paarLgIds.has(lgId)) {
+      zeilen.push({
+        lerngruppe_id: lgId,
+        jahrgang: String(row.getCell(1).value ?? ""),
+        bezeichnung: String(row.getCell(2).value ?? lgId),
+        wochenstunden_ch: 0,
+        gilt_in: String(row.getCell(5).value ?? ""),
+        eingelesen_kuerzel: normKrz,
+        aufgeloest_person_id: null,
+        bemerkung: normBem,
+        vorbelegung_kuerzel: null,
+        bisher_vorschlag_kuerzel: null,
+        entscheidung_kuerzel: null,
+        status: "struktur_abweichung",
+        hinweis: "Lerngruppe existiert im aktuellen Planstand dieses Fachs nicht mehr.",
+      });
+      return;
+    }
+
+    const expectedFp = zeilenFingerprint(lg);
+    if (fpExcel && fpExcel !== expectedFp) {
+      zeilen.push({
+        lerngruppe_id: lgId,
+        jahrgang: lg.jahrgang,
+        bezeichnung: lg.bezeichnung,
+        wochenstunden_ch: lg.wochenstunden_ch,
+        gilt_in: lg.gilt_in,
+        eingelesen_kuerzel: normKrz,
+        aufgeloest_person_id: null,
+        bemerkung: normBem,
+        vorbelegung_kuerzel: lg.vorbelegung?.person_kuerzel ?? null,
+        bisher_vorschlag_kuerzel: lg.vorschlag?.person_kuerzel ?? null,
+        entscheidung_kuerzel: lg.entscheidung?.person_kuerzel ?? null,
+        status: "struktur_abweichung",
+        hinweis: "Struktur-Fingerprint weicht ab (Stunden, Halbjahr oder Bezeichnung seit Ausgabe geändert).",
+      });
+      return;
+    }
+
+    const person = normKrz ? personByKrz.get(normKrz) : undefined;
+    if (normKrz && !person) {
+      zeilen.push({
+        lerngruppe_id: lgId,
+        jahrgang: lg.jahrgang,
+        bezeichnung: lg.bezeichnung,
+        wochenstunden_ch: lg.wochenstunden_ch,
+        gilt_in: lg.gilt_in,
+        eingelesen_kuerzel: normKrz,
+        aufgeloest_person_id: null,
+        bemerkung: normBem,
+        vorbelegung_kuerzel: lg.vorbelegung?.person_kuerzel ?? null,
+        bisher_vorschlag_kuerzel: lg.vorschlag?.person_kuerzel ?? null,
+        entscheidung_kuerzel: lg.entscheidung?.person_kuerzel ?? null,
+        status: "unbekanntes_kuerzel",
+        hinweis: `Kürzel „${normKrz}“ ist im Kollegium unbekannt.`,
+      });
+      return;
+    }
+
+    const gleichWieBisher =
+      (lg.vorschlag?.person_id ?? null) === (person?.person_id ?? null) &&
+      (lg.vorschlag?.bemerkung ?? null) === normBem;
+
+    let status: ExcelRuecklaufZeile["status"] = "neu_oder_geaendert";
+    let hinweis = person ? `Vorschlag: ${person.kuerzel}` : "Kein Vorschlag eingetragen";
+
+    if (gleichWieBisher) {
+      status = "unveraendert";
+      hinweis = "Unverändert (idempotent)";
+    } else if (lg.entscheidung) {
+      status = "entscheidung_geschuetzt";
+      hinweis = `SL-Entscheidung (${lg.entscheidung.person_kuerzel}) bleibt durch Ebenen-Überlagerung geschützt; Vorschlag wird nur dokumentiert.`;
+    } else if (
+      lg.vorbelegung &&
+      ((person && person.person_id !== lg.vorbelegung.person_id) || normBem !== null)
+    ) {
+      status = "abweichung_von_vorbelegung";
+      hinweis = `Abweichung / Hinweis zu 📌-Vorbelegung (${lg.vorbelegung.person_kuerzel}) – erscheint im Abgleich.`;
+    }
+
+    zeilen.push({
+      lerngruppe_id: lgId,
+      jahrgang: lg.jahrgang,
+      bezeichnung: lg.bezeichnung,
+      wochenstunden_ch: lg.wochenstunden_ch,
+      gilt_in: lg.gilt_in,
+      eingelesen_kuerzel: normKrz,
+      aufgeloest_person_id: person?.person_id ?? null,
+      bemerkung: normBem,
+      vorbelegung_kuerzel: lg.vorbelegung?.person_kuerzel ?? null,
+      bisher_vorschlag_kuerzel: lg.vorschlag?.person_kuerzel ?? null,
+      entscheidung_kuerzel: lg.entscheidung?.person_kuerzel ?? null,
+      status,
+      hinweis,
+    });
+  });
+
+  return {
+    plan_id: paar.plan.plan_id,
+    fach_id: f.fach_id,
+    fach_kuerzel: f.kuerzel,
+    formular_version: formVer,
+    zeilen,
+    fehler_anzahl: zeilen.filter((z) => z.status === "unbekanntes_kuerzel" || z.status === "struktur_abweichung").length,
+    neu_oder_geaendert_anzahl: zeilen.filter(
+      (z) =>
+        z.status === "neu_oder_geaendert" ||
+        z.status === "abweichung_von_vorbelegung" ||
+        z.status === "entscheidung_geschuetzt",
+    ).length,
+    unveraendert_anzahl: zeilen.filter((z) => z.status === "unveraendert").length,
+    abweichung_vorbelegung_anzahl: zeilen.filter((z) => z.status === "abweichung_von_vorbelegung").length,
+    entscheidung_geschuetzt_anzahl: zeilen.filter((z) => z.status === "entscheidung_geschuetzt").length,
+  };
+}
+
+/** Erzeugt die Weg-1-Übergabeliste in exakter SVWS-Pflegereihenfolge als Excel-Arbeitsmappe (4 Blätter). */
+export async function erzeugeWeg1UebergabelisteExcel(
+  daten: UebergabelisteDaten,
+): Promise<{ buffer: Buffer; filename: string }> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "Fachwerk";
+  wb.created = new Date();
+
+  const styleHeader = (sheet: ExcelJSType.Worksheet) => {
+    sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
+    sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0F172A" } };
+    sheet.views = [{ state: "frozen", ySplit: 1 }];
+  };
+
+  // Blatt 1: Klassenleitungen
+  const sheetKl = wb.addWorksheet("1_Klassenleitungen");
+  sheetKl.addRow(["Klassen.Klasse", "Lehrkraft-Kürzel", "Name", "Rolle"]);
+  sheetKl.columns = [{ width: 16 }, { width: 18 }, { width: 28 }, { width: 16 }];
+  styleHeader(sheetKl);
+  for (const r of daten.klassenleitungen) {
+    sheetKl.addRow([safeExcelText(r.klasse), safeExcelText(r.person_kuerzel), safeExcelText(r.person_name), safeExcelText(r.rolle)]);
+  }
+
+  // Blatt 2: Kurse & Kurslehrkräfte
+  const sheetKurse = wb.addWorksheet("2_Kurse");
+  sheetKurse.addRow(["Kurse.KurzBez", "Jahrgang", "Fach", "Kursart", "Wochenstd.", "Halbjahre", "Schiene", "Kurslehrkraft", "Name", "Doppelbesetzung", "Hinweis"]);
+  sheetKurse.columns = [
+    { width: 18 },
+    { width: 10 },
+    { width: 10 },
+    { width: 12 },
+    { width: 12 },
+    { width: 12 },
+    { width: 10 },
+    { width: 14 },
+    { width: 24 },
+    { width: 20 },
+    { width: 26 },
+  ];
+  styleHeader(sheetKurse);
+  for (const r of daten.kurse) {
+    sheetKurse.addRow([
+      safeExcelText(r.kurzbez),
+      safeExcelText(r.jahrgang),
+      safeExcelText(r.fach_kuerzel),
+      safeExcelText(r.kursart),
+      Number((r.wochenstunden_ch / 100).toFixed(2)),
+      safeExcelText(r.gilt_in),
+      safeExcelText(r.schiene),
+      safeExcelText(r.lehrkraft_kuerzel),
+      safeExcelText(r.lehrkraft_name),
+      safeExcelText(r.doppelbesetzung),
+      safeExcelText(r.hinweis),
+    ]);
+  }
+
+  // Blatt 3: Fachlehrkräfte im Klassenverband (Gruppenprozess)
+  const sheetKv = wb.addWorksheet("3_Klassenverband");
+  sheetKv.addRow(["Klasse", "Jahrgang", "Fach", "Wochenstd.", "Halbjahre", "Fachlehrkraft", "Name", "Doppelbesetzung", "Hinweis"]);
+  sheetKv.columns = [
+    { width: 12 },
+    { width: 10 },
+    { width: 10 },
+    { width: 12 },
+    { width: 12 },
+    { width: 14 },
+    { width: 24 },
+    { width: 20 },
+    { width: 26 },
+  ];
+  styleHeader(sheetKv);
+  for (const r of daten.klassenverband) {
+    sheetKv.addRow([
+      safeExcelText(r.klasse),
+      safeExcelText(r.jahrgang),
+      safeExcelText(r.fach_kuerzel),
+      Number((r.wochenstunden_ch / 100).toFixed(2)),
+      safeExcelText(r.gilt_in),
+      safeExcelText(r.lehrkraft_kuerzel),
+      safeExcelText(r.lehrkraft_name),
+      safeExcelText(r.doppelbesetzung),
+      safeExcelText(r.hinweis),
+    ]);
+  }
+
+  // Blatt 4: Änderungsliste
+  const sheetDiff = wb.addWorksheet("4_Aenderungsliste");
+  if (daten.delta_seit_fassung) {
+    sheetDiff.addRow(["Typ", "Fach", "Jahrgang", "Lerngruppe", "Vorher", "Neu", "Detail"]);
+    sheetDiff.columns = [{ width: 12 }, { width: 10 }, { width: 10 }, { width: 18 }, { width: 14 }, { width: 14 }, { width: 42 }];
+    styleHeader(sheetDiff);
+    for (const a of daten.aenderungen_seit_fassung) {
+      sheetDiff.addRow([
+        safeExcelText(a.typ),
+        safeExcelText(a.fach_kuerzel),
+        safeExcelText(a.jahrgang),
+        safeExcelText(a.bezeichnung),
+        safeExcelText(a.alt_person_kuerzel ?? "–"),
+        safeExcelText(a.neu_person_kuerzel ?? "–"),
+        safeExcelText(a.detail),
+      ]);
+    }
+  } else {
+    sheetDiff.addRow(["Fach", "Jahrgang", "Lerngruppe", "Vorjahr", "Vorschlag (FS)", "Entscheidung (SL)", "Begründung"]);
+    sheetDiff.columns = [{ width: 10 }, { width: 10 }, { width: 18 }, { width: 12 }, { width: 14 }, { width: 16 }, { width: 38 }];
+    styleHeader(sheetDiff);
+    for (const a of daten.aenderungen_gegenueber_vorschlag) {
+      sheetDiff.addRow([
+        safeExcelText(a.fach_kuerzel),
+        safeExcelText(a.jahrgang),
+        safeExcelText(a.bezeichnung),
+        safeExcelText(a.vorjahr_kuerzel),
+        safeExcelText(a.vorschlag_kuerzel),
+        safeExcelText(a.entscheidung_kuerzel),
+        safeExcelText(a.begruendung),
+      ]);
+    }
+  }
+
+  const arrBuf = await wb.xlsx.writeBuffer();
+  const safeSj = daten.schuljahr.replace(/[^0-9A-Za-z_-]/g, "-");
+  const suffix = daten.delta_seit_fassung ? "-delta" : "";
+  return {
+    buffer: Buffer.from(arrBuf),
+    filename: `fachwerk-uebergabeliste-${safeSj}${suffix}.xlsx`,
+  };
+}

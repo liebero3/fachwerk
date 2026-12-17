@@ -17,6 +17,7 @@ export interface PlanstandRec {
   bezeichnung: string;
   anrechnungskontingent_ch: Centihours;
   leitungszeit_ch: Centihours;
+  version?: number;
 }
 
 export interface FachRec {
@@ -144,8 +145,14 @@ export interface LerngruppeRec {
   schuelerzahl: number | null;
   gilt_in: string;
   kooperation: string;
+  kooperationsschule?: string | null;
   schiene: string | null;
   vorgaenger_id: string | null;
+  zeilenart?: string;
+  svws_lerngruppe_id?: string | null;
+  svws_kurzbez?: string | null;
+  klassen_kuerzel?: string | null;
+  version?: number;
 }
 
 export interface ZuteilungRec {
@@ -157,6 +164,8 @@ export interface ZuteilungRec {
   wochenstunden_ch: Centihours;
   deputat_stunden_ch: Centihours;
   doppelbesetzung: boolean;
+  bemerkung?: string | null;
+  zeilenart?: string;
 }
 
 export interface WunschRec {
@@ -227,6 +236,46 @@ export interface SchuleEinstellungRec {
   stand: string;
 }
 
+export interface FachschaftsstatusRec {
+  plan_id: string;
+  fach_id: string;
+  status: string;
+  eingereicht_am: string | null;
+  quelle_formular: string | null;
+}
+
+export interface FachrahmenRec {
+  person_id: string;
+  plan_id: string;
+  fach_id: string;
+  stufe: string;
+  stunden_soll_ch: Centihours;
+  toleranz_ch: Centihours;
+}
+
+export interface UvKonfliktStatusRec {
+  plan_id: string;
+  konflikt_key: string;
+  lerngruppe_id: string | null;
+  status: string;
+  notiz: string | null;
+  aktualisiert_am: string;
+  benutzer_kennung: string;
+}
+
+export interface UvFassungRec {
+  fassung_id: string;
+  plan_id: string;
+  bezeichnung: string;
+  erstellt_am: string;
+  abzug_json: string;
+}
+
+export interface VereinbarungHinweisRec {
+  person_id: string;
+  ruecksprache_bis: string | null;
+}
+
 export interface PlanAbzug {
   planstaende: PlanstandRec[];
   faecher: FachRec[];
@@ -249,6 +298,11 @@ export interface PlanAbzug {
   uebergangsannahmen?: UebergangsannahmeRec[];
   import_entwuerfe?: ImportEntwurfRec[];
   schule_einstellung?: SchuleEinstellungRec | null;
+  fachschaftsstatus?: FachschaftsstatusRec[];
+  fachrahmen?: FachrahmenRec[];
+  uv_konflikt_status?: UvKonfliktStatusRec[];
+  uv_fassungen?: UvFassungRec[];
+  vereinbarung_hinweise?: VereinbarungHinweisRec[];
 }
 
 export interface WirksameZuteilung {

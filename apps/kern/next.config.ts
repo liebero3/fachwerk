@@ -4,6 +4,12 @@ import path from "node:path";
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: path.resolve(import.meta.dirname, "../.."),
+  outputFileTracingIncludes: {
+    "/api/uv/**": [
+      "../../node_modules/generator-function/**",
+      "../../node_modules/async-function/**",
+    ],
+  },
   outputFileTracingExcludes: {
     "/**": [
       "apps/kern/data/**",
@@ -15,7 +21,7 @@ const nextConfig: NextConfig = {
       "**/*.sqlite-shm",
     ],
   },
-  serverExternalPackages: ["better-sqlite3"],
+  serverExternalPackages: ["better-sqlite3", "exceljs"],
   transpilePackages: ["@fachwerk/schema", "@fachwerk/fach"],
   async headers() {
     return [

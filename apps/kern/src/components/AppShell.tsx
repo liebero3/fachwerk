@@ -199,6 +199,7 @@ function AppShellHeader({
 
   const nav = [
     { href: "/", label: "Lagebild", match: (p: string) => p === "/" },
+    { href: "/uv", label: "Unterrichtsverteilung", match: (p: string) => p.startsWith("/uv") },
     { href: "/faecher", label: "Fächer & Vorschau", match: (p: string) => p.startsWith("/faecher") },
     { href: "/kollegium", label: "Kollegium", match: (p: string) => p.startsWith("/kollegium") },
     { href: "/import", label: "SVWS-Import", match: (p: string) => p.startsWith("/import") },
