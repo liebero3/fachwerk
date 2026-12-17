@@ -110,6 +110,7 @@ export async function PATCH(req: Request) {
   try {
     const res = await resetBenutzerPasswortAsSchulleitung({
       ...parsed.data,
+      actorUserId: authCheck.session.user.id,
       benutzer_kennung: authCheck.session.user.email,
     });
     return NextResponse.json(res, { headers: { "Cache-Control": "no-store" } });

@@ -1383,6 +1383,39 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       expect(alleUeberl[0]?.status).toBe("offen");
       expect(alleUeberl[0]?.text_inhalt).toContain("4 gemeinsame Einträge");
       expect(alleUeberl[0]?.notiz).toBe("Rückfrage an Kursleitung läuft");
+
+      // A-1: Namen in Bindestrich-Wörtern („Hoffmann-AG Robotik“, „Schulz-Hoffmann koordiniert“) erzeugen
+      // Vorab-Warnung (PERSONENDATEN_VERDACHT_IN_FREITEXT), ohne echte Komposita in Ausgabe 1 blind zu zerstören!
+      const pHof = ladePlanAbzugAusDb(conn.db).personen.find((p) => p.name.length >= 5 && !p.ist_platzhalter)!;
+      const bindestrichAufg = speichereAufgabe(conn, {
+        plan_id: "2026/27-1",
+        benutzer_kennung: "sl@test",
+        bezeichnung: `${pHof.name}-AG Robotik`,
+        art: "AG",
+        funktionsart: "dauerhaft übertragen",
+        gvp_bereich: "2 Schulspezifische Schwerpunkte",
+        gvp_sortierung: null,
+        aufgabenbeschreibung: `Koordination durch das ${pHof.name}-Team.`,
+        uebergeordnete_aufgabe_id: null,
+        ziel_id: null,
+        fundstelle: null,
+        besetzung_durch: "Schulleitung",
+        aktiv: true,
+        herkunft: "Organisation",
+        soll_personen: 1,
+        soll_vertretung: 0,
+        anrechnung_vorgesehen_std: 0,
+        anrechnung_aus: null,
+      });
+      const wsA1 = berechneAufgabenGvpWorkspace(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-10-15")!;
+      expect(
+        wsA1.vorab_pruefung.some(
+          (h) =>
+            h.code === "PERSONENDATEN_VERDACHT_IN_FREITEXT" &&
+            h.aufgabe_id === bindestrichAufg.aufgabe_id &&
+            h.detail.includes(pHof.name),
+        ),
+      ).toBe(true);
     } finally {
       conn.sqlite.close();
     }
