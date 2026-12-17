@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "eintraege": [
+    {
+      "id": 1,
+      "kuerzel": "1",
+      "schluessel": "1",
+      "text": "erworben durch LABG/OVP bzw. Laufbahnverordnung"
+    },
+    {
+      "id": 2,
+      "kuerzel": "2",
+      "schluessel": "2",
+      "text": "Unterrichtserlaubnis (z. B. Zertifikatskurs)"
+    },
+    {
+      "id": 3,
+      "kuerzel": "3",
+      "schluessel": "3",
+      "text": "mehrjähriger Unterricht ohne Lehramtsprüfung oder Unterrichtserlaubnis"
+    },
+    {
+      "id": 4,
+      "kuerzel": "9",
+      "schluessel": "9",
+      "text": "Sonstige"
+    }
+  ]
+}

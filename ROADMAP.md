@@ -23,6 +23,14 @@ Stand 17. Dezember 2026. Reihenfolge nach Abhängigkeit.
 
 - [x] C1. Kurzfassung wieder straff auf eine Seite gekürzt und auf den aktuellen Stand gebracht (17.12.2026; rund 500 Wörter, alle Hauptpunkte inkl. GVP, lokalem Extraktor und geteilter Architektur enthalten).
 
+## E. Umsetzung (Ausbaustufen aus `umsetzungsplan.md`)
+
+- [x] **Stufe 0 – Dünner Durchstich & Fundament** (17.12.2026, reine Testdaten): `npm`-Workspaces-Monorepo (`packages/{schema,fach,svws}`, `apps/{kern,extraktor}`), EUPL-1.2 (`LICENSE-CODE`) + kompakte SVWS-ASD-Kataloge (`third_party/svws-kataloge/`), Drizzle-TS + Zod als einzige Quelle mit SQLite-Pragmas/`BEGIN IMMEDIATE`/`VACUUM INTO`-Backup & Wiederherstellungstest, alle 6 Hauptentwurf-Abfragen als Vitest-Suite, lokaler SVWS-Extraktor mit `node:sqlite` (CLI) **und** SQLite-WASM (Browser) inkl. anonymem Diagnosemodus (gegen synthetische Fixture **und** offizielle SVWS-Gymnasiums-Testdatenbank geprüft), Next.js-Kern mit Better Auth (+ TOTP 2FA + OIDC-Vorbereitung), Import-Assistent (client- & serverseitige Magic-Bytes-Abweisung roher `.sqlite`-Dateien, 3-Arten-Prüfliste, Summenprobe *vor* Übernahme), erste zwei echte Sichten (*Kollegiumsliste* & *Fachbilanz Ist*), lokales Offline-SVG (`gesamtwerkzeug-datenmodell.html`) und bestandener H2-Offline-Container-Test (`docker run --network none`).
+- [ ] **Stufe 1 – Fachbilanz, Basis-Kollegium & Mehrjahresvorschau (1a/1b)** *(erst nach Auftrag; Produktiv-Probelauf nach D1)*.
+- [ ] **Stufe 2 – Unterrichtsverteilung mit Fachschaften** *(vorher Bedienprobe an der vollen Musterschule)*.
+- [ ] **Stufe 3 – Aufgabenkatalog, GVP & Sekretariat**.
+- [ ] **Stufe 4 – OIDC-Eingabeteil, Selbstauskunft & Vereinbarungen** *(erst nach D2 / Mitbestimmung)*.
+
 ## D. Zurückgestellt und für späteres Review vorgemerkt
 
 - **Rückweg in die SVWS-Verwaltungsdaten (für späteres Review vorgemerkt):** Die manuelle Übertragung über die Übergabeliste (Weg 1) samt Rückkontroll-Import ist zwar sicher, aber im Komfort noch nicht zufriedenstellend. Sobald Zugang zu realen Installationen besteht oder SVWS/SchILD neue Importwege anbieten, erneut prüfen (z. B. SchILD-NRW-3 `Kurse.dat`, direkter REST-`PATCH`-Adapter, künftiger SVWS-UV-JSON-Import).

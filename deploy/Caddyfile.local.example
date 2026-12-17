@@ -1,0 +1,5 @@
+# Beispiel für lokales TLS im Verwaltungsnetz (ohne Internet, interne CA / tls internal)
+fachwerk.verwaltung.local {
+    tls internal
+    reverse_proxy 127.0.0.1:3000
+}
