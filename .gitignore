@@ -1,6 +1,30 @@
 # Arbeitsverzeichnisse der Agenten
 .claude/
 
-# Lokal erzeugte SQLite-Testdatenbanken (erzeuge_musterschule.py --sqlite)
+# Lokal erzeugte SQLite-Testdatenbanken und Laufzeitdaten
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+data/
+backups/
+
+# Node.js / TypeScript / Next.js
+node_modules/
+.next/
+out/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+apps/extraktor/web/
+
+# Lokale Umgebungsvariablen und Zertifikate
+.env
+.env.local
+.env.*.local
+*.pem
+*.key

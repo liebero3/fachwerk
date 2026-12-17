@@ -1,0 +1,848 @@
+import Database from "better-sqlite3";
+import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import fs from "node:fs";
+import path from "node:path";
+import * as schema from "./schema.ts";
+
+export type FachwerkDb = BetterSQLite3Database<typeof schema>;
+
+export interface FachwerkConnection {
+  sqlite: Database.Database;
+  db: FachwerkDb;
+  dbPath: string;
+}
+
+const INITIAL_MIGRATION_SQL = `
+CREATE TABLE IF NOT EXISTS "planstand" (
+  "plan_id" TEXT PRIMARY KEY NOT NULL,
+  "halbjahr" TEXT NOT NULL,
+  "gilt_ab" TEXT NOT NULL,
+  "gilt_bis" TEXT NOT NULL,
+  "art" TEXT NOT NULL,
+  "basis_plan_id" TEXT REFERENCES "planstand"("plan_id"),
+  "partner_plan_id" TEXT REFERENCES "planstand"("plan_id"),
+  "bezeichnung" TEXT NOT NULL,
+  "anrechnungskontingent_ch" INTEGER NOT NULL DEFAULT 0,
+  "leitungszeit_ch" INTEGER NOT NULL DEFAULT 0,
+  "stellen_soll_ch" INTEGER NOT NULL DEFAULT 0,
+  "svws_planungsabschnitt_id" INTEGER,
+  "version" INTEGER NOT NULL DEFAULT 1,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "prognoseszenario" (
+  "szenario_id" TEXT PRIMARY KEY NOT NULL,
+  "bezeichnung" TEXT NOT NULL,
+  "beschreibung" TEXT,
+  "ist_standard" INTEGER NOT NULL DEFAULT 0,
+  "kurs_max_gk" INTEGER NOT NULL DEFAULT 28,
+  "kurs_max_lk" INTEGER NOT NULL DEFAULT 24,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "eingangsprognose" (
+  "szenario_id" TEXT NOT NULL REFERENCES "prognoseszenario"("szenario_id") ON DELETE CASCADE,
+  "schuljahr" TEXT NOT NULL,
+  "zuege" INTEGER NOT NULL,
+  "schuelerzahl" INTEGER NOT NULL,
+  "grundlage" TEXT NOT NULL,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  PRIMARY KEY ("szenario_id", "schuljahr")
+);
+
+CREATE TABLE IF NOT EXISTS "uebergangsannahme" (
+  "szenario_id" TEXT NOT NULL REFERENCES "prognoseszenario"("szenario_id") ON DELETE CASCADE,
+  "ziel_jahrgang" TEXT NOT NULL,
+  "verbleib_faktor" REAL NOT NULL DEFAULT 1.0,
+  "zuzug_extern" INTEGER NOT NULL DEFAULT 0,
+  "grundlage" TEXT NOT NULL,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  PRIMARY KEY ("szenario_id", "ziel_jahrgang")
+);
+
+CREATE TABLE IF NOT EXISTS "fach" (
+  "fach_id" TEXT PRIMARY KEY NOT NULL,
+  "kuerzel" TEXT NOT NULL,
+  "bezeichnung" TEXT NOT NULL,
+  "faechergruppe" TEXT NOT NULL DEFAULT '',
+  "aktiv" INTEGER NOT NULL DEFAULT 1,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "person" (
+  "person_id" TEXT PRIMARY KEY NOT NULL,
+  "kuerzel" TEXT NOT NULL,
+  "name" TEXT NOT NULL,
+  "vorname" TEXT NOT NULL DEFAULT '',
+  "geburtsdatum" TEXT,
+  "personalgruppe" TEXT NOT NULL DEFAULT 'Lehrkraft',
+  "dienstherr" TEXT NOT NULL DEFAULT 'Land',
+  "lehramt" TEXT,
+  "status" TEXT,
+  "amt" TEXT,
+  "eintritt_schule" TEXT,
+  "befristet_bis" TEXT,
+  "abgang_voraussichtlich" TEXT,
+  "abgang_art" TEXT,
+  "abgang_sicherheit" TEXT,
+  "ist_platzhalter" INTEGER NOT NULL DEFAULT 0,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "kapazitaet" (
+  "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "gilt_ab" TEXT NOT NULL,
+  "gilt_bis" TEXT NOT NULL,
+  "einheit" TEXT NOT NULL DEFAULT 'Unterrichtsstunden',
+  "umfang_ch" INTEGER NOT NULL DEFAULT 0,
+  "ermaessigung_ch" INTEGER NOT NULL DEFAULT 0,
+  "abwesenheit_ch" INTEGER NOT NULL DEFAULT 0,
+  "mehrleistung_ch" INTEGER NOT NULL DEFAULT 0,
+  "einsatzstatus" TEXT NOT NULL DEFAULT 'nur hier tätig',
+  "andere_schule_ch" INTEGER NOT NULL DEFAULT 0,
+  "zeilenart" TEXT NOT NULL DEFAULT 'importiert',
+  "version" INTEGER NOT NULL DEFAULT 1,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  PRIMARY KEY ("person_id", "plan_id", "gilt_ab")
+);
+
+CREATE TABLE IF NOT EXISTS "qualifikation" (
+  "qualifikation_id" TEXT PRIMARY KEY NOT NULL,
+  "bezeichnung" TEXT NOT NULL,
+  "art" TEXT NOT NULL,
+  "fach_id" TEXT REFERENCES "fach"("fach_id"),
+  "stufe" TEXT,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "person_qualifikation" (
+  "id" TEXT PRIMARY KEY NOT NULL,
+  "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+  "qualifikation_id" TEXT NOT NULL REFERENCES "qualifikation"("qualifikation_id") ON DELETE CASCADE,
+  "nachweis" TEXT NOT NULL,
+  "erworben_am" TEXT,
+  "gueltig_bis" TEXT,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "schulprogrammziel" (
+  "ziel_id" TEXT PRIMARY KEY NOT NULL,
+  "bezeichnung" TEXT NOT NULL,
+  "beschlossen_am" TEXT,
+  "gueltig_bis" TEXT,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "aufgabe" (
+  "aufgabe_id" TEXT PRIMARY KEY NOT NULL,
+  "bezeichnung" TEXT NOT NULL,
+  "art" TEXT NOT NULL,
+  "funktionsart" TEXT,
+  "gvp_bereich" TEXT,
+  "gvp_sortierung" INTEGER,
+  "aufgabenbeschreibung" TEXT,
+  "uebergeordnete_aufgabe_id" TEXT REFERENCES "aufgabe"("aufgabe_id"),
+  "fach_id" TEXT REFERENCES "fach"("fach_id"),
+  "stufe" TEXT,
+  "ziel_id" TEXT REFERENCES "schulprogrammziel"("ziel_id"),
+  "fundstelle" TEXT,
+  "besetzung_durch" TEXT,
+  "asd_anrechnungsgrund" TEXT,
+  "fuehrende_quelle" TEXT NOT NULL DEFAULT 'Werkzeug',
+  "svws_funktion_id" INTEGER,
+  "aktiv" INTEGER NOT NULL DEFAULT 1,
+  "version" INTEGER NOT NULL DEFAULT 1,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "voraussetzung" (
+  "aufgabe_id" TEXT NOT NULL REFERENCES "aufgabe"("aufgabe_id") ON DELETE CASCADE,
+  "qualifikation_id" TEXT NOT NULL REFERENCES "qualifikation"("qualifikation_id") ON DELETE CASCADE,
+  "pflicht" INTEGER NOT NULL DEFAULT 1,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  PRIMARY KEY ("aufgabe_id", "qualifikation_id")
+);
+
+CREATE TABLE IF NOT EXISTS "bedarf" (
+  "aufgabe_id" TEXT NOT NULL REFERENCES "aufgabe"("aufgabe_id") ON DELETE CASCADE,
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "soll_stunden_ch" INTEGER NOT NULL DEFAULT 0,
+  "soll_personen" INTEGER,
+  "soll_vertretung" INTEGER,
+  "anrechnung_vorgesehen_ch" INTEGER NOT NULL DEFAULT 0,
+  "anrechnung_aus" TEXT,
+  "herkunft" TEXT NOT NULL DEFAULT 'Stundentafel',
+  "sicherheit" TEXT NOT NULL DEFAULT 'feststehend',
+  "berechnung" TEXT,
+  "zeilenart" TEXT NOT NULL DEFAULT 'importiert',
+  "version" INTEGER NOT NULL DEFAULT 1,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  PRIMARY KEY ("aufgabe_id", "plan_id")
+);
+
+CREATE TABLE IF NOT EXISTS "stundentafel" (
+  "aufgabe_id" TEXT NOT NULL REFERENCES "aufgabe"("aufgabe_id") ON DELETE CASCADE,
+  "jahrgang" TEXT NOT NULL,
+  "gueltig_ab" TEXT NOT NULL,
+  "wochenstunden_ch" INTEGER NOT NULL,
+  "halbjahre" TEXT NOT NULL DEFAULT 'beide',
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  PRIMARY KEY ("aufgabe_id", "jahrgang", "gueltig_ab")
+);
+
+CREATE TABLE IF NOT EXISTS "jahrgangsgeruest" (
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "jahrgang" TEXT NOT NULL,
+  "schuelerzahl" INTEGER NOT NULL DEFAULT 0,
+  "zuege" INTEGER,
+  "grundlage" TEXT NOT NULL DEFAULT 'Ist',
+  "zeilenart" TEXT NOT NULL DEFAULT 'importiert',
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  PRIMARY KEY ("plan_id", "jahrgang")
+);
+
+CREATE TABLE IF NOT EXISTS "einsatz" (
+  "einsatz_id" TEXT PRIMARY KEY NOT NULL,
+  "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+  "aufgabe_id" TEXT NOT NULL REFERENCES "aufgabe"("aufgabe_id") ON DELETE CASCADE,
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "unterrichtsstunden_ch" INTEGER NOT NULL DEFAULT 0,
+  "doppelbesetzung_ch" INTEGER NOT NULL DEFAULT 0,
+  "anrechnungsstunden_ch" INTEGER NOT NULL DEFAULT 0,
+  "anrechnung_aus" TEXT,
+  "rolle" TEXT NOT NULL DEFAULT 'Leitung',
+  "detail" TEXT NOT NULL DEFAULT '',
+  "beginnt_am" TEXT,
+  "endet_am" TEXT,
+  "zeilenart" TEXT NOT NULL DEFAULT 'geplant',
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "ux_einsatz_fachlich"
+  ON "einsatz" ("person_id", "aufgabe_id", "plan_id", "rolle", "detail");
+
+CREATE TABLE IF NOT EXISTS "lerngruppe" (
+  "lerngruppe_id" TEXT PRIMARY KEY NOT NULL,
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "aufgabe_id" TEXT NOT NULL REFERENCES "aufgabe"("aufgabe_id") ON DELETE CASCADE,
+  "jahrgang" TEXT NOT NULL,
+  "bezeichnung" TEXT NOT NULL,
+  "kursart" TEXT NOT NULL,
+  "wochenstunden_ch" INTEGER NOT NULL,
+  "schuelerzahl" INTEGER,
+  "gilt_in" TEXT NOT NULL DEFAULT 'beide',
+  "kooperation" TEXT NOT NULL DEFAULT 'nein',
+  "kooperationsschule" TEXT,
+  "schiene" TEXT,
+  "vorgaenger_id" TEXT REFERENCES "lerngruppe"("lerngruppe_id"),
+  "zeilenart" TEXT NOT NULL DEFAULT 'importiert',
+  "svws_lerngruppe_id" TEXT,
+  "svws_kurzbez" TEXT,
+  "klassen_kuerzel" TEXT,
+  "version" INTEGER NOT NULL DEFAULT 1,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "wunsch" (
+  "wunsch_id" TEXT PRIMARY KEY NOT NULL,
+  "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+  "fach_id" TEXT REFERENCES "fach"("fach_id"),
+  "aufgabe_id" TEXT REFERENCES "aufgabe"("aufgabe_id"),
+  "lerngruppe_id" TEXT REFERENCES "lerngruppe"("lerngruppe_id"),
+  "qualifikation_id" TEXT REFERENCES "qualifikation"("qualifikation_id"),
+  "richtung" TEXT NOT NULL,
+  "stufe" TEXT,
+  "jahrgang" TEXT,
+  "stunden_von_ch" INTEGER,
+  "stunden_bis_ch" INTEGER,
+  "ab_halbjahr" TEXT,
+  "text_inhalt" TEXT,
+  "erfasst_am" TEXT NOT NULL,
+  "verfaellt_am" TEXT NOT NULL,
+  "sichtbar_fuer" TEXT NOT NULL DEFAULT 'nur Schulleitung',
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "vereinbarung" (
+  "vereinbarung_id" TEXT PRIMARY KEY NOT NULL,
+  "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+  "aufgabe_id" TEXT NOT NULL REFERENCES "aufgabe"("aufgabe_id") ON DELETE CASCADE,
+  "ziel" TEXT NOT NULL,
+  "unterstuetzung" TEXT NOT NULL,
+  "termin" TEXT,
+  "status" TEXT NOT NULL DEFAULT 'offen',
+  "gespraech_am" TEXT NOT NULL,
+  "von_beiden_bestaetigt" INTEGER NOT NULL DEFAULT 0,
+  "ruecksprache_bis" TEXT,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "fachrahmen" (
+  "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "fach_id" TEXT NOT NULL REFERENCES "fach"("fach_id") ON DELETE CASCADE,
+  "stufe" TEXT NOT NULL DEFAULT 'alle',
+  "stunden_soll_ch" INTEGER NOT NULL,
+  "toleranz_ch" INTEGER NOT NULL DEFAULT 100,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  PRIMARY KEY ("person_id", "plan_id", "fach_id", "stufe")
+);
+
+CREATE TABLE IF NOT EXISTS "fachschaftsstatus" (
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "fach_id" TEXT NOT NULL REFERENCES "fach"("fach_id") ON DELETE CASCADE,
+  "status" TEXT NOT NULL DEFAULT 'offen',
+  "eingereicht_am" TEXT,
+  "quelle_formular" TEXT,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  PRIMARY KEY ("plan_id", "fach_id")
+);
+
+CREATE TABLE IF NOT EXISTS "zuteilung" (
+  "lerngruppe_id" TEXT NOT NULL REFERENCES "lerngruppe"("lerngruppe_id") ON DELETE CASCADE,
+  "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+  "ebene" TEXT NOT NULL,
+  "gilt_ab" TEXT NOT NULL,
+  "gilt_bis" TEXT NOT NULL,
+  "wochenstunden_ch" INTEGER NOT NULL,
+  "deputat_stunden_ch" INTEGER NOT NULL,
+  "doppelbesetzung" INTEGER NOT NULL DEFAULT 0,
+  "zeilenart" TEXT NOT NULL DEFAULT 'importiert',
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  PRIMARY KEY ("lerngruppe_id", "person_id", "ebene", "gilt_ab")
+);
+
+CREATE TABLE IF NOT EXISTS "person_extern" (
+  "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+  "quelle" TEXT NOT NULL,
+  "extern_id" TEXT NOT NULL,
+  "gu_id" TEXT,
+  "oidc_sub" TEXT,
+  PRIMARY KEY ("person_id", "quelle")
+);
+
+CREATE TABLE IF NOT EXISTS "fach_extern" (
+  "quelle" TEXT NOT NULL,
+  "svws_fach_krz" TEXT NOT NULL,
+  "fach_id" TEXT NOT NULL REFERENCES "fach"("fach_id") ON DELETE CASCADE,
+  "statistik_krz" TEXT,
+  PRIMARY KEY ("quelle", "svws_fach_krz")
+);
+
+CREATE TABLE IF NOT EXISTS "klasse_extern" (
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "klassen_kuerzel" TEXT NOT NULL,
+  "jahrgang" TEXT NOT NULL,
+  "svws_klasse_id" INTEGER,
+  "vklasse_kuerzel" TEXT,
+  PRIMARY KEY ("plan_id", "klassen_kuerzel")
+);
+
+CREATE TABLE IF NOT EXISTS "qualifikation_extern" (
+  "quelle" TEXT NOT NULL,
+  "katalog_id" TEXT NOT NULL,
+  "qualifikation_id" TEXT NOT NULL REFERENCES "qualifikation"("qualifikation_id") ON DELETE CASCADE,
+  PRIMARY KEY ("quelle", "katalog_id")
+);
+
+CREATE TABLE IF NOT EXISTS "schule_einstellung" (
+  "id" INTEGER PRIMARY KEY NOT NULL,
+  "schulnummer" TEXT NOT NULL DEFAULT '',
+  "schulname" TEXT NOT NULL DEFAULT 'Muster-Schule',
+  "schulform" TEXT NOT NULL DEFAULT 'GY',
+  "geburtsdatum_abgang" INTEGER NOT NULL DEFAULT 0,
+  "probezeit_hinweis" INTEGER NOT NULL DEFAULT 0,
+  "selbstauskunft_aktiv" INTEGER NOT NULL DEFAULT 0,
+  "gvp_anrechnung_kollegium" INTEGER NOT NULL DEFAULT 0,
+  "saldo_toleranz_ch" INTEGER NOT NULL DEFAULT 100,
+  "saldo_blocker_ch" INTEGER NOT NULL DEFAULT 300,
+  "uebungsdaten_aktiv" INTEGER NOT NULL DEFAULT 1,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "variante_aenderung" (
+  "aenderung_id" TEXT PRIMARY KEY NOT NULL,
+  "variante_plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "ziel_tabelle" TEXT NOT NULL,
+  "ziel_id" TEXT NOT NULL,
+  "aktion" TEXT NOT NULL,
+  "payload_json" TEXT NOT NULL,
+  "erstellt_am" TEXT NOT NULL,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "uv_fassung" (
+  "fassung_id" TEXT PRIMARY KEY NOT NULL,
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "bezeichnung" TEXT NOT NULL,
+  "erstellt_am" TEXT NOT NULL,
+  "abzug_json" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "import_entwurf" (
+  "entwurf_id" TEXT PRIMARY KEY NOT NULL,
+  "paket_sha256" TEXT NOT NULL,
+  "modus" TEXT NOT NULL,
+  "ziel_plan_id" TEXT NOT NULL,
+  "status" TEXT NOT NULL DEFAULT 'offen',
+  "paket_json" TEXT NOT NULL,
+  "antworten_json" TEXT NOT NULL DEFAULT '{}',
+  "erstellt_am" TEXT NOT NULL,
+  "aktualisiert_am" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "import_zuordnung" (
+  "typ" TEXT NOT NULL,
+  "schluessel" TEXT NOT NULL,
+  "antwort_json" TEXT NOT NULL,
+  "aktualisiert_am" TEXT NOT NULL,
+  PRIMARY KEY ("typ", "schluessel")
+);
+
+CREATE TABLE IF NOT EXISTS "besetzungsvorgang" (
+  "vorgang_id" TEXT PRIMARY KEY NOT NULL,
+  "aufgabe_id" TEXT NOT NULL REFERENCES "aufgabe"("aufgabe_id") ON DELETE CASCADE,
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "status" TEXT NOT NULL,
+  "ausschreibung_am" TEXT,
+  "besetzt_ab" TEXT,
+  "uebergabe_bis" TEXT,
+  "notiz" TEXT,
+  "erfasst_quelle" TEXT NOT NULL,
+  "stand" TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "gvp_fassung" (
+  "fassung_id" TEXT PRIMARY KEY NOT NULL,
+  "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+  "versionsnummer" TEXT NOT NULL,
+  "stand" TEXT NOT NULL,
+  "abzug_json" TEXT NOT NULL,
+  "geprueft_am" TEXT,
+  "benehmen_am" TEXT,
+  "genehmigung_am" TEXT,
+  "aktenzeichen" TEXT,
+  "bemerkung" TEXT
+);
+
+CREATE TABLE IF NOT EXISTS "rueckmeldung" (
+  "rueckmeldung_id" TEXT PRIMARY KEY NOT NULL,
+  "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+  "bezug_typ" TEXT NOT NULL,
+  "bezug_id" TEXT NOT NULL,
+  "text_inhalt" TEXT NOT NULL,
+  "status" TEXT NOT NULL DEFAULT 'offen',
+  "antwort_text" TEXT,
+  "erstellt_am" TEXT NOT NULL,
+  "erledigt_am" TEXT
+);
+
+CREATE TABLE IF NOT EXISTS "aenderungsprotokoll" (
+  "log_id" TEXT PRIMARY KEY NOT NULL,
+  "zeitpunkt" TEXT NOT NULL,
+  "benutzer_kennung" TEXT NOT NULL,
+  "tabelle" TEXT NOT NULL,
+  "datensatz_id" TEXT NOT NULL,
+  "aktion" TEXT NOT NULL,
+  "alt_wert_json" TEXT,
+  "neu_wert_json" TEXT
+);
+
+CREATE TABLE IF NOT EXISTS "user" (
+  "id" TEXT PRIMARY KEY NOT NULL,
+  "name" TEXT NOT NULL,
+  "email" TEXT NOT NULL UNIQUE,
+  "email_verified" INTEGER NOT NULL DEFAULT 0,
+  "image" TEXT,
+  "role" TEXT NOT NULL DEFAULT 'schulleitung',
+  "two_factor_enabled" INTEGER DEFAULT 0,
+  "created_at" INTEGER NOT NULL,
+  "updated_at" INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "session" (
+  "id" TEXT PRIMARY KEY NOT NULL,
+  "expires_at" INTEGER NOT NULL,
+  "token" TEXT NOT NULL UNIQUE,
+  "created_at" INTEGER NOT NULL,
+  "updated_at" INTEGER NOT NULL,
+  "ip_address" TEXT,
+  "user_agent" TEXT,
+  "user_id" TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS "account" (
+  "id" TEXT PRIMARY KEY NOT NULL,
+  "account_id" TEXT NOT NULL,
+  "provider_id" TEXT NOT NULL,
+  "user_id" TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+  "access_token" TEXT,
+  "refresh_token" TEXT,
+  "id_token" TEXT,
+  "access_token_expires_at" INTEGER,
+  "refresh_token_expires_at" INTEGER,
+  "scope" TEXT,
+  "password" TEXT,
+  "created_at" INTEGER NOT NULL,
+  "updated_at" INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "verification" (
+  "id" TEXT PRIMARY KEY NOT NULL,
+  "identifier" TEXT NOT NULL,
+  "value" TEXT NOT NULL,
+  "expires_at" INTEGER NOT NULL,
+  "created_at" INTEGER,
+  "updated_at" INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS "two_factor" (
+  "id" TEXT PRIMARY KEY NOT NULL,
+  "secret" TEXT NOT NULL,
+  "backup_codes" TEXT NOT NULL,
+  "verified" INTEGER DEFAULT 0,
+  "failed_verification_count" INTEGER DEFAULT 0,
+  "locked_until" INTEGER,
+  "user_id" TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE
+);
+
+DROP VIEW IF EXISTS "v_einsatz_unterricht";
+`;
+
+const VIEW_V2_SQL = `
+DROP VIEW IF EXISTS "v_einsatz_unterricht";
+CREATE VIEW "v_einsatz_unterricht" AS
+WITH plan_lgs AS (
+  SELECT
+    p.plan_id AS ziel_plan_id,
+    p.gilt_ab AS plan_ab,
+    p.gilt_bis AS plan_bis,
+    l.lerngruppe_id,
+    l.aufgabe_id
+  FROM planstand p
+  JOIN lerngruppe l
+    ON l.plan_id = p.plan_id
+    OR (p.partner_plan_id IS NOT NULL AND l.plan_id = p.partner_plan_id)
+  WHERE p.art <> 'Variante'
+    AND (
+      (p.halbjahr LIKE '%-1' AND l.gilt_in IN ('beide', 'nur 1. HJ'))
+      OR (p.halbjahr LIKE '%-2' AND l.gilt_in IN ('beide', 'nur 2. HJ'))
+    )
+),
+-- Hauptentwurf 2.2: Die Sichten rechnen zum Halbjahresbeginn (kein Doppelzählen bei Wechsel zum 1. Nov.).
+-- Wenn zum Halbjahresbeginn keine Zuteilung existiert, greift das früheste Segment im Halbjahr.
+kandidaten AS (
+  SELECT
+    pl.ziel_plan_id,
+    pl.aufgabe_id,
+    pl.lerngruppe_id,
+    pl.plan_ab,
+    z.person_id,
+    z.gilt_ab,
+    z.gilt_bis,
+    z.deputat_stunden_ch,
+    z.doppelbesetzung,
+    CASE WHEN z.gilt_ab <= pl.plan_ab AND z.gilt_bis >= pl.plan_ab THEN 1 ELSE 0 END AS aktiv_ab_beginn,
+    CASE z.ebene
+      WHEN 'Entscheidung der Schulleitung' THEN 3
+      WHEN 'Vorbelegung der Schulleitung' THEN 2
+      ELSE 1
+    END AS prio
+  FROM plan_lgs pl
+  JOIN zuteilung z
+    ON z.lerngruppe_id = pl.lerngruppe_id
+   AND z.gilt_ab <= pl.plan_bis
+   AND z.gilt_bis >= pl.plan_ab
+),
+stichtag_meta AS (
+  SELECT
+    ziel_plan_id,
+    lerngruppe_id,
+    MAX(aktiv_ab_beginn) AS hat_beginn,
+    MIN(gilt_ab) AS fruehestes_ab
+  FROM kandidaten
+  GROUP BY ziel_plan_id, lerngruppe_id
+),
+wirksame_zeitscheibe AS (
+  SELECT k.*
+  FROM kandidaten k
+  JOIN stichtag_meta sm
+    ON sm.ziel_plan_id = k.ziel_plan_id
+   AND sm.lerngruppe_id = k.lerngruppe_id
+  WHERE (sm.hat_beginn = 1 AND k.aktiv_ab_beginn = 1)
+     OR (sm.hat_beginn = 0 AND k.gilt_ab = sm.fruehestes_ab)
+),
+max_prio AS (
+  SELECT ziel_plan_id, lerngruppe_id, MAX(prio) AS best_prio
+  FROM wirksame_zeitscheibe
+  GROUP BY ziel_plan_id, lerngruppe_id
+)
+SELECT
+  r.person_id,
+  r.aufgabe_id,
+  r.ziel_plan_id AS plan_id,
+  SUM(CASE WHEN r.doppelbesetzung = 0 THEN r.deputat_stunden_ch ELSE 0 END) AS unterrichtsstunden_ch,
+  SUM(CASE WHEN r.doppelbesetzung = 1 THEN r.deputat_stunden_ch ELSE 0 END) AS doppelbesetzung_ch
+FROM wirksame_zeitscheibe r
+JOIN max_prio m
+  ON m.ziel_plan_id = r.ziel_plan_id
+ AND m.lerngruppe_id = r.lerngruppe_id
+ AND m.best_prio = r.prio
+GROUP BY r.person_id, r.aufgabe_id, r.ziel_plan_id;
+`;
+
+export interface SchemaMigration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
+  { version: 1, name: "001_initial_schema", sql: INITIAL_MIGRATION_SQL },
+  { version: 2, name: "002_v_einsatz_unterricht_zeitscheiben", sql: VIEW_V2_SQL },
+];
+
+export const CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1]!.version;
+
+export function getSchemaVersion(sqlite: Database.Database): number {
+  return Number(sqlite.pragma("user_version", { simple: true }) ?? 0);
+}
+
+/** Führt ausstehende, versionierte SQL-Migrationen atomar (BEGIN IMMEDIATE) aus und protokolliert sie. */
+export function runMigrations(sqlite: Database.Database): number {
+  let current = getSchemaVersion(sqlite);
+  if (current > CURRENT_SCHEMA_VERSION) {
+    throw new Error(
+      `Datenbank-Schemaversion (${current}) ist neuer als diese Programmversion (${CURRENT_SCHEMA_VERSION}).`,
+    );
+  }
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS "schema_migrations" (
+      "version" INTEGER PRIMARY KEY NOT NULL,
+      "name" TEXT NOT NULL,
+      "applied_at" TEXT NOT NULL
+    );
+  `);
+  for (const mig of SCHEMA_MIGRATIONS) {
+    if (mig.version <= current) continue;
+    withImmediateTransaction(sqlite, () => {
+      sqlite.exec(mig.sql);
+      sqlite
+        .prepare(`INSERT OR REPLACE INTO "schema_migrations" ("version", "name", "applied_at") VALUES (?, ?, ?)`)
+        .run(mig.version, mig.name, new Date().toISOString());
+      sqlite.pragma(`user_version = ${mig.version}`);
+    });
+    current = mig.version;
+  }
+  return current;
+}
+
+export function openFachwerkDb(dbPath: string): FachwerkConnection {
+  if (dbPath !== ":memory:") {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
+  const sqlite = new Database(dbPath);
+  if (dbPath !== ":memory:") {
+    try {
+      fs.chmodSync(dbPath, 0o600);
+    } catch {
+      // Dateisysteme ohne POSIX-Chmod tolerieren
+    }
+  }
+  sqlite.pragma("foreign_keys = ON");
+  sqlite.pragma("journal_mode = WAL");
+  sqlite.pragma("busy_timeout = 5000");
+  sqlite.pragma("synchronous = FULL");
+  runMigrations(sqlite);
+  const db = drizzle(sqlite, { schema });
+  return { sqlite, db, dbPath };
+}
+
+/** Schreibtransaktion mit BEGIN IMMEDIATE gegen SQLite-Upgrade-Deadlocks. */
+export function withImmediateTransaction<T>(sqlite: Database.Database, fn: () => T): T {
+  const tx = sqlite.transaction(fn);
+  return tx.immediate();
+}
+
+export interface BackupVerificationResult {
+  backupPath: string;
+  sizeBytes: number;
+  integrityOk: boolean;
+  foreignKeyErrors: number;
+}
+
+export interface BackupOptions {
+  /** Wenn gesetzt, werden im Zielordner höchstens so viele .sqlite-Sicherungen behalten. */
+  maxBackups?: number;
+}
+
+/** Konsistente Sicherung per VACUUM INTO (nie rohe Dateikopie!), 0600-Rechte, Integritäts- & FK-Prüfung. */
+export function createVerifiedBackup(
+  sqlite: Database.Database,
+  targetPath: string,
+  options?: BackupOptions,
+): BackupVerificationResult {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.existsSync(targetPath)) {
+    fs.unlinkSync(targetPath);
+  }
+  const escaped = targetPath.replace(/'/g, "''");
+  try {
+    sqlite.exec(`VACUUM INTO '${escaped}'`);
+    try {
+      fs.chmodSync(targetPath, 0o600);
+    } catch {
+      // Dateisysteme ohne POSIX-Chmod tolerieren
+    }
+
+    const checkDb = new Database(targetPath, { readonly: true });
+    try {
+      const integrity = checkDb.pragma("integrity_check") as Array<{ integrity_check: string }>;
+      const integrityOk = integrity.length === 1 && integrity[0]?.integrity_check === "ok";
+      const fkErrors = checkDb.pragma("foreign_key_check") as unknown[];
+      const stat = fs.statSync(targetPath);
+      if (!integrityOk || fkErrors.length > 0) {
+        throw new Error(
+          `Backup-Prüfung fehlgeschlagen: integrity=${JSON.stringify(integrity)}, fkErrors=${fkErrors.length}`,
+        );
+      }
+
+      if (options?.maxBackups && options.maxBackups > 0) {
+        const all = fs
+          .readdirSync(dir)
+          .filter((f) => f.endsWith(".sqlite"))
+          .map((f) => {
+            const p = path.join(dir, f);
+            return { p, mtime: fs.statSync(p).mtimeMs };
+          })
+          .sort((a, b) => b.mtime - a.mtime);
+        for (const stale of all.slice(options.maxBackups)) {
+          if (stale.p !== targetPath) {
+            try {
+              fs.unlinkSync(stale.p);
+            } catch {
+              // Ignorieren
+            }
+          }
+        }
+      }
+
+      return {
+        backupPath: targetPath,
+        sizeBytes: stat.size,
+        integrityOk,
+        foreignKeyErrors: fkErrors.length,
+      };
+    } finally {
+      checkDb.close();
+    }
+  } catch (err) {
+    if (fs.existsSync(targetPath)) {
+      try {
+        fs.unlinkSync(targetPath);
+      } catch {
+        // Ignorieren
+      }
+    }
+    throw err;
+  }
+}
+
+/**
+ * Wiederherstellung eines VACUUM-INTO-Backups an einen Zielpfad inkl. Verifikation.
+ * Verweigert das Überschreiben, solange ein anderer Prozess/eine offene Verbindung die Zieldatenbank hält.
+ */
+export function restoreVerifiedBackup(
+  backupPath: string,
+  targetDbPath: string,
+): BackupVerificationResult {
+  const src = new Database(backupPath, { readonly: true });
+  try {
+    const integrity = src.pragma("integrity_check") as Array<{ integrity_check: string }>;
+    if (!(integrity.length === 1 && integrity[0]?.integrity_check === "ok")) {
+      throw new Error("Quelldatei der Wiederherstellung ist nicht integer.");
+    }
+    const fkErrors = src.pragma("foreign_key_check") as unknown[];
+    if (fkErrors.length > 0) {
+      throw new Error(`Quelldatei hat ${fkErrors.length} Fremdschlüsselfehler.`);
+    }
+  } finally {
+    src.close();
+  }
+
+  // Sperrprüfung gegen Überschreiben einer laufenden Datenbank (auch bei völlig untätiger WAL-Verbindung!)
+  if (fs.existsSync(targetDbPath)) {
+    let probe: Database.Database | null = null;
+    try {
+      probe = new Database(targetDbPath, { timeout: 50 });
+      probe.pragma("busy_timeout = 50");
+      // Im WAL-Modus schlägt der Wechsel auf DELETE mit SQLITE_BUSY fehl, solange auch nur eine
+      // andere (selbst untätige) Verbindung die DB noch geöffnet hält.
+      const prevMode = String(probe.pragma("journal_mode", { simple: true })).toLowerCase();
+      if (prevMode === "wal") {
+        const nextMode = String(probe.pragma("journal_mode = DELETE", { simple: true })).toLowerCase();
+        if (nextMode !== "delete") {
+          throw new Error("WAL_IN_USE");
+        }
+      }
+      probe.exec("BEGIN EXCLUSIVE");
+      probe.exec("ROLLBACK");
+    } catch {
+      throw new Error(
+        "Wiederherstellung abgebrochen: Zieldatenbank wird aktiv verwendet oder ist noch geöffnet. Bitte zuerst den Fachwerk-Dienst stoppen.",
+      );
+    } finally {
+      probe?.close();
+    }
+  }
+
+  fs.mkdirSync(path.dirname(targetDbPath), { recursive: true });
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const p = `${targetDbPath}${suffix}`;
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  }
+  fs.copyFileSync(backupPath, targetDbPath);
+  try {
+    fs.chmodSync(targetDbPath, 0o600);
+  } catch {
+    // Ignorieren
+  }
+  const check = openFachwerkDb(targetDbPath);
+  try {
+    const integrity = check.sqlite.pragma("integrity_check") as Array<{ integrity_check: string }>;
+    const fkErrors = check.sqlite.pragma("foreign_key_check") as unknown[];
+    const stat = fs.statSync(targetDbPath);
+    return {
+      backupPath: targetDbPath,
+      sizeBytes: stat.size,
+      integrityOk: integrity.length === 1 && integrity[0]?.integrity_check === "ok",
+      foreignKeyErrors: fkErrors.length,
+    };
+  } finally {
+    check.sqlite.close();
+  }
+}

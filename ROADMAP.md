@@ -23,6 +23,14 @@ Stand 17. Dezember 2026. Reihenfolge nach Abhängigkeit.
 
 - [x] C1. Kurzfassung wieder straff auf eine Seite gekürzt und auf den aktuellen Stand gebracht (17.12.2026; rund 500 Wörter, alle Hauptpunkte inkl. GVP, lokalem Extraktor und geteilter Architektur enthalten).
 
+## E. Umsetzung (Ausbaustufen aus `umsetzungsplan.md`)
+
+- [ ] **Stufe 0 – Dünner Durchstich & Fundament** *(umgesetzt im Branch `stufe-0`, Abnahme per Pull Request ausstehend; reine Testdaten)*: `npm`-Workspaces-Monorepo (`packages/{schema,fach,svws}`, `apps/{kern,extraktor}`), EUPL-1.2 (`LICENSE-CODE`) + amtliche NRW-ASD-Zuordnungen direkt in `packages/svws/src/asd.ts`, Drizzle-TS + Zod mit versionierten Migrationen (`PRAGMA user_version`), SQLite-Pragmas/`BEGIN IMMEDIATE`/`VACUUM INTO`-Backup (`0600`) & gesicherter Wiederherstellung, alle 6 Hauptentwurf-Abfragen inkl. Zeitscheiben-Auswertung als Vitest-Suite, eigenständiger SVWS-Extraktor mit `node:sqlite` (CLI, `immutable=1`) **und** getrenntem Offline-HTML/WASM-Bundle (`apps/extraktor/web/`, `connect-src 'none'`) inkl. anonymem Diagnosemodus, Next.js-Kern ohne SQLite-WASM mit Better Auth (Erststart-Sperre, serverseitiger Rollenbindung, verpflichtender TOTP-2FA, Origin-Prüfung, Body-Limits, serverseitiger `paket_sha256`-Prüfung), Import-Assistent (3-Arten-Prüfliste, Schutz geplanter Zeilen, Post-Write-Summenprobe), erste zwei Sichten (*Kollegiumsliste* & *Fachbilanz Ist*), lokales Offline-SVG (`gesamtwerkzeug-datenmodell.html`) und Non-Root-Container (`compose.yaml`).
+- [ ] **Stufe 1 – Fachbilanz, Basis-Kollegium & Mehrjahresvorschau (1a/1b)** *(erst nach Auftrag; Produktiv-Probelauf nach D1)*.
+- [ ] **Stufe 2 – Unterrichtsverteilung mit Fachschaften** *(vorher Bedienprobe an der vollen Musterschule; vorab aus Stufe-0-Nach-Review zu klären: stabile Klassenverbands-Lerngruppen-Identität ohne Lehrkraft im Schlüssel bei Folgeimporten sowie Vorab-Prüfung/Behandlung von `vorgaenger_id`- und `wunsch.lerngruppe_id`-Verweisen auf entfallene Lerngruppen)*.
+- [ ] **Stufe 3 – Aufgabenkatalog, GVP & Sekretariat**.
+- [ ] **Stufe 4 – OIDC-Eingabeteil, Selbstauskunft & Vereinbarungen** *(erst nach D2 / Mitbestimmung)*.
+
 ## D. Zurückgestellt und für späteres Review vorgemerkt
 
 - **Rückweg in die SVWS-Verwaltungsdaten (für späteres Review vorgemerkt):** Die manuelle Übertragung über die Übergabeliste (Weg 1) samt Rückkontroll-Import ist zwar sicher, aber im Komfort noch nicht zufriedenstellend. Sobald Zugang zu realen Installationen besteht oder SVWS/SchILD neue Importwege anbieten, erneut prüfen (z. B. SchILD-NRW-3 `Kurse.dat`, direkter REST-`PATCH`-Adapter, künftiger SVWS-UV-JSON-Import).
