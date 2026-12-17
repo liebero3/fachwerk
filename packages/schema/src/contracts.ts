@@ -99,6 +99,8 @@ export const ImportLerngruppeSchema = z.object({
   klassen_kuerzel: z.string().nullable().default(null),
   /** True, wenn eine Schülergruppe ohne Fachlehrkraft neben einer unterrichteten Teilgruppe derselben Klasse/Fach existiert (kein eigener Bedarf). */
   scheingruppe_ohne_bedarf: z.boolean().optional(),
+  /** R8: Anonymer 128-Bit-Bloom-Filter (32 Hex-Zeichen, ohne Schüler-IDs) für stabiles Teilgruppen-Matching beim Folgeimport. */
+  teilgruppen_bf: z.string().regex(/^[0-9a-f]{32}$/).optional(),
   zuteilungen: z.array(
     z.object({
       svws_lehrer_id: z.number().int(),

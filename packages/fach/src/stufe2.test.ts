@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
 import { openFachwerkDb, toCentihours, type ImportPaketV1 } from "@fachwerk/schema";
@@ -467,9 +468,17 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
     try {
       importiereMusterschuleJson(conn, musterschuleRaw);
 
-      // Neues Planungsjahr 2028/29 testen
+      // N4: 2-Jahres-Sprung wird abgewiesen; 1-Jahres-Schritt 2027/28 -> 2028/29 klappt sauber
+      expect(() =>
+        erstellePlanungsJahrespaar(conn, {
+          quell_plan_id: "2026/27-1",
+          ziel_schuljahr: "2028/29",
+          benutzer_kennung: "test@sl",
+        }),
+      ).toThrow(/Folgejahr/i);
+
       const neuJahr = erstellePlanungsJahrespaar(conn, {
-        quell_plan_id: "2026/27-1",
+        quell_plan_id: "2027/28-1",
         ziel_schuljahr: "2028/29",
         benutzer_kennung: "test@sl",
       });
@@ -1208,6 +1217,320 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
       expect(csvText).toContain("'  =CMD()");
     } finally {
       conn.sqlite.close();
+    }
+  });
+
+  it("Nach-Review-Regression R1, R2 (echte gefälschte ZIP-Bombe), R3, R4, R5, R6, R7, R9, N1, N3, N5, N6, N7", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-stufe2-nachrev-"));
+    const conn = openFachwerkDb(path.join(tmp, "kern.sqlite"));
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+
+      // R2: Echte Deflate-Bombe (25 MiB Nullen) mit GEFÄLSCHTER uncompSize=100 in Local Header & Central Directory!
+      const rawBomb = Buffer.alloc(25 * 1024 * 1024, 0x41);
+      const compBomb = zlib.deflateRawSync(rawBomb);
+      const nameBuf = Buffer.from("xl/worksheets/sheet1.xml");
+      const lh = Buffer.alloc(30 + nameBuf.length);
+      lh.writeUInt32LE(0x04034b50, 0);
+      lh.writeUInt16LE(20, 4);
+      lh.writeUInt16LE(8, 8); // deflate
+      lh.writeUInt32LE(compBomb.length, 18);
+      lh.writeUInt32LE(100, 22); // GELÜGT: 100 Bytes statt 25 MiB!
+      lh.writeUInt16LE(nameBuf.length, 26);
+      nameBuf.copy(lh, 30);
+      const cd = Buffer.alloc(46 + nameBuf.length);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt16LE(20, 4);
+      cd.writeUInt16LE(20, 6);
+      cd.writeUInt16LE(8, 10);
+      cd.writeUInt32LE(compBomb.length, 20);
+      cd.writeUInt32LE(100, 24); // GELÜGT: 100 Bytes statt 25 MiB!
+      cd.writeUInt16LE(nameBuf.length, 28);
+      cd.writeUInt32LE(0, 42);
+      nameBuf.copy(cd, 46);
+      const cdStart = lh.length + compBomb.length;
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(1, 8);
+      eocd.writeUInt16LE(1, 10);
+      eocd.writeUInt32LE(cd.length, 12);
+      eocd.writeUInt32LE(cdStart, 16);
+      const forgedBomb = Buffer.concat([lh, compBomb, cd, eocd]);
+      expect(() => pruefeXlsxZipSicher(forgedBomb)).toThrow(/Limit|ZIP-Bomben|Größenangabe/i);
+      // Auch Präfix-Variante (h) sofort abgewiesen
+      expect(() => pruefeXlsxZipSicher(Buffer.concat([Buffer.from("KOEDER"), forgedBomb]))).toThrow();
+
+      // R5: Neues Jahrespaar 2027/28 -> 2028/29 baut Sek I strikt aus Stundentafel (Jg 7 hat CH/F/L/SW, kein BI, CH Sek I = 34 Std.)
+      erstellePlanungsJahrespaar(conn, {
+        quell_plan_id: "2027/28-1",
+        ziel_schuljahr: "2028/29",
+        benutzer_kennung: "test@sl",
+      });
+      const abzug28 = ladePlanAbzugAusDb(conn.db);
+      const lgs28Jg7 = abzug28.lerngruppen.filter((l) => l.plan_id === "2028/29-1" && l.jahrgang === "7");
+      const aufgMap = new Map(abzug28.aufgaben.map((a) => [a.aufgabe_id, a]));
+      const fachMap = new Map(abzug28.faecher.map((f) => [f.fach_id, f.kuerzel]));
+      const jg7Faecher = new Set(lgs28Jg7.map((l) => fachMap.get(aufgMap.get(l.aufgabe_id)?.fach_id ?? "")));
+      expect(jg7Faecher.has("CH")).toBe(true);
+      expect(jg7Faecher.has("SW")).toBe(true);
+      expect(jg7Faecher.has("F")).toBe(true);
+      expect(jg7Faecher.has("L")).toBe(true);
+      expect(jg7Faecher.has("BI")).toBe(false);
+      // 2028/29: Jg. 6(5)->7(5), 7(5)->8(5), 8(4)->9(4), 9(4)->10(4) => 18 Klassen * 2 Std. = 36,0 Std.!
+      const chSek1Bedarf28 = abzug28.bedarfe.find(
+        (b) => b.plan_id === "2028/29-1" && b.aufgabe_id === "A_U_CH_S1",
+      );
+      expect(chSek1Bedarf28?.soll_stunden_ch).toBe(3600);
+
+      // R4: Halbjahres-Tausch im 2. HJ bei ganzjähriger Zuteilung lässt das 1. HJ unberührt!
+      const ws1 = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-1", "2027-05-15")!;
+      const chPaar = ws1.lerngruppen.filter((l) => l.fach_kuerzel === "CH" && l.gilt_in === "beide" && l.wirksam);
+      const lgA = chPaar[0]!;
+      const lgB = chPaar[1]!;
+      const pA = ws1.lehrkraefte[0]!;
+      const pB = ws1.lehrkraefte[1]!;
+      const pC = ws1.lehrkraefte[2]!;
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgA.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pA.person_id,
+        gilt_ab: "2027-08-01",
+        gilt_bis: "2028-01-31",
+        benutzer_kennung: "test@sl",
+      });
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-2",
+        lerngruppe_id: lgA.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pB.person_id,
+        gilt_ab: "2028-02-01",
+        gilt_bis: "2028-07-31",
+        benutzer_kennung: "test@sl",
+      });
+      // lgB hat ganzjährige Zuteilung (pC)
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgB.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pC.person_id,
+        benutzer_kennung: "test@sl",
+      });
+      tauscheLerngruppenZuteilung(conn, {
+        plan_id: "2027/28-2",
+        lerngruppe_a_id: lgA.lerngruppe_id,
+        lerngruppe_b_id: lgB.lerngruppe_id,
+        benutzer_kennung: "test@sl",
+      });
+      const abzugNachR4 = ladePlanAbzugAusDb(conn.db);
+      const hj1NachR4 = ermittleWirksameZuteilungen(abzugNachR4, "2027/28-1");
+      const hj2NachR4 = ermittleWirksameZuteilungen(abzugNachR4, "2027/28-2");
+      expect(hj1NachR4.find((w) => w.lerngruppe.lerngruppe_id === lgA.lerngruppe_id)?.zuteilung.person_id).toBe(pA.person_id);
+      expect(hj1NachR4.find((w) => w.lerngruppe.lerngruppe_id === lgB.lerngruppe_id)?.zuteilung.person_id).toBe(pC.person_id);
+      expect(hj2NachR4.find((w) => w.lerngruppe.lerngruppe_id === lgA.lerngruppe_id)?.zuteilung.person_id).toBe(pC.person_id);
+      expect(hj2NachR4.find((w) => w.lerngruppe.lerngruppe_id === lgB.lerngruppe_id)?.zuteilung.person_id).toBe(pB.person_id);
+
+      // R7 + N5 + N3: Doppelbesetzungs-Wechsel zum 01.11. erscheint vollständig im Workspace & Fassungs-Diff; keine doppelte Zählung derselben Person!
+      const pD = ws1.lehrkraefte[3]!;
+      const pE = ws1.lehrkraefte[4]!;
+      const fassVorR7 = erstelleUvFassung(conn, {
+        plan_id: "2027/28-1",
+        bezeichnung: "Vor R7",
+        backup_dir: "",
+        benutzer_kennung: "test@sl",
+      });
+      // N7: Im 2. HJ-Workspace darf die 1.-HJ-Fassung nicht erscheinen!
+      const wsHj2 = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-2", "2027-05-15")!;
+      expect(wsHj2.fassungen.some((f) => f.fassung_id === fassVorR7.fassung_id)).toBe(false);
+
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgB.lerngruppe_id,
+        aktion: "doppelbesetzung_setzen",
+        person_id: pD.person_id,
+        gilt_ab: "2027-08-01",
+        gilt_bis: "2027-10-31",
+        deputat_stunden_ch: 100,
+        benutzer_kennung: "test@sl",
+      });
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgB.lerngruppe_id,
+        aktion: "doppelbesetzung_setzen",
+        person_id: pE.person_id,
+        gilt_ab: "2027-11-01",
+        gilt_bis: "2028-07-31",
+        deputat_stunden_ch: 100,
+        benutzer_kennung: "test@sl",
+      });
+      // N5: Überlappendes zweites Setzen für pD mit anderem gilt_ab darf keine Doppelzählung erzeugen
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgB.lerngruppe_id,
+        aktion: "doppelbesetzung_setzen",
+        person_id: pD.person_id,
+        gilt_ab: "2027-09-01",
+        gilt_bis: "2027-10-31",
+        deputat_stunden_ch: 100,
+        benutzer_kennung: "test@sl",
+      });
+      const wsNachR7 = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-1", "2027-05-15")!;
+      const lgBNachR7 = wsNachR7.lerngruppen.find((l) => l.lerngruppe_id === lgB.lerngruppe_id)!;
+      expect(lgBNachR7.doppelbesetzungen.some((d) => d.person_id === pE.person_id)).toBe(true);
+      const diffR7 = berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2027/28-1", fassVorR7.fassung_id);
+      expect(diffR7.aenderungen.some((a) => a.lerngruppe_id === lgB.lerngruppe_id)).toBe(true);
+      // N3: Doppelbesetzung für pB (Hauptbesetzung erst im 2. HJ) über das ganze Jahr -> 409!
+      expect(() =>
+        speichereUvEntscheidung(conn, {
+          plan_id: "2027/28-1",
+          lerngruppe_id: lgB.lerngruppe_id,
+          aktion: "doppelbesetzung_setzen",
+          person_id: pB.person_id,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          deputat_stunden_ch: 100,
+          benutzer_kennung: "test@sl",
+        }),
+      ).toThrow(/Hauptbesetzung/i);
+
+      // R6: Undo nach Konflikt bleibt NICHT in 409-Sackgasse stecken, ältere Aktion bleibt erreichbar!
+      const lgC = chPaar[2]!;
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgC.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pA.person_id,
+        bemerkung: "Geheim-Grund Aeltere Aktion",
+        benutzer_kennung: "test@sl",
+      });
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgA.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pD.person_id,
+        bemerkung: "Geheim-Grund Konflikt",
+        benutzer_kennung: "test@sl",
+      });
+      // Zwischenzeitliche Änderung auf lgA (simuliert Delta-Übernahme)
+      conn.sqlite
+        .prepare(`UPDATE zuteilung SET person_id = ? WHERE lerngruppe_id = ? AND ebene = ? AND doppelbesetzung = 0`)
+        .run(pE.person_id, lgA.lerngruppe_id, EBENE_ENTSCHEIDUNG);
+      // 1. Strg+Z meldet 409 UNDO_KONFLIKT und räumt den blockierten Eintrag ab
+      expect(() => macheLetzteUvAktionRueckgaengig(conn, { plan_id: "2027/28-1", benutzer_kennung: "test@sl" })).toThrow(
+        /übersprungen|verändert/i,
+      );
+      // 2. Strg+Z greift erfolgreich auf die ältere gültige Aktion (lgC) zu!
+      const undo2 = macheLetzteUvAktionRueckgaengig(conn, { plan_id: "2027/28-1", benutzer_kennung: "test@sl" });
+      expect(undo2.wiederhergestellte_lerngruppen).toBe(1);
+
+      // N6: Platzhalter-Kürzel NFC/NFD-Duplikat wird abgewiesen
+      erstellePlatzhalterPerson(conn, {
+        plan_id: "2027/28-1",
+        kuerzel: "MÜX",
+        bezeichnung: "N. N. Umlaut",
+        umfang_hj1_ch: 1000,
+        umfang_hj2_ch: 1000,
+        fach_ids: [lgA.fach_id],
+        benutzer_kennung: "test@sl",
+      });
+      expect(() =>
+        erstellePlatzhalterPerson(conn, {
+          plan_id: "2027/28-1",
+          kuerzel: "MU\u0308X",
+          bezeichnung: "N. N. Umlaut 2",
+          umfang_hj1_ch: 1000,
+          umfang_hj2_ch: 1000,
+          fach_ids: [lgA.fach_id],
+          benutzer_kennung: "test@sl",
+        }),
+      ).toThrow(/bereits vergeben/i);
+
+      // R1 + R3 + R9: CH entscheiden -> Übergang HJ1 -> Wiederöffnen im HJ2 -> Entscheidung im HJ2 möglich!
+      // Platzhalter über HJ2 legt KEINE Kapazität im gültigen HJ1 an!
+      // Nach Übergang HJ2 enthält auch aenderungsprotokoll keine „Geheim-Grund“-Bemerkungen mehr!
+      setzeFachschaftsstatus(conn, {
+        plan_id: "2027/28-1",
+        fach_id: lgA.fach_id,
+        status: "entschieden",
+        benutzer_kennung: "test@sl",
+      });
+      const leerPaket = (hj: string, ab: string, bis: string): ImportPaketV1 => ({
+        format: "fachwerk-import.v1",
+        erzeugt_am: `${ab}T08:00:00.000Z`,
+        extraktor_version: "0.1.0",
+        schule: { schulnummer: "999001", schulform: "GY", bezeichnung: "Test", svws_revision: 70, is_tainted: false },
+        abschnitt: { svws_abschnitt_id: hj.endsWith("-1") ? 21 : 22, schuljahr: "2027/28", halbjahr: hj, gilt_ab: ab, gilt_bis: bis },
+        profil: "klassisch",
+        faecher: [],
+        personen: [],
+        kapazitaeten: [],
+        qualifikationen: [],
+        jahrgaenge: [],
+        klassenleitungen: [],
+        lerngruppen: [],
+        anrechnungen: [],
+        funktionen: [],
+        summenprobe_quelle: { unterricht_deputat_gesamt_ch: 0, anrechnung_gesamt_ohne_945_ch: 0, je_lehrer_unterricht_ch: {}, je_lehrer_anrechnung_ch: {} },
+        warnungen: [],
+        paket_sha256: "0".repeat(64),
+      });
+      const pktHj1 = leerPaket("2027/28-1", "2027-08-01", "2028-01-31");
+      const rk1 = vergleicheImportPaketMitUvPlan(ladePlanAbzugAusDb(conn.db), "2027/28-1", pktHj1);
+      uebernehmePlanungZuGueltig(conn, pktHj1, {
+        uv_plan_id: "2027/28-1",
+        backup_dir: path.join(tmp, "backups"),
+        benutzer_kennung: "test@sl",
+        bestaetige_abweichungen: rk1.eintraege.filter((e) => e.status !== "ok").map((e) => e.schluessel),
+      });
+
+      // R1: CH im 2. HJ wieder öffnen -> Entscheidung im 2. HJ muss funktionieren!
+      setzeFachschaftsstatus(conn, {
+        plan_id: "2027/28-2",
+        fach_id: lgA.fach_id,
+        status: "eingelesen",
+        benutzer_kennung: "test@sl",
+      });
+      const resR1 = speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-2",
+        lerngruppe_id: lgA.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pA.person_id,
+        bemerkung: "Geheim-Grund HJ2",
+        benutzer_kennung: "test@sl",
+      });
+      expect(resR1.ok).toBe(true);
+
+      // R3: Platzhalter im 2. HJ schreibt KEINE Kapazität ins gültige 1. HJ!
+      const { person_id: nnHj2 } = erstellePlatzhalterPerson(conn, {
+        plan_id: "2027/28-2",
+        kuerzel: "NNH2",
+        bezeichnung: "N. N. Nur HJ2",
+        umfang_hj1_ch: 1200,
+        umfang_hj2_ch: 1200,
+        fach_ids: [lgA.fach_id],
+        benutzer_kennung: "test@sl",
+      });
+      const kapsNnHj2 = conn.sqlite
+        .prepare(`SELECT plan_id FROM kapazitaet WHERE person_id = ?`)
+        .all(nnHj2) as Array<{ plan_id: string }>;
+      expect(kapsNnHj2).toEqual([{ plan_id: "2027/28-2" }]);
+
+      // R9: Übergang HJ2 -> auch im aenderungsprotokoll keine „Geheim-Grund“-Bemerkungen mehr!
+      const pktHj2 = leerPaket("2027/28-2", "2028-02-01", "2028-07-31");
+      const rk2 = vergleicheImportPaketMitUvPlan(ladePlanAbzugAusDb(conn.db), "2027/28-2", pktHj2);
+      uebernehmePlanungZuGueltig(conn, pktHj2, {
+        uv_plan_id: "2027/28-2",
+        backup_dir: path.join(tmp, "backups"),
+        benutzer_kennung: "test@sl",
+        bestaetige_abweichungen: rk2.eintraege.filter((e) => e.status !== "ok").map((e) => e.schluessel),
+      });
+      const protLeaks = conn.sqlite
+        .prepare(`SELECT COUNT(*) AS c FROM aenderungsprotokoll WHERE alt_wert_json LIKE '%Geheim-Grund%'`)
+        .get() as { c: number };
+      expect(protLeaks.c).toBe(0);
+    } finally {
+      conn.sqlite.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

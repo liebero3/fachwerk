@@ -355,6 +355,81 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       const tgIdent = pktIdent.lerngruppen.filter((l) => l.fach_krz === "F6").map((l) => l.svws_key);
       expect(tgIdent).toHaveLength(2);
       expect(new Set(tgIdent).size).toBe(2);
+
+      // R8: Opus-Repro gegen stilles Slot-Kippen ({1, 8} vs {4, 6}, dann Schüler 2 zu {4, 6} -> Median kippt, aber Schnittmengen-Matching hält Zuordnung!)
+      const sqliteR8 = path.join(tmpDir, "svws-r8.sqlite");
+      buildSyntheticSvwsSqlite(sqliteR8);
+      const dbR8 = new DatabaseSync(sqliteR8);
+      dbR8.exec(`
+        INSERT INTO Schueler VALUES (6, 2, '-', 'SUS_6');
+        INSERT INTO Schueler VALUES (8, 2, '-', 'SUS_8');
+        INSERT INTO SchuelerLernabschnittsdaten VALUES (406, 6, 10, 0, 301);
+        INSERT INTO SchuelerLernabschnittsdaten VALUES (408, 8, 10, 0, 301);
+        DELETE FROM SchuelerLeistungsdaten WHERE Fach_ID = 3;
+        -- Gruppe HOF (101): Schüler {1, 8}
+        INSERT INTO SchuelerLeistungsdaten VALUES (601, 401, 3, 'PUK', NULL, 101, 4.0, NULL, '-', NULL, NULL, NULL);
+        INSERT INTO SchuelerLeistungsdaten VALUES (602, 408, 3, 'PUK', NULL, 101, 4.0, NULL, '-', NULL, NULL, NULL);
+        -- Gruppe DEM (102): Schüler {4, 6}
+        INSERT INTO SchuelerLeistungsdaten VALUES (603, 404, 3, 'PUK', NULL, 102, 4.0, NULL, '-', NULL, NULL, NULL);
+        INSERT INTO SchuelerLeistungsdaten VALUES (604, 406, 3, 'PUK', NULL, 102, 4.0, NULL, '-', NULL, NULL, NULL);
+      `);
+      dbR8.close();
+
+      const pktR8Vor = await extrahiereAusDateiNode(sqliteR8, { erzeugtAm: "2026-10-15T10:00:00.000Z" });
+      const connR8 = openFachwerkDb(":memory:");
+      try {
+        uebernehmeImportPaket(connR8, pktR8Vor, { uebungsdaten: true });
+        const vorMap = new Map(
+          (
+            connR8.sqlite
+              .prepare(
+                `SELECT l.lerngruppe_id, z.person_id
+                 FROM lerngruppe l JOIN zuteilung z ON z.lerngruppe_id = l.lerngruppe_id
+                 WHERE l.aufgabe_id = 'A_U_F6_SEK1' AND z.doppelbesetzung = 0`,
+              )
+              .all() as Array<{ lerngruppe_id: string; person_id: string }>
+          ).map((r) => [r.person_id, r.lerngruppe_id]),
+        );
+        const lgIdHofVor = vorMap.get("P_SVWS_101")!;
+        const lgIdDemVor = vorMap.get("P_SVWS_102")!;
+        expect(lgIdHofVor).toBeTruthy();
+        expect(lgIdDemVor).toBeTruthy();
+
+        // Geplanten Vorschlag an DEM-Gruppe hängen
+        connR8.sqlite
+          .prepare(
+            `INSERT INTO zuteilung (lerngruppe_id, person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, doppelbesetzung, zeilenart, erfasst_quelle, stand)
+             VALUES (?, 'P_SVWS_102', 'Vorschlag der Fachschaft', '2026-08-01', '2027-01-31', 400, 400, 0, 'geplant', 'Fachschaft', '2026-10-15')`,
+          )
+          .run(lgIdDemVor);
+
+        // Jetzt kommt Schüler 2 (Abschnitt 402) zu DEM {2, 4, 6} -> Median von DEM kippt unter Median von HOF!
+        const dbR8Nach = new DatabaseSync(sqliteR8);
+        dbR8Nach.exec(
+          `INSERT INTO SchuelerLeistungsdaten VALUES (605, 402, 3, 'PUK', NULL, 102, 4.0, NULL, '-', NULL, NULL, NULL)`,
+        );
+        dbR8Nach.close();
+
+        const pktR8Nach = await extrahiereAusDateiNode(sqliteR8, { erzeugtAm: "2026-10-15T10:00:00.000Z" });
+        uebernehmeImportPaket(connR8, pktR8Nach, { uebungsdaten: true });
+
+        const nachMap = new Map(
+          (
+            connR8.sqlite
+              .prepare(
+                `SELECT l.lerngruppe_id, z.person_id
+                 FROM lerngruppe l JOIN zuteilung z ON z.lerngruppe_id = l.lerngruppe_id
+                 WHERE l.aufgabe_id = 'A_U_F6_SEK1' AND z.zeilenart = 'importiert' AND z.doppelbesetzung = 0`,
+              )
+              .all() as Array<{ lerngruppe_id: string; person_id: string }>
+          ).map((r) => [r.person_id, r.lerngruppe_id]),
+        );
+        // R8-Beweis: KEIN Slot-Kippen! HOF und DEM behalten exakt ihre Lerngruppen-IDs (und der DEM-Vorschlag bleibt an DEM)!
+        expect(nachMap.get("P_SVWS_101")).toBe(lgIdHofVor);
+        expect(nachMap.get("P_SVWS_102")).toBe(lgIdDemVor);
+      } finally {
+        connR8.sqlite.close();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
