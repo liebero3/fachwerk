@@ -53,7 +53,8 @@ Die Schulleitung weiß damit zwei Jahre vorher, was in der Stellenausschreibung 
 | Eine Beschreibung, welche Angaben das Werkzeug braucht und wie sie zusammenhängen | Einen Probelauf mit den Daten einer Schule |
 | Seitenplan, UI/UX-Konzept (`ui-ux-konzept.md`) und klickbare Skizzen (`ui-ux-mockups.html`) | Eine Klärung von Datenschutz und Mitbestimmung |
 | Spezifikation für den rein lesenden SVWS-Import und sichere Exportwege (`svws-import-export.md`) | Gemessene Zahlen zum Aufwand. Bisher ist alles geschätzt |
-| Ein durchgerechnetes Beispiel sowie einen vollständigen erfundenen Musterschul-Datensatz (`musterschule/`) | Einen fertigen Umsetzungsplan für Technik und Betrieb (folgt als B5) |
+| Ein durchgerechnetes Beispiel sowie einen vollständigen erfundenen Musterschul-Datensatz (`musterschule/`) | Eine Entscheidung über Code-Lizenz und Freigabe für Stufe 0 (`umsetzungsplan.md`, Abschnitt 8) |
+| Umsetzungsplan für Architektur, Technik, Betrieb und Ausbaustufen (`umsetzungsplan.md`) | |
 | Recherchen zu Rechtsgrundlagen, Terminen im Schuljahr und zur Schulverwaltungssoftware | |
 
 ## Wie das Werkzeug einmal aussehen soll
@@ -70,11 +71,11 @@ Einschätzungen über Personen, etwa zu Kompetenz oder Engagement, speichert das
 
 ## Wie es weitergeht
 
-Erledigt sind die Konzeptgrundlage (4. Fassung samt unabhängigen Kritiken und Praxisabgleich), das UI/UX-Konzept samt Skizzen, die SVWS-Import-/Exportspezifikation sowie ein vollständiger synthetischer Musterschul-Datensatz für Belastungs- und Lückenproben. Als Nächstes folgen:
+Erledigt sind die gesamte Konzeptphase (4. Fassung samt unabhängigen Kritiken und Praxisabgleich), das UI/UX-Konzept samt Skizzen, die SVWS-Import-/Exportspezifikation, der synthetische Musterschul-Datensatz sowie der Umsetzungsplan (`umsetzungsplan.md`). Als Nächstes folgen:
 
-1. Den **Umsetzungsplan** (`B5`) ausarbeiten: Technik, Betrieb der geteilten Architektur, Ausbaustufen und Code-Lizenz.
-2. Die **Kurzfassung** (`C1`) wieder straff auf eine Seite kürzen.
-3. Erst nach Klärung von Datenschutz und Mitbestimmung (`D`): schrittweise Programmierung und Probelauf.
+1. Die **Kurzfassung** (`C1`) wieder straff auf eine Seite kürzen.
+2. Die vier offenen Entscheidungen vor Stufe 0 treffen (Code-Lizenz, Technik-Stack, Betriebsmodell, Freigabe für die Programmierung auf reinen Testdaten).
+3. Erst nach Klärung von Datenschutz und Mitbestimmung (`D`): schrittweiser Probelauf mit echten Daten.
 
 Die ausführliche Liste steht in `ROADMAP.md`. Dort steht auch, welche Stellen des Plans noch nicht ausreichend geprüft sind.
 
@@ -88,6 +89,7 @@ Die ausführliche Liste steht in `ROADMAP.md`. Dort steht auch, welche Stellen d
 | wissen wollen, wie die Oberfläche aufgebaut ist und bedient wird | `ui-ux-konzept.md` und die interaktiven Wireframe-Mockups in `ui-ux-mockups.html` (im Browser öffnen) |
 | wissen wollen, wie der SVWS-Import und sichere Exporte ablaufen | `svws-import-export.md` |
 | einen vollständigen, erfundenen Schuldatensatz (alle 22 Tabellen, 78 Lehrkräfte, GVP & UV) prüfen möchten | `musterschule/README.md` (`musterschule.json` und Generator `erzeuge_musterschule.py`) |
+| wissen wollen, wie Fachwerk technisch umgesetzt, betrieben und in Stufen eingeführt wird | `umsetzungsplan.md` |
 | eine Rechtsaussage nachprüfen wollen | die acht Berichte in `recherche/`, jeweils mit Fundstellen |
 
 Die Dateien mit der Endung `.md` sind einfache Textdateien. Ein Klick darauf genügt, die Seite zeigt sie fertig formatiert an. Die Datei `gesamtwerkzeug-datenmodell.html` enthält dasselbe Schaubild für den Browser, wenn man die Dateien heruntergeladen hat.
