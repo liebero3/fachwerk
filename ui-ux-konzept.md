@@ -106,9 +106,10 @@ Klassische **Master-Detail-Ansicht** mit direkter GVP-Ausgabe:
 - **Oben:** kompakte Filter-Chips (*Alle*, *Unbesetzt*, *Allein besetzt*, *Ohne Vertretung*, *Ohne 2. qualifizierte Person*, *Rechtspflicht*, *Schulprogramm*), Reiter für **Anrechnungsbilanz je Topf** (Schulkontingent vs. Leitungszeit vs. zweckgebundene Zuweisungen), **Schulprogramm-Deckung** und **Fristenliste** sowie der primäre Knopf **„GVP erzeugen (Druck/PDF)“**.
 - **Links:** Aufgabenliste mit GVP-Bereich, Zustands-Symbol, Soll/Ist-Köpfen und Anrechnungsstunden.
 - **Rechts (Aufgabenblatt):** GVP-Bereich, sachliche `aufgabenbeschreibung` (insbesondere für genehmigungspflichtige Funktionsstellen nach BASS 21-02 Nr. 5/7), Herkunft/Fundstelle/Besetzungsweg (klar getrennt: *Schulleitung* vs. *Wahlamt*), aktuelle Träger (Rolle, Erfahrung aus Einsatzgeschichte, Abgangswarnung), darunter **weitere qualifizierte Personen im Haus** (Reserve) und **freigegebene Wünsche** (mit neutralem Hinweis, falls bei einer Person `ruecksprache_bis` gesetzt ist).
-- **GVP-Ausgabe in zwei Profilen (auf Knopfdruck):**
-  - **Kollegiums-Fassung:** nach `gvp_bereich` gegliedert mit Aufgabe, Beschreibung und Zuständigen (Leitung/Stellvertretung) – *ohne* Abgangsdaten, *ohne* Wünsche/Vereinbarungen und mit einem **Schalter „Anrechnungsstunden anzeigen / ausblenden“** (je nach Klärung mit Lehrerrat/Datenschutz).
-  - **Schulleitungs- / Schulaufsichtsfassung:** vollständig mit Anrechnungsstunden je Topf, Fundstellen, Wahlperioden und offenen Stellen (direkt nutzbar für die jährliche Überprüfung nach BASS 21-02 Nr. 7).
+- **GVP-Ausgabe in drei synchronen Profilen (auf Knopfdruck):**
+  - **Funktionsbezogener GVP (ohne Namen):** nach `gvp_bereich` (am Gymnasium vorbelegt nach BASS 21-02 Nr. 7) gegliederte Aufgabenstruktur mit `funktionsart`, `aufgabenbeschreibung`, organisatorischer Anbindung (`uebergeordnete_aufgabe_id`) und offenen `NN`-Funktionen – für dauerhafte Veröffentlichung ohne Personenbezug.
+  - **Kollegiumsübersicht („Wer ist wofür zuständig?“):** erste Anlaufstellen und Zuständige (Leitung/Stellvertretung) – *ohne* Abgangsdaten, *ohne* Wünsche/Vereinbarungen und mit einem **Schalter „Anrechnungsstunden anzeigen / ausblenden“** (je nach Klärung mit Lehrerrat/Datenschutz).
+  - **Interne Namens-, Vertretungs- und Entlastungsanlage (Schulleitung / Schulaufsicht):** vollständig mit namentlicher Besetzung, Vertretung, `funktionsart`, Anrechnungsstunden je Topf, Befristungen/Übergabeterminen, Fundstellen, Wahlperioden und Ausschreibungsdaten offener `NN`-Funktionen (direkt nutzbar für die jährliche Überprüfung nach BASS 21-02 Nr. 7).
 
 ### 4.5 Personenblatt (Schulleitung & Lehrkraft-Selbstauskunft)
 

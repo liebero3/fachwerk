@@ -9,7 +9,7 @@ Stand 16. Dezember 2026. Reihenfolge nach Abhängigkeit.
 - [x] A2b. Verbleibende Punkte aus A2 eingearbeitet (4. Fassung, 16.12.2026): Praxisfälle im UV-Baustein 2.4 (Fachrahmen-Toleranz/Stufe, Klassenleitungen im Abgleich, Epochen-Jahrespaar, Kooperationskurse, optionaler Schienen-Hinweis, Formular-Import für Fachschaftsvorschläge ohne eigenes Schreibrecht), verfeinerte Hochrechnung (`uebergangsannahme`, Ganzkurs-Korridor) und eigenes SVWS-kompatibles UV-Modell mit austauschbarem Adapter.
 - [x] A3. Die Annahmen in den Abschnitten 2.4, 7.3, 7.5 und 7.9 an der Schulpraxis geprüft und verallgemeinert eingearbeitet (17.12.2026: beliebige Schulgröße, Standard ohne Vorab-Fachrahmen, vorbelegte Lerngruppen für Kontinuität, Trennung von Fachschaftsvorlage und Selbstauskunft, UV-Aufwand samt Stundenplan-Rückkopplung, Keycloak-Zugangsweg). Der konkrete Umfang des Geschäftsverteilungsplans wird noch mit A4 geprüft.
 
-- [ ] A4. Ziel 6 (Pflichten und Fristen im Blick behalten) an einem Geschäftsverteilungsplan prüfen: Was lässt sich abbilden, was müsste von Hand gepflegt werden, und lohnt das?
+- [x] A4. Ziel 6 (Pflichten und Fristen im Blick behalten) an einem vollständigen Geschäftsverteilungsplan sowie am Wortlaut von BASS 21-02 Nr. 5 und Nr. 7 geprüft (17.12.2026): Pflichtfunktionen, schriftliche Bestellungen, ablaufende Personen-Nachweise, Wahlperioden, Befristungen, `NN`-Ausschreibungsdaten und jährliche GVP-Prüfung lohnen sich klar; laufendes operatives Termin- und Prozesscontrolling bleibt im Schulkalender. Verallgemeinert in Hauptentwurf (2.2, 7.1, 7.7) und `ui-ux-konzept.md` eingearbeitet.
 
 ## B. Vom Datenmodell zur Website (weiterhin Konzept)
 
