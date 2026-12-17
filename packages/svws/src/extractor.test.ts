@@ -154,11 +154,15 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       expect(stufenAusLehramt(999999).hinweis).toBe(true);
       expect(pktNode.qualifikationen.filter((q) => q.svws_lehrer_id === 102 && q.stufe === "Sek II")).toHaveLength(0);
 
-      // E7 & E8: Deterministischer KV-Schlüssel ohne Laufindex + Scheingruppe ohne Scheinbedarf!
-      const scheingruppe = pktNode.lerngruppen.find((l) => l.svws_key === "KV_301_1_PUK_OHNE");
+      // E7 & E8 & N5: Deterministischer KV-Schlüssel ohne Lehrkraft und ohne Laufindex + Scheingruppe!
+      const scheingruppe = pktNode.lerngruppen.find((l) => l.svws_key.startsWith("KV_301_1_PUK_SCHEIN_"));
       expect(scheingruppe?.scheingruppe_ohne_bedarf).toBe(true);
       expect(scheingruppe?.wochenstunden_ch).toBe(0);
       expect(pktNode.warnungen.some((w) => w.code === "TEILGRUPPE_OHNE_LEHRKRAFT")).toBe(true);
+      // Einzelne KV-Gruppe trägt KEINE Lehrkraft im Schlüssel (N5)!
+      const chKv = pktNode.lerngruppen.find((l) => l.svws_key === "KV_301_1_PUK");
+      expect(chKv).toBeDefined();
+      expect(pktNode.lerngruppen.find((l) => l.svws_key === "KV_301_3_PUK")).toBeDefined();
 
       // Fachliche Prüfpunkte:
       // - 3 aktive Schüler in Klasse 07a (gelöschter Schüler 3 gefiltert!)
@@ -257,6 +261,51 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
           .prepare(`SELECT gu_id FROM person_extern WHERE person_id = 'P_SVWS_101' AND quelle = 'SVWS'`)
           .get() as { gu_id: string };
         expect(ext.gu_id).toBe("gu-101-neu");
+
+        // N5: Lehrkraftwechsel im Klassenverband erhält exakt dieselbe Lerngruppen-ID (kein Duplikat!)
+        conn.sqlite
+          .prepare(
+            `INSERT INTO zuteilung (lerngruppe_id, person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, doppelbesetzung, zeilenart, erfasst_quelle, stand)
+             VALUES ('LG_2026/27-1_KV_301_3_PUK', 'P_SVWS_102', 'Vorschlag der Fachschaft', '2026-08-01', '2027-01-31', 400, 400, 0, 'geplant', 'Fachschaft', '2026-10-15')`,
+          )
+          .run();
+        // N6: Vorgänger- und Wunsch-Verweis auf Kurs 601 anlegen und Kurs 601 im SVWS entfernen!
+        conn.sqlite
+          .prepare(
+            `INSERT INTO lerngruppe (lerngruppe_id, plan_id, aufgabe_id, jahrgang, bezeichnung, kursart, wochenstunden_ch, gilt_in, kooperation, vorgaenger_id, zeilenart, erfasst_quelle, stand)
+             VALUES ('LG_2026/27-1_GEPL_N6', '2026/27-1', 'A_U_CH_SEK2', 'Q2', 'CH-LK1-Folge', 'LK', 500, 'beide', 'nein', 'LG_2026/27-1_K_601', 'geplant', 'Schulleitung', '2026-10-15')`,
+          )
+          .run();
+        conn.sqlite
+          .prepare(
+            `INSERT INTO wunsch (wunsch_id, person_id, lerngruppe_id, richtung, erfasst_am, verfaellt_am, sichtbar_fuer, erfasst_quelle, stand)
+             VALUES ('W_N6', 'P_SVWS_101', 'LG_2026/27-1_K_601', 'behalten', '2026-10-15', '2027-07-31', 'nur Schulleitung', 'Selbstauskunft', '2026-10-15')`,
+          )
+          .run();
+
+        const rawDb2 = new DatabaseSync(sqlitePath);
+        // KV F6 von Lehrer 102 auf 101 wechseln + Kurs 601 löschen
+        rawDb2.exec(`UPDATE SchuelerLeistungsdaten SET Fachlehrer_ID = 101 WHERE ID = 505`);
+        rawDb2.exec(`DELETE FROM Kurs_Schueler WHERE Kurs_ID = 601; DELETE FROM Kurse WHERE ID = 601`);
+        rawDb2.close();
+
+        const pktN5N6 = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit });
+        const pruefN5N6 = erstelleImportPruefliste(conn.db, pktN5N6);
+        expect(pruefN5N6.zu_entscheiden.some((w) => w.code === "VERWEISE_AUF_ENTFALLENE_LERNGRUPPEN")).toBe(true);
+        expect(pruefN5N6.zu_entscheiden.some((w) => w.code === "GEPLANTE_LERNGRUPPE_FEHLT_IM_PAKET")).toBe(true);
+
+        const impN5N6 = uebernehmeImportPaket(conn, pktN5N6, { uebungsdaten: true });
+        expect(impN5N6.geloesteVerweise).toBe(2); // vorgaenger_id + wunsch.lerngruppe_id sauber gelöst!
+
+        // N5-Beweis: genau 1 Lerngruppe für F6 in 07a (kein Duplikat!), Vorschlag erhalten, Fachbilanz exakt 4,0 Std.
+        const f6Lgs = conn.sqlite
+          .prepare(`SELECT lerngruppe_id FROM lerngruppe WHERE plan_id = '2026/27-1' AND aufgabe_id = 'A_U_F6_SEK1'`)
+          .all() as Array<{ lerngruppe_id: string }>;
+        expect(f6Lgs).toEqual([{ lerngruppe_id: "LG_2026/27-1_KV_301_3_PUK" }]);
+        const abzugN5 = ladePlanAbzugAusDb(conn.db);
+        const f6Bil = berechneFachbilanz(abzugN5, "2026/27-1").find((b) => b.fach_kuerzel === "F6");
+        expect(f6Bil?.ist_ch).toBe(toCentihours(4));
+        expect(f6Bil?.soll_ch).toBe(toCentihours(4));
       } finally {
         conn.sqlite.close();
       }

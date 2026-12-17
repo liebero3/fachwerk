@@ -102,13 +102,14 @@ export async function GET(req: Request) {
       const aufg = aufgById.get(lg.aufgabe_id);
       const full = `${lg.bezeichnung} ${lg.jahrgang} ${lg.kursart} ${aufg?.bezeichnung ?? ""}`.toLowerCase();
       if (!full.includes(q)) continue;
-      const fQs = new URLSearchParams(qs);
-      if (aufg?.fach_id) fQs.set("fach", aufg.fach_id);
+      const uvQs = new URLSearchParams(qs);
+      uvQs.set("schritt", "5");
+      uvQs.set("lg", lg.lerngruppe_id);
       treffer.push({
         typ: "lerngruppe",
         titel: `${lg.bezeichnung} (${aufg?.bezeichnung ?? lg.aufgabe_id})`,
         untertitel: `Lerngruppe · Jg. ${lg.jahrgang} · ${lg.kursart}`,
-        href: `/faecher?${fQs.toString()}`,
+        href: `/uv?${uvQs.toString()}`,
       });
       if (treffer.length >= 22) break;
     }

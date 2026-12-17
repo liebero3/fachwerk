@@ -36,6 +36,7 @@ const actionSchema = z.discriminatedUnion("aktion", [
   z.object({
     aktion: z.literal("uebernehmen"),
     erwartete_basis_version: z.number().int().min(1).optional(),
+    bestaetige_basis_aenderung: z.boolean().optional(),
   }),
   z.object({
     aktion: z.literal("verwerfen"),
@@ -106,6 +107,7 @@ export async function POST(
         backup_dir: getBackupDir(),
         benutzer_kennung: userKennung,
         erwartete_basis_version: parsed.data.erwartete_basis_version,
+        bestaetige_basis_aenderung: parsed.data.bestaetige_basis_aenderung,
       });
       return NextResponse.json({ ok: true, ...res });
     }

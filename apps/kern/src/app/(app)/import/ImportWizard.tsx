@@ -3,18 +3,26 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatHours, hasSqliteMagicBytes, type ImportPaketV1 } from "@fachwerk/schema/client";
-import type { PrueflisteErgebnis } from "@fachwerk/fach";
+import type { PrueflisteErgebnis, RueckkontrolleBericht } from "@fachwerk/fach";
+
+type ImportModus = "aktualisieren" | "planung_zu_gueltig" | "rueckkontrolle";
 
 export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean }) {
   const router = useRouter();
   const [paket, setPaket] = useState<ImportPaketV1 | null>(null);
   const [pruefliste, setPruefliste] = useState<PrueflisteErgebnis | null>(null);
+  const [rueckkontrolle, setRueckkontrolle] = useState<RueckkontrolleBericht | null>(null);
+  const [planungsPlaene, setPlanungsPlaene] = useState<
+    Array<{ plan_id: string; halbjahr: string; bezeichnung: string }>
+  >([]);
+  const [modus, setModus] = useState<ImportModus>("aktualisieren");
+  const [uvPlanId, setUvPlanId] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmMuster, setConfirmMuster] = useState(false);
 
-  async function runPreview(candidate: ImportPaketV1) {
+  async function runPreview(candidate: ImportPaketV1, targetUvPlanId?: string) {
     setError(null);
     setInfo(null);
     setBusy(true);
@@ -22,15 +30,34 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
       const res = await fetch("/api/import/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(candidate),
+        body: JSON.stringify({
+          paket: candidate,
+          ...(targetUvPlanId ? { uv_plan_id: targetUvPlanId } : {}),
+        }),
       });
-      const json = (await res.json()) as { pruefliste?: PrueflisteErgebnis; error?: string };
+      const json = (await res.json()) as {
+        pruefliste?: PrueflisteErgebnis;
+        rueckkontrolle?: RueckkontrolleBericht | null;
+        planungsPlaene?: Array<{ plan_id: string; halbjahr: string; bezeichnung: string }>;
+        error?: string;
+      };
       if (!res.ok || !json.pruefliste) {
         setError(json.error || "Prüfliste konnte nicht erstellt werden.");
         return;
       }
       setPaket(candidate);
       setPruefliste(json.pruefliste);
+      setRueckkontrolle(json.rueckkontrolle ?? null);
+      const plaene = json.planungsPlaene ?? [];
+      setPlanungsPlaene(plaene);
+      if (targetUvPlanId) {
+        setUvPlanId(targetUvPlanId);
+      } else if (json.rueckkontrolle) {
+        setUvPlanId(json.rueckkontrolle.uv_plan_id);
+        setModus("rueckkontrolle");
+      } else if (plaene.length > 0 && !uvPlanId) {
+        setUvPlanId(plaene[0]!.plan_id);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Fehler bei der Vorprüfung.");
     } finally {
@@ -67,13 +94,23 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
 
   async function handleCommit() {
     if (!paket) return;
+    if (modus === "rueckkontrolle") {
+      await runPreview(paket, uvPlanId || undefined);
+      setInfo("Rein lesender Rückkontroll-Abgleich aktualisiert – die Datenbank wurde nicht verändert.");
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
       const res = await fetch("/api/import/commit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paket, uebungsdaten: false }),
+        body: JSON.stringify({
+          paket,
+          modus,
+          uv_plan_id: uvPlanId || paket.abschnitt.halbjahr,
+          uebungsdaten: false,
+        }),
       });
       const json = (await res.json()) as { ok?: boolean; planId?: string; error?: string };
       if (!res.ok || !json.ok) {
@@ -117,14 +154,19 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
     }
   }
 
+  const abweichungenRk = rueckkontrolle
+    ? rueckkontrolle.eintraege.filter((e) => e.status !== "ok")
+    : [];
+
   return (
     <div className="space-y-6">
       <div className={`grid gap-4 ${uebungsmodusAktiv ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
         <div className="rounded-lg border border-slate-200 bg-white p-5">
           <h2 className="text-base font-semibold text-slate-900">1. Importpaket hochladen</h2>
           <p className="mt-1 text-xs text-slate-600">
-            Für prüfsummengesicherte Pakete (<code className="font-mono">fachwerk-import.v1.json</code>). Rohe{" "}
-            <code>.sqlite</code>-Dateien werden schon im Browser abgewiesen.
+            Für prüfsummengesicherte Pakete (<code className="font-mono">fachwerk-import.v1.json</code>) –
+            sowohl für den regulären Import als auch für den **Weg-1-Rückkontroll-Abgleich** nach der Pflege in
+            SchILD/SVWS. Rohe <code>.sqlite</code>-Dateien werden schon im Browser abgewiesen.
           </p>
           <label className="mt-4 block">
             <span className="sr-only">Importpaket JSON wählen</span>
@@ -200,10 +242,10 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
 
       {pruefliste && paket && (
         <div className="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
             <div>
               <h2 className="text-lg font-semibold text-slate-900">
-                Prüfliste vor Übernahme: {pruefliste.zusammenfassung.schule} ({pruefliste.zusammenfassung.halbjahr})
+                Prüfliste & Rückkontrolle: {pruefliste.zusammenfassung.schule} ({pruefliste.zusammenfassung.halbjahr})
               </h2>
               <p className="text-xs text-slate-600">
                 {pruefliste.zusammenfassung.personen_neu} neue / {pruefliste.zusammenfassung.personen_bestehend}{" "}
@@ -212,17 +254,168 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                 <code>{paket.paket_sha256.slice(0, 12)}…</code> (serverseitig geprüft)
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={busy || !pruefliste.summenprobe.ok}
+                disabled={busy || (modus !== "rueckkontrolle" && !pruefliste.summenprobe.ok)}
                 onClick={handleCommit}
-                className="rounded bg-emerald-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                className={`rounded px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50 ${
+                  modus === "rueckkontrolle"
+                    ? "bg-blue-800 hover:bg-blue-900"
+                    : "bg-emerald-700 hover:bg-emerald-800"
+                }`}
               >
-                Vorab-Backup & übernehmen
+                {modus === "rueckkontrolle"
+                  ? "Rückkontrolle neu prüfen (nur lesend)"
+                  : modus === "planung_zu_gueltig"
+                    ? "UV-Fassung sichern & Übergang Planung → gültig"
+                    : "Vorab-Backup & übernehmen"}
               </button>
             </div>
           </div>
+
+          {/* 3 explizite Modi (UI/UX-Konzept 4.6) */}
+          <fieldset className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+            <legend className="px-1 text-xs font-semibold text-slate-700">Import-Modus wählen</legend>
+            <div className="grid gap-3 md:grid-cols-3 text-xs">
+              <label className="flex items-start gap-2 rounded border border-slate-200 bg-white p-2.5 cursor-pointer">
+                <input
+                  type="radio"
+                  name="import-modus"
+                  checked={modus === "aktualisieren"}
+                  onChange={() => setModus("aktualisieren")}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block text-slate-900">(a) Laufenden Stand aktualisieren</strong>
+                  Übernimmt den SVWS-Stand für {paket.abschnitt.halbjahr} nach Vorab-Backup.
+                </span>
+              </label>
+              <label className="flex items-start gap-2 rounded border border-slate-200 bg-white p-2.5 cursor-pointer">
+                <input
+                  type="radio"
+                  name="import-modus"
+                  checked={modus === "planung_zu_gueltig"}
+                  onChange={() => setModus("planung_zu_gueltig")}
+                  disabled={planungsPlaene.length === 0}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block text-slate-900">(b) Übergang Planung → gültig</strong>
+                  Sichert UV-Fassung, löscht temporäre Klärungsnotizen und übernimmt das SVWS-Ist.
+                </span>
+              </label>
+              <label className="flex items-start gap-2 rounded border border-slate-200 bg-white p-2.5 cursor-pointer">
+                <input
+                  type="radio"
+                  name="import-modus"
+                  checked={modus === "rueckkontrolle"}
+                  onChange={() => setModus("rueckkontrolle")}
+                  disabled={planungsPlaene.length === 0}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block text-slate-900">(c) Rein lesende Rückkontrolle</strong>
+                  Prüft das SVWS-Paket Zeile für Zeile gegen den UV-Plan (keine Änderung in der DB).
+                </span>
+              </label>
+            </div>
+            {planungsPlaene.length > 0 && (modus === "rueckkontrolle" || modus === "planung_zu_gueltig") && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+                <label htmlFor="uv-plan-select" className="font-medium text-slate-700">
+                  Vergleichs-Planstand (UV):
+                </label>
+                <select
+                  id="uv-plan-select"
+                  value={uvPlanId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setUvPlanId(nextId);
+                    if (paket && nextId) void runPreview(paket, nextId);
+                  }}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                >
+                  {planungsPlaene.map((p) => (
+                    <option key={p.plan_id} value={p.plan_id}>
+                      {p.halbjahr} – {p.bezeichnung}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </fieldset>
+
+          {/* Einheitlicher Rückkontroll-Abgleich (Weg 1) */}
+          {rueckkontrolle && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Weg-1-Rückkontroll-Abgleich: UV ({rueckkontrolle.uv_halbjahr}) vs. SVWS-Paket ({rueckkontrolle.paket_halbjahr})
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    {rueckkontrolle.zaehler.ok} von {rueckkontrolle.zaehler.gesamt} Zeilen übereinstimmend ·{" "}
+                    <strong className="text-red-800">
+                      {rueckkontrolle.zaehler.abweichende_lehrkraft} abweichende Lehrkraft
+                    </strong>{" "}
+                    · {rueckkontrolle.zaehler.abweichende_stunden} abweichende Stunden ·{" "}
+                    {rueckkontrolle.zaehler.fehlt_im_svws} fehlt im SVWS · {rueckkontrolle.zaehler.neu_im_svws} neu im
+                    SVWS
+                  </p>
+                </div>
+                <span
+                  className={`rounded px-2.5 py-1 text-xs font-semibold ${
+                    rueckkontrolle.vollstaendig_abgestimmt
+                      ? "bg-emerald-100 text-emerald-900"
+                      : "bg-amber-100 text-amber-950"
+                  }`}
+                >
+                  {rueckkontrolle.vollstaendig_abgestimmt
+                    ? "✓ 100 % übereinstimmend"
+                    : `${abweichungenRk.length} Abweichung(en) gefunden`}
+                </span>
+              </div>
+
+              {abweichungenRk.length > 0 && (
+                <div className="max-h-72 overflow-y-auto rounded border border-slate-200 bg-white">
+                  <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600">
+                      <tr>
+                        <th className="px-2.5 py-1.5">Status</th>
+                        <th className="px-2.5 py-1.5">Bereich</th>
+                        <th className="px-2.5 py-1.5">Klasse / Kurs</th>
+                        <th className="px-2.5 py-1.5">Fach</th>
+                        <th className="px-2.5 py-1.5">UV-Plan</th>
+                        <th className="px-2.5 py-1.5">SVWS-Ist</th>
+                        <th className="px-2.5 py-1.5">Hinweis</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {abweichungenRk.slice(0, 80).map((e, i) => (
+                        <tr key={`${e.schluessel}-${i}`} className="bg-amber-50/40">
+                          <td className="px-2.5 py-1.5 font-semibold text-red-900">
+                            {e.status === "abweichende_lehrkraft"
+                              ? "Lehrkraft ≠"
+                              : e.status === "abweichende_stunden"
+                                ? "Stunden ≠"
+                                : e.status === "fehlt_im_svws"
+                                  ? "Fehlt im SVWS"
+                                  : "Neu im SVWS"}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-slate-600">{e.bereich}</td>
+                          <td className="px-2.5 py-1.5 font-medium text-slate-900">{e.bezeichnung}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{e.fach_kuerzel}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{e.uv_lehrkraft ?? "–"}</td>
+                          <td className="px-2.5 py-1.5 font-mono font-semibold">{e.svws_lehrkraft ?? "–"}</td>
+                          <td className="px-2.5 py-1.5 text-slate-700">{e.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
 
           <div
             className={`rounded border px-4 py-3 text-sm ${

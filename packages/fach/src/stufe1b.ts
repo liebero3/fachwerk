@@ -743,6 +743,9 @@ export interface VarianteVergleichDaten extends HalbjahrDiffDaten {
   variante_bezeichnung: string;
   basis_plan_id: string;
   basis_halbjahr: string;
+  basis_erstellt_version: number;
+  basis_aktuell_version: number;
+  basis_geaendert_seit_erstellung: boolean;
   partner_vergleich: HalbjahrDiffDaten | null;
   deltas: Array<{
     aenderung_id: string;
@@ -1037,12 +1040,18 @@ export function vergleicheVarianteMitHauptplan(
     ? berechneHalbjahrDiff(abzug, partner.plan_id, partner.halbjahr, varZuteilungen)
     : null;
 
+  const basisErstelltVersion = variante.version ?? 1;
+  const basisAktuellVersion = basis.version ?? 1;
+
   return {
     ...basisDiff,
     variante_plan_id: variante.plan_id,
     variante_bezeichnung: variante.bezeichnung,
     basis_plan_id: basis.plan_id,
     basis_halbjahr: basis.halbjahr,
+    basis_erstellt_version: basisErstelltVersion,
+    basis_aktuell_version: basisAktuellVersion,
+    basis_geaendert_seit_erstellung: basisAktuellVersion !== basisErstelltVersion,
     partner_vergleich: partnerDiff,
     deltas,
     hauptplan_konflikte_anzahl: deltas.filter((d) => d.hauptplan_konflikt).length,
@@ -1268,6 +1277,7 @@ export function uebernehmeDeltaVariante(
     backup_dir: string;
     benutzer_kennung: string;
     erwartete_basis_version?: number;
+    bestaetige_basis_aenderung?: boolean;
   },
 ): { angewandte_deltas: number; backup_datei: string; basis_plan_id: string } {
   // Phase 1: Vorab-Validierung OHNE Backup (verhindert Backup-Flut bei Fehlern, P2-4)
@@ -1287,6 +1297,15 @@ export function uebernehmeDeltaVariante(
     .all()[0];
   if (!basisRow || basisRow.art !== "Planung") {
     throw new Fachfehler("Übernahme ist nur in einen Planstand mit Status „Planung“ zulässig.", 400);
+  }
+
+  // R1: Prüfe sowohl die seit Anlage der Variante geänderte Basis-Version als auch die erwartete Version
+  if (vPlanRow.version !== basisRow.version && !params.bestaetige_basis_aenderung) {
+    throw new Fachfehler(
+      `Der Hauptplan ${basisRow.halbjahr} wurde seit Anlage der Variante verändert (Version ${basisRow.version} statt ${vPlanRow.version} bei Anlage). Bitte Vergleich prüfen und Übernahme ausdrücklich bestätigen.`,
+      409,
+      "BASIS_VERSION_GEAENDERT",
+    );
   }
 
   if (

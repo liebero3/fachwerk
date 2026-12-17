@@ -617,12 +617,35 @@ GROUP BY r.person_id, r.aufgabe_id, r.ziel_plan_id;
 export interface SchemaMigration {
   version: number;
   name: string;
-  sql: string;
+  sql?: string;
+  run?: (sqlite: Database.Database) => void;
 }
 
 export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
   { version: 1, name: "001_initial_schema", sql: INITIAL_MIGRATION_SQL },
   { version: 2, name: "002_v_einsatz_unterricht_zeitscheiben", sql: VIEW_V2_SQL },
+  {
+    version: 3,
+    name: "003_stufe2_uv_klaerung_und_bemerkung",
+    run: (sqlite) => {
+      const cols = sqlite.prepare(`PRAGMA table_info("zuteilung")`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === "bemerkung")) {
+        sqlite.exec(`ALTER TABLE "zuteilung" ADD COLUMN "bemerkung" TEXT;`);
+      }
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS "uv_konflikt_status" (
+          "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+          "konflikt_key" TEXT NOT NULL,
+          "lerngruppe_id" TEXT REFERENCES "lerngruppe"("lerngruppe_id") ON DELETE CASCADE,
+          "status" TEXT NOT NULL DEFAULT 'offen',
+          "notiz" TEXT,
+          "aktualisiert_am" TEXT NOT NULL,
+          "benutzer_kennung" TEXT NOT NULL,
+          PRIMARY KEY ("plan_id", "konflikt_key")
+        );
+      `);
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1]!.version;
@@ -631,7 +654,7 @@ export function getSchemaVersion(sqlite: Database.Database): number {
   return Number(sqlite.pragma("user_version", { simple: true }) ?? 0);
 }
 
-/** Führt ausstehende, versionierte SQL-Migrationen atomar (BEGIN IMMEDIATE) aus und protokolliert sie. */
+/** Führt ausstehende, versionierte SQL-Migrationen atomar & race-frei (BEGIN IMMEDIATE) aus. */
 export function runMigrations(sqlite: Database.Database): number {
   let current = getSchemaVersion(sqlite);
   if (current > CURRENT_SCHEMA_VERSION) {
@@ -639,24 +662,33 @@ export function runMigrations(sqlite: Database.Database): number {
       `Datenbank-Schemaversion (${current}) ist neuer als diese Programmversion (${CURRENT_SCHEMA_VERSION}).`,
     );
   }
-  sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS "schema_migrations" (
-      "version" INTEGER PRIMARY KEY NOT NULL,
-      "name" TEXT NOT NULL,
-      "applied_at" TEXT NOT NULL
-    );
-  `);
-  for (const mig of SCHEMA_MIGRATIONS) {
-    if (mig.version <= current) continue;
-    withImmediateTransaction(sqlite, () => {
-      sqlite.exec(mig.sql);
+  if (current === CURRENT_SCHEMA_VERSION) {
+    return current;
+  }
+  withImmediateTransaction(sqlite, () => {
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS "schema_migrations" (
+        "version" INTEGER PRIMARY KEY NOT NULL,
+        "name" TEXT NOT NULL,
+        "applied_at" TEXT NOT NULL
+      );
+    `);
+    let live = getSchemaVersion(sqlite);
+    for (const mig of SCHEMA_MIGRATIONS) {
+      if (mig.version <= live) continue;
+      if (mig.run) {
+        mig.run(sqlite);
+      } else if (mig.sql) {
+        sqlite.exec(mig.sql);
+      }
       sqlite
         .prepare(`INSERT OR REPLACE INTO "schema_migrations" ("version", "name", "applied_at") VALUES (?, ?, ?)`)
         .run(mig.version, mig.name, new Date().toISOString());
       sqlite.pragma(`user_version = ${mig.version}`);
-    });
-    current = mig.version;
-  }
+      live = mig.version;
+    }
+    current = live;
+  });
   return current;
 }
 

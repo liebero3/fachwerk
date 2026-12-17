@@ -100,6 +100,16 @@ function halbjahrGrenzen(jahr: number, abschnitt: number): {
   return { schuljahr, halbjahr, gilt_ab: `${jahr + 1}-02-01`, gilt_bis: `${jahr + 1}-07-31` };
 }
 
+function hashSchuelerMenge(ids: Set<number>): string {
+  const sorted = [...ids].sort((a, b) => a - b).join(",");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < sorted.length; i++) {
+    h ^= sorted.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
 function berechneModus(values: number[]): { modus: number; uneinheitlich: boolean } {
   const valid = values.filter((v) => v > 0);
   if (valid.length === 0) return { modus: 0, uneinheitlich: values.length > 0 };
@@ -977,8 +987,19 @@ export async function extrahiereImportPaket(
       addLehrerSum(zid, zCh);
     }
 
+    // N5: Stabile KV-Lerngruppen-Identität ohne Lehrkraft im Schlüssel (überlebt Lehrkraftwechsel!)
+    const echteGeschwister = siblings.filter(
+      (s) => !(s.fachlehrerId === null && hatUnterrichteteSchwester),
+    );
+    const kvBasisKey = `KV_${grp.klassenId}_${grp.fachId}_${grp.kursart}`;
+    const svwsKey = istScheingruppeOhneBedarf
+      ? `${kvBasisKey}_SCHEIN_${hashSchuelerMenge(grp.schuelerIds)}`
+      : echteGeschwister.length === 1
+        ? kvBasisKey
+        : `${kvBasisKey}_TG_${hashSchuelerMenge(grp.schuelerIds)}`;
+
     const lgItem: z.infer<typeof ImportLerngruppeSchema> = {
-      svws_key: `KV_${grp.klassenId}_${grp.fachId}_${grp.kursart}_${grp.fachlehrerId ?? "OHNE"}`,
+      svws_key: svwsKey,
       fach_statistik_krz: fachInfo.statKrz,
       fach_krz: fachInfo.fachKrz,
       stufe,

@@ -432,6 +432,7 @@ export const zuteilung = sqliteTable(
     wochenstunden_ch: integer("wochenstunden_ch").notNull(),
     deputat_stunden_ch: integer("deputat_stunden_ch").notNull(),
     doppelbesetzung: integer("doppelbesetzung", { mode: "boolean" }).notNull().default(false),
+    bemerkung: text("bemerkung"),
     zeilenart: text("zeilenart").notNull().default("importiert"),
     erfasst_quelle: text("erfasst_quelle").notNull(),
     stand: text("stand").notNull(),
@@ -538,6 +539,22 @@ export const uv_fassung = sqliteTable("uv_fassung", {
   erstellt_am: text("erstellt_am").notNull(),
   abzug_json: text("abzug_json").notNull(),
 });
+
+export const uv_konflikt_status = sqliteTable(
+  "uv_konflikt_status",
+  {
+    plan_id: text("plan_id")
+      .notNull()
+      .references(() => planstand.plan_id, { onDelete: "cascade" }),
+    konflikt_key: text("konflikt_key").notNull(),
+    lerngruppe_id: text("lerngruppe_id").references(() => lerngruppe.lerngruppe_id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("offen"), // offen | in_klaerung | geklaert_bleibt_so
+    notiz: text("notiz"),
+    aktualisiert_am: text("aktualisiert_am").notNull(),
+    benutzer_kennung: text("benutzer_kennung").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.plan_id, t.konflikt_key] })],
+);
 
 export const import_entwurf = sqliteTable("import_entwurf", {
   entwurf_id: text("entwurf_id").primaryKey(),
