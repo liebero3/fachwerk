@@ -190,6 +190,8 @@ export function berechneEffektiveZeitscheiben(
   }
 
   // Benachbarte identische Zeitscheiben derselben Person wieder sauber zusammenführen
+  // (Z4: auch über Ebenen-Grenzen hinweg, z. B. Entscheidung im 1. HJ über identischem Vorschlag im 2. HJ,
+  // damit kein Schein-Wechsel „HOF → HOF“ entsteht).
   segmente.sort(
     (a, b) =>
       a.gilt_ab.localeCompare(b.gilt_ab) ||
@@ -200,14 +202,19 @@ export function berechneEffektiveZeitscheiben(
     const prevIdx = merged.findIndex(
       (m) =>
         m.person_id === seg.person_id &&
-        m.ebene === seg.ebene &&
         m.deputat_stunden_ch === seg.deputat_stunden_ch &&
         m.doppelbesetzung === seg.doppelbesetzung &&
-        (m.bemerkung ?? null) === (seg.bemerkung ?? null) &&
         addDaysIso(m.gilt_bis, 1) === seg.gilt_ab,
     );
     if (prevIdx >= 0) {
-      merged[prevIdx] = { ...merged[prevIdx]!, gilt_bis: seg.gilt_bis };
+      const prev = merged[prevIdx]!;
+      const hoehereEbene = ebenePrio(seg.ebene) > ebenePrio(prev.ebene) ? seg.ebene : prev.ebene;
+      merged[prevIdx] = {
+        ...prev,
+        ebene: hoehereEbene,
+        gilt_bis: seg.gilt_bis,
+        bemerkung: prev.bemerkung || seg.bemerkung || null,
+      };
     } else {
       merged.push(seg);
     }
@@ -1897,10 +1904,11 @@ function berechneEbenenSignatur(
     bemerkung?: string | null;
   }>,
 ): string {
+  // R9: Keine Freitext-Bemerkungen in die Undo-Signatur aufnehmen (sie landet in aenderungsprotokoll.neu_wert_json)
   return zeilen
     .map(
       (z) =>
-        `${z.lerngruppe_id}|${z.person_id}|${z.ebene}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_stunden_ch}|${z.doppelbesetzung ? 1 : 0}|${z.bemerkung ?? ""}`,
+        `${z.lerngruppe_id}|${z.person_id}|${z.ebene}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_stunden_ch}|${z.doppelbesetzung ? 1 : 0}`,
     )
     .sort()
     .join("\n");
@@ -3188,9 +3196,9 @@ export function uebernehmeFachschaftsVorschlaege(
             ),
           )
           .all()[0];
-        // N1: Wenn die Klärungsnotiz bereits mit demselben Text existiert (auch wenn SL sie inzwischen
-        // auf „geklaert_bleibt_so“ gesetzt hat!), unverändert lassen und Status NICHT zurücksetzen!
-        if (exHinweis && (exHinweis.notiz ?? null) === normBem) {
+        // N1: Bereits auf „geklaert_bleibt_so“ gestellte Klärungsnotizen (deren Pflicht-Begründung von der SL
+        // überschrieben wurde) sowie identische Notizen beim erneuten Rücklauf NICHT wieder öffnen!
+        if (exHinweis && (exHinweis.status === "geklaert_bleibt_so" || (exHinweis.notiz ?? null) === normBem)) {
           unveraendert += 1;
           continue;
         }

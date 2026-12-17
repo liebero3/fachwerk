@@ -35,20 +35,19 @@ export function pruefeXlsxZipSicher(raw: Buffer | Uint8Array): void {
     throw new Fachfehler("Die hochgeladene Datei ist keine gültige Excel-Datei (.xlsx).", 400);
   }
 
-  // End-of-Central-Directory (EOCD, 0x06054b50) rückwärts suchen (max. 64 KiB Kommentar + 22 B)
-  const minPos = Math.max(0, buf.byteLength - 65557);
-  let eocdPos = -1;
-  for (let pos = buf.byteLength - 22; pos >= minPos; pos--) {
-    if (buf.readUInt32LE(pos) === 0x06054b50) {
-      const commentLen = buf.readUInt16LE(pos + 20);
-      if (pos + 22 + commentLen === buf.byteLength) {
-        eocdPos = pos;
-        break;
-      }
-    }
+  // Z1: End-of-Central-Directory (EOCD, 0x06054b50) muss exakt am Dateiende ohne Kommentar liegen.
+  // So lesen Prüfer und exceljs/JSZip garantiert dasselbe Zentralverzeichnis (kein verstecktes CD im Kommentarfeld).
+  const eocdPos = buf.byteLength - 22;
+  if (eocdPos < 0 || buf.readUInt32LE(eocdPos) !== 0x06054b50) {
+    throw new Fachfehler(
+      "Ungültige ZIP-Struktur oder unzulässiger ZIP-Kommentar in der Excel-Datei.",
+      413,
+      "XLSX_ZIP_BOMBE",
+    );
   }
-  if (eocdPos < 0) {
-    throw new Fachfehler("Ungültige ZIP-Struktur in der Excel-Datei.", 400);
+  const eocdCommentLen = buf.readUInt16LE(eocdPos + 20);
+  if (eocdCommentLen !== 0) {
+    throw new Fachfehler("ZIP-Kommentare sind in Fachschaftsvorlagen nicht zulässig.", 413, "XLSX_ZIP_BOMBE");
   }
 
   const diskNum = buf.readUInt16LE(eocdPos + 4);
