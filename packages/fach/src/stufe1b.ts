@@ -930,6 +930,24 @@ function pruefeDeltaGegenBestand(
         istKonflikt: true,
       };
     }
+  } else {
+    // N3: Ohne ersetzt_person_id darf keine andere aktive Hauptbesetzung still dupliziert werden
+    const fremdeHauptbesetzung = aktuelleZuteilungen.find(
+      (z) =>
+        z.lerngruppe_id === payload.lerngruppe_id &&
+        !z.doppelbesetzung &&
+        z.person_id !== payload.person_id &&
+        z.gilt_ab <= payload.gilt_bis &&
+        z.gilt_bis >= payload.gilt_ab,
+    );
+    if (fremdeHauptbesetzung) {
+      return {
+        ok: false,
+        grund: `Lerngruppe ${lg.bezeichnung} ist im Zeitraum ${payload.gilt_ab}–${payload.gilt_bis} bereits durch ${fremdeHauptbesetzung.person_id} besetzt – bitte die zu ersetzende Person angeben.`,
+        status: 409,
+        istKonflikt: true,
+      };
+    }
   }
 
   return { ok: true };
@@ -1050,6 +1068,19 @@ export function erstelleDeltaVariante(
         "Varianten können ausschließlich für Planstände mit Status „Planung“ angelegt werden.",
         400,
       );
+    }
+    if (basis.partner_plan_id) {
+      const partner = conn.db
+        .select()
+        .from(planstand)
+        .where(eq(planstand.plan_id, basis.partner_plan_id))
+        .all()[0];
+      if (partner && partner.art !== "Planung") {
+        throw new Fachfehler(
+          `Partner-Planstand ${partner.halbjahr} hat Status „${partner.art}“ – Varianten erfordern ein vollständig offenes Planungs-Jahrespaar.`,
+          400,
+        );
+      }
     }
 
     const varianteId = `${basis.plan_id}-V-${newId().slice(-6)}`;
@@ -1318,10 +1349,13 @@ export function uebernehmeDeltaVariante(
     );
   }
 
-  // Phase 2: Verifiziertes VACUUM INTO Vorab-Backup (mit Aufbewahrungslimit maxBackups: 30)
+  // Phase 2: Verifiziertes VACUUM INTO Vorab-Backup (rotiert ausschließlich vor-variante-* Dateien, N1)
   const backupName = `vor-variante-${new Date().toISOString().replace(/[:.]/g, "-")}.sqlite`;
   const backupPath = path.join(params.backup_dir, backupName);
-  const backupRes = createVerifiedBackup(conn.sqlite, backupPath, { maxBackups: 30 });
+  const backupRes = createVerifiedBackup(conn.sqlite, backupPath, {
+    maxBackups: 30,
+    prefix: "vor-variante-",
+  });
   if (!backupRes.integrityOk || backupRes.foreignKeyErrors > 0) {
     throw new Fachfehler("Vorab-Sicherungspunkt fehlgeschlagen; Varianten-Übernahme abgebrochen.", 500);
   }

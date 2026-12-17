@@ -39,13 +39,19 @@ export default async function StundentafelPage({
     );
   }
 
+  const partnerPlan = ctx.plan.partner_plan_id
+    ? abzug.planstaende.find((p) => p.plan_id === ctx.plan!.partner_plan_id)
+    : undefined;
+  const gueltigAbDefault =
+    partnerPlan && partnerPlan.gilt_ab < ctx.plan.gilt_ab ? partnerPlan.gilt_ab : ctx.plan.gilt_ab;
+
   const vorschlaege = leiteStundentafelAusIstAb(abzug, ctx.plan.plan_id);
   const bedarfsVorschau =
     ctx.plan.art === "Planung"
       ? berechneStundentafelBedarfsVorschau(
           abzug,
           ctx.plan.plan_id,
-          ctx.plan.gilt_ab,
+          gueltigAbDefault,
           vorschlaege.map((v) => ({
             aufgabe_id: v.aufgabe_id,
             jahrgang: v.jahrgang,
@@ -90,7 +96,7 @@ export default async function StundentafelPage({
         <StundentafelAssistent
           planId={ctx.plan.plan_id}
           planArt={ctx.plan.art}
-          gueltigAbDefault={ctx.plan.gilt_ab}
+          gueltigAbDefault={gueltigAbDefault}
           vorschlaege={vorschlaege}
           bedarfsVorschau={bedarfsVorschau}
         />

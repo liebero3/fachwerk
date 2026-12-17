@@ -695,8 +695,10 @@ export interface BackupVerificationResult {
 }
 
 export interface BackupOptions {
-  /** Wenn gesetzt, werden im Zielordner höchstens so viele .sqlite-Sicherungen behalten. */
+  /** Wenn gesetzt, werden im Zielordner höchstens so viele passende .sqlite-Sicherungen behalten. */
   maxBackups?: number;
+  /** Optionales Dateinamen-Präfix für die Rotation (schützt andere Sicherungen wie manuelle oder vor-import). */
+  prefix?: string;
 }
 
 /** Konsistente Sicherung per VACUUM INTO (nie rohe Dateikopie!), 0600-Rechte, Integritäts- & FK-Prüfung. */
@@ -734,7 +736,7 @@ export function createVerifiedBackup(
       if (options?.maxBackups && options.maxBackups > 0) {
         const all = fs
           .readdirSync(dir)
-          .filter((f) => f.endsWith(".sqlite"))
+          .filter((f) => f.endsWith(".sqlite") && (!options.prefix || f.startsWith(options.prefix)))
           .map((f) => {
             const p = path.join(dir, f);
             return { p, mtime: fs.statSync(p).mtimeMs };
