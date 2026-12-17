@@ -84,6 +84,7 @@ Die ausführliche Liste steht in `ROADMAP.md`. Dort steht auch, welche Stellen d
 | die Idee prüfen oder an Ihrer Schule besprechen wollen | `gesamtwerkzeug-hauptentwurf.md`, Abschnitte 1, 3, 4 und 6 |
 | wissen wollen, wie die Daten aufgebaut sind und woher sie kommen | `gesamtwerkzeug-hauptentwurf.md`, Abschnitte 2 und 7. Das Schaubild steht dort in Abschnitt 2.1 |
 | wissen wollen, wie die Oberfläche aufgebaut ist und bedient wird | `ui-ux-konzept.md` und die interaktiven Wireframe-Mockups in `ui-ux-mockups.html` (im Browser öffnen) |
+| wissen wollen, wie der SVWS-Import und sichere Exporte ablaufen | `svws-import-export.md` |
 | eine Rechtsaussage nachprüfen wollen | die acht Berichte in `recherche/`, jeweils mit Fundstellen |
 
 Die Dateien mit der Endung `.md` sind einfache Textdateien. Ein Klick darauf genügt, die Seite zeigt sie fertig formatiert an. Die Datei `gesamtwerkzeug-datenmodell.html` enthält dasselbe Schaubild für den Browser, wenn man die Dateien heruntergeladen hat.

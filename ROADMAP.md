@@ -15,7 +15,7 @@ Stand 16. Dezember 2026. Reihenfolge nach Abhängigkeit.
 
 - [x] B1. Zugang der Lehrkräfte geklärt (17.12.2026): Standardweg ist eine erweiterbare OpenID-Connect-Anbindung (OIDC, z. B. Keycloak als erster Provider, offen für weitere Provider) für eigenes Personenblatt und freiwillige Selbstauskunft (mit besonders geschütztem Zugriff für Schulleitungssichten), während Fachschaftsvorschläge über Formulare und Import laufen. Datenschutz-Prüfung dazu bleibt Teil von D.
 - [x] B2. Seitenplan und Usability-Konzept erstellt (17.12.2026): `ui-ux-konzept.md` (5 Arbeitsräume für die Schulleitung, reduzierter Einstieg für Lehrkräfte und Sekretariat, Zuordnung aller 26 Sichten) samt interaktiven Wireframe-Mockups in `ui-ux-mockups.html`.
-- [ ] B3. Ablauf des Imports aus der SVWS-SQLite-Sicherung im Einzelnen: welche Tabellen, welche Reihenfolge, Deduplizierung von `SchuelerLeistungsdaten`, was die Prüfliste zeigt, und wie der Export der entschiedenen Unterrichtsverteilung (CSV / ggf. Untis-`GPU002`) abläuft; REST-API nur perspektivisch. Grundlage ist `recherche/datenquellen-svws-schema.md`.
+- [x] B3. Ablauf des SVWS-SQLite-Imports und sichere Exportwege im Einzelnen ausgearbeitet (17.12.2026): `svws-import-export.md` (8-Schritt-Lesereihenfolge, Deduplizierung von `SchuelerLeistungsdaten`, Prüfliste, Summenprobe, Prüfung aller SVWS-Importformate, Verbot des SQLite-Rückspielens, sichere Exporte als Übergabeliste und Untis `GPU002.txt` → `GPU001.txt`).
 - [ ] B4. Erfundener Datensatz einer ganzen Schule (etwa 80 Lehrkräfte, alle Fächer) für Lückenprobe und Vorführung. Das Beispiel im Entwurf hat nur wenige Personen und ein Fach.
 - [ ] B5. Umsetzungsplan: Technik, Betrieb, Ausbaustufen nach Abschnitt 7.8. Erst danach Programmierung. Dann ist auch eine Lizenz für den Code festzulegen.
 
@@ -34,7 +34,8 @@ Stand 16. Dezember 2026. Reihenfolge nach Abhängigkeit.
 - ASR A2.2 (Brandschutzhelfer): nur von einem Recherche-Agenten gelesen, eine Gegenprobe gelang nicht.
 - §§ 69 und 70 StrlSchG: nur als Zitat in der RISU-NRW gelesen.
 - Datenschutz-Grundverordnung und § 50 BeamtStG: ohne Nachlesen genannt.
-- Ob Untis die Unterrichtsverteilung aus einer Datei einliest: nicht geprüft.
+- Ob Untis eine direkt aus Fachwerk erzeugte `GPU002.txt` ohne Nacharbeit einliest und welche Spalten dort Pflicht sind: an einer realen Untis-Installation zu prüfen (das CSV-Format selbst ist in `UntisGPU002.java` belegt).
+- Ob der SchILD-NRW-3-Client über die Schnittstelle NRW (`Kurse.dat`) gezielt ohne Überschreiben von Schülerdaten importieren kann: nicht geprüft.
 - Der externe Notenmanager des SVWS als Muster für eine vorgelagerte Eingabeseite: am Quelltext ist nur das Vorhandensein geprüft.
 - Alle Aufwände in Abschnitt 7.3 sind geschätzt.
 - Der SVWS wurde nur als Quelltext gelesen (Stand 2. November 2026), nicht an einer laufenden Installation.
