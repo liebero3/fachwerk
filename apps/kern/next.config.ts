@@ -22,7 +22,7 @@ const nextConfig: NextConfig = {
     ],
   },
   serverExternalPackages: ["better-sqlite3", "exceljs"],
-  transpilePackages: ["@fachwerk/schema", "@fachwerk/fach"],
+  transpilePackages: ["@fachwerk/schema", "@fachwerk/fach", "@fachwerk/portal-paket"],
   async headers() {
     return [
       {

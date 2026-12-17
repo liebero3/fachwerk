@@ -4,10 +4,12 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/schema/package.json packages/schema/package.json
+COPY packages/portal-paket/package.json packages/portal-paket/package.json
 COPY packages/fach/package.json packages/fach/package.json
 COPY packages/svws/package.json packages/svws/package.json
 COPY apps/extraktor/package.json apps/extraktor/package.json
 COPY apps/kern/package.json apps/kern/package.json
+COPY apps/portal/package.json apps/portal/package.json
 RUN npm ci --no-audit --no-fund
 
 FROM deps AS builder

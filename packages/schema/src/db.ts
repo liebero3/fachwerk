@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as schema from "./schema.ts";
@@ -731,6 +732,113 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
         BEGIN
           SELECT RAISE(ABORT, 'GVP-Fassung ist unveraenderlich');
         END;
+      `);
+    },
+  },
+  {
+    version: 6,
+    name: "006_stufe4_portal_und_vereinbarung",
+    run: (sqlite) => {
+      const vCols = sqlite.prepare(`PRAGMA table_info("vereinbarung")`).all() as Array<{ name: string }>;
+      if (!vCols.some((c) => c.name === "sl_bestaetigt_am")) {
+        sqlite.exec(`ALTER TABLE "vereinbarung" ADD COLUMN "sl_bestaetigt_am" TEXT;`);
+      }
+      if (!vCols.some((c) => c.name === "lk_bestaetigt_am")) {
+        sqlite.exec(`ALTER TABLE "vereinbarung" ADD COLUMN "lk_bestaetigt_am" TEXT;`);
+      }
+      if (!vCols.some((c) => c.name === "inhalt_hash")) {
+        sqlite.exec(`ALTER TABLE "vereinbarung" ADD COLUMN "inhalt_hash" TEXT NOT NULL DEFAULT '';`);
+      }
+      if (!vCols.some((c) => c.name === "version")) {
+        sqlite.exec(`ALTER TABLE "vereinbarung" ADD COLUMN "version" INTEGER NOT NULL DEFAULT 1;`);
+      }
+
+      // Bestehende Vereinbarungen deterministisch mit inhalt_hash & Bestätigungszeitpunkten nachziehen
+      const rows = sqlite
+        .prepare(
+          `SELECT "vereinbarung_id", "person_id", "aufgabe_id", "ziel", "unterstuetzung", "termin",
+                  "status", "gespraech_am", "von_beiden_bestaetigt", "ruecksprache_bis", "stand",
+                  "sl_bestaetigt_am", "lk_bestaetigt_am"
+           FROM "vereinbarung"`,
+        )
+        .all() as Array<{
+        vereinbarung_id: string;
+        person_id: string;
+        aufgabe_id: string;
+        ziel: string;
+        unterstuetzung: string;
+        termin: string | null;
+        status: string;
+        gespraech_am: string;
+        von_beiden_bestaetigt: number;
+        ruecksprache_bis: string | null;
+        stand: string;
+        sl_bestaetigt_am: string | null;
+        lk_bestaetigt_am: string | null;
+      }>;
+      const upd = sqlite.prepare(
+        `UPDATE "vereinbarung"
+         SET "inhalt_hash" = ?, "sl_bestaetigt_am" = ?, "lk_bestaetigt_am" = ?
+         WHERE "vereinbarung_id" = ?`,
+      );
+      for (const r of rows) {
+        const kanonisch = JSON.stringify({
+          person_id: r.person_id,
+          aufgabe_id: r.aufgabe_id,
+          ziel: r.ziel.trim(),
+          unterstuetzung: r.unterstuetzung.trim(),
+          termin: r.termin ?? null,
+          status: r.status,
+          gespraech_am: r.gespraech_am,
+          ruecksprache_bis: r.ruecksprache_bis ?? null,
+        });
+        const hash = crypto.createHash("sha256").update(kanonisch, "utf8").digest("hex");
+        const fallbackTs = `${r.stand || r.gespraech_am}T00:00:00.000Z`;
+        const slTs = r.sl_bestaetigt_am ?? fallbackTs;
+        const lkTs = r.lk_bestaetigt_am ?? (r.von_beiden_bestaetigt ? fallbackTs : null);
+        upd.run(hash, slTs, lkTs, r.vereinbarung_id);
+      }
+
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS "portal_verbindung" (
+          "id" INTEGER PRIMARY KEY NOT NULL,
+          "portal_url" TEXT,
+          "sync_token" TEXT,
+          "kern_sign_jwk_json" TEXT NOT NULL,
+          "kern_enc_jwk_json" TEXT NOT NULL,
+          "portal_sign_pub_jwk_json" TEXT,
+          "portal_enc_pub_jwk_json" TEXT,
+          "letzte_hin_nr" INTEGER NOT NULL DEFAULT 0,
+          "letzte_rueck_nr" INTEGER NOT NULL DEFAULT 0,
+          "letzter_export_am" TEXT,
+          "letzter_import_am" TEXT,
+          "aktualisiert_am" TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS "portal_kopplungscode" (
+          "code_id" TEXT PRIMARY KEY NOT NULL,
+          "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+          "code_hash" TEXT NOT NULL UNIQUE,
+          "gueltig_bis" TEXT NOT NULL,
+          "eingeloest_am" TEXT,
+          "erstellt_am" TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS "portal_paket_log" (
+          "eintrag_id" TEXT PRIMARY KEY NOT NULL,
+          "richtung" TEXT NOT NULL,
+          "paket_nr" INTEGER NOT NULL,
+          "paket_sha256" TEXT NOT NULL,
+          "personen_anzahl" INTEGER NOT NULL DEFAULT 0,
+          "uebertragungsweg" TEXT NOT NULL,
+          "zeitpunkt" TEXT NOT NULL,
+          "benutzer_kennung" TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS "ix_portal_kopplungscode_person"
+          ON "portal_kopplungscode" ("person_id");
+        CREATE INDEX IF NOT EXISTS "ix_portal_paket_log_richtung_nr"
+          ON "portal_paket_log" ("richtung", "paket_nr");
       `);
     },
   },

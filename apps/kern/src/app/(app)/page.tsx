@@ -387,7 +387,11 @@ export default async function LagebildPage({
                             ? "Wahlamt"
                             : f.kategorie === "besetzungsvorgang"
                               ? "Vorgang"
-                              : "Nachweis";
+                              : f.kategorie === "rueckmeldung"
+                                ? "Rückmeldung"
+                                : f.kategorie === "vereinbarung"
+                                  ? "Vereinbarung"
+                                  : "Nachweis";
                   return (
                     <li key={f.id} className="py-2.5">
                       <Link

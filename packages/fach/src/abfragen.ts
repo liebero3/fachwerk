@@ -346,8 +346,21 @@ export function berechneFachVorschau(
 
 /**
  * Abfrage 3 (Hauptentwurf): Abgangsvorschau einer Person (Unterricht + Sonderaufgaben + Reserve + Wünsche).
+ * Filtert Wünsche stets nach `verfaellt_am` und `sichtbar_fuer` (Stufe-4-Vormerkung aus Stufe-1-Review).
  */
-export function berechneAbgangsvorschau(abzug: PlanAbzug, planId: string, personId: string) {
+export function berechneAbgangsvorschau(
+  abzug: PlanAbzug,
+  planId: string,
+  personId: string,
+  optionen?: {
+    heuteIso?: string;
+    nurWennSelbstauskunftAktiv?: boolean;
+  },
+) {
+  const plan = abzug.planstaende.find((p) => p.plan_id === planId);
+  const stichtag = optionen?.heuteIso ?? plan?.gilt_ab ?? new Date().toISOString().slice(0, 10);
+  const wuenscheErlaubt =
+    !optionen?.nurWennSelbstauskunftAktiv || Boolean(abzug.schule_einstellung?.selbstauskunft_aktiv);
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const wirksam = ermittleWirksameZuteilungen(abzug, planId);
 
@@ -376,9 +389,21 @@ export function berechneAbgangsvorschau(abzug: PlanAbzug, planId: string, person
           ),
         )
         .map((p) => p.person_id);
-      const interessierte = abzug.wuensche
-        .filter((w) => w.aufgabe_id === e.aufgabe_id && w.richtung === "übernehmen")
-        .map((w) => w.person_id);
+      const interessierte = wuenscheErlaubt
+        ? abzug.wuensche
+            .filter((w) => {
+              if (w.aufgabe_id !== e.aufgabe_id || w.richtung !== "übernehmen") return false;
+              if (w.verfaellt_am && w.verfaellt_am < stichtag) return false;
+              return (
+                w.sichtbar_fuer === "nur Schulleitung" ||
+                w.sichtbar_fuer === "auch Aufgabenplanung" ||
+                w.sichtbar_fuer === "auch die eigene Fachschaft" ||
+                w.sichtbar_fuer === "Aufgabenplanung" ||
+                w.sichtbar_fuer === "Fachschaft"
+              );
+            })
+            .map((w) => w.person_id)
+        : [];
       return {
         aufgabe_id: e.aufgabe_id,
         bezeichnung: aufg?.bezeichnung ?? e.aufgabe_id,

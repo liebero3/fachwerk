@@ -238,7 +238,7 @@ describe("@fachwerk/schema", () => {
 
     const migrated = openFachwerkDb(dbPath);
     try {
-      expect(getSchemaVersion(migrated.sqlite)).toBe(5);
+      expect(getSchemaVersion(migrated.sqlite)).toBe(CURRENT_SCHEMA_VERSION);
       const rows = migrated.db.select().from(gvp_fassung).all();
       expect(rows).toHaveLength(2);
       expect(rows.every((r) => typeof r.erstellt_am === "string" && r.erstellt_am.length >= 10)).toBe(true);
@@ -247,6 +247,61 @@ describe("@fachwerk/schema", () => {
       expect(() =>
         migrated.sqlite.prepare(`UPDATE gvp_fassung SET abzug_json = '{"x":1}' WHERE fassung_id = 'GVP_1'`).run(),
       ).toThrow(/unveraenderlich/);
+    } finally {
+      migrated.sqlite.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("migriert eine v5-Datenbank sauber nach v6 inkl. vereinbarung.inhalt_hash und Portal-Tabellen", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-mig-v6-"));
+    const dbPath = path.join(tmpDir, "v5.sqlite");
+    const raw = new Database(dbPath);
+    try {
+      raw.pragma("foreign_keys = ON");
+      for (const m of SCHEMA_MIGRATIONS.filter((x) => x.version <= 5)) {
+        if (m.run) m.run(raw);
+        else if (m.sql) raw.exec(m.sql);
+      }
+      raw
+        .prepare(
+          `INSERT INTO person (person_id, kuerzel, name, vorname, erfasst_quelle, stand)
+           VALUES ('P_1', 'MUE', 'Müller', 'Anna', 'Test', '2026-10-01')`,
+        )
+        .run();
+      raw
+        .prepare(
+          `INSERT INTO aufgabe (aufgabe_id, bezeichnung, art, erfasst_quelle, stand)
+           VALUES ('A_1', 'Beratung', 'Sonderaufgabe', 'Test', '2026-10-01')`,
+        )
+        .run();
+      raw
+        .prepare(
+          `INSERT INTO vereinbarung (vereinbarung_id, person_id, aufgabe_id, ziel, unterstuetzung, termin, status, gespraech_am, von_beiden_bestaetigt, ruecksprache_bis, erfasst_quelle, stand)
+           VALUES ('V_1', 'P_1', 'A_1', 'Einarbeitung', 'Fortbildung', '2027-06-01', 'offen', '2026-10-01', 1, NULL, 'Gespräch', '2026-10-01')`,
+        )
+        .run();
+      raw.pragma("user_version = 5");
+    } finally {
+      raw.close();
+    }
+
+    const migrated = openFachwerkDb(dbPath);
+    try {
+      expect(getSchemaVersion(migrated.sqlite)).toBe(6);
+      const row = migrated.sqlite
+        .prepare(`SELECT inhalt_hash, sl_bestaetigt_am, lk_bestaetigt_am, version FROM vereinbarung WHERE vereinbarung_id = 'V_1'`)
+        .get() as { inhalt_hash: string; sl_bestaetigt_am: string | null; lk_bestaetigt_am: string | null; version: number };
+      expect(row.inhalt_hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(row.sl_bestaetigt_am).toBeTruthy();
+      expect(row.lk_bestaetigt_am).toBeTruthy();
+      expect(row.version).toBe(1);
+      const tables = (
+        migrated.sqlite
+          .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'portal_%' ORDER BY name`)
+          .all() as Array<{ name: string }>
+      ).map((r) => r.name);
+      expect(tables).toEqual(["portal_kopplungscode", "portal_paket_log", "portal_verbindung"]);
     } finally {
       migrated.sqlite.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

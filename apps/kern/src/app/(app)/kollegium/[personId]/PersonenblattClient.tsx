@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
-import type { PersonenblattDaten } from "@fachwerk/fach";
+import type { PersonenblattDaten, VereinbarungDetailRec } from "@fachwerk/fach";
+import { PersonenblattStufe4Panel } from "./PersonenblattStufe4Panel";
 
 interface AbgangsvorschauData {
   unterricht: Array<{ aufgabe_id: string; bezeichnung: string; stunden_ch: number }>;
@@ -22,6 +23,8 @@ interface AbgangsvorschauData {
 export function PersonenblattClient({
   blatt,
   abgangsvorschau,
+  initialVereinbarungen = [],
+  aufgabenOptionen = [],
   schuleName,
   uebungsdatenAktiv,
   varianteBezeichnung,
@@ -30,6 +33,8 @@ export function PersonenblattClient({
 }: {
   blatt: PersonenblattDaten;
   abgangsvorschau: AbgangsvorschauData;
+  initialVereinbarungen?: VereinbarungDetailRec[];
+  aufgabenOptionen?: Array<{ aufgabe_id: string; bezeichnung: string; art: string }>;
   schuleName: string;
   uebungsdatenAktiv: boolean;
   varianteBezeichnung: string | null;
@@ -597,6 +602,19 @@ export function PersonenblattClient({
           </div>
         </details>
       )}
+
+      {/* Zone 4: Rückmeldungen, Selbstauskunft (Kl. 2, nur lesend) & Vereinbarungen (Kl. 3) – nie im Klasse-1-Druck */}
+      <PersonenblattStufe4Panel
+        personId={blatt.person.person_id}
+        planId={blatt.planstand.plan_id}
+        selbstauskunftAktiv={Boolean(blatt.selbstauskunft_aktiv)}
+        wuensche={blatt.wuensche ?? []}
+        rueckmeldungen={blatt.rueckmeldungen ?? []}
+        initialVereinbarungen={initialVereinbarungen}
+        aufgabenOptionen={aufgabenOptionen}
+        schreibgeschuetzt={schreibgeschuetzt}
+        heute={druckDatum}
+      />
 
       {/* Rückmeldezeile nur im Ausdruck für die stille Kontrolle */}
       <div className="hidden print-only mt-6 border-t border-slate-400 pt-3 text-xs text-slate-700">

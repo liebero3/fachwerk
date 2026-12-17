@@ -819,6 +819,42 @@ export function berechneLagebild(
     });
   }
 
+  // Stufe 4: Offene Rückmeldungen aus dem Lehrkräfte-Portal („Unstimmigkeit melden“)
+  for (const rm of abzug.rueckmeldungen ?? []) {
+    if (rm.status !== "offen") continue;
+    const p = personById.get(rm.person_id);
+    if (!p) continue;
+    fristen.push({
+      id: `rm_${rm.rueckmeldung_id}`,
+      datum: rm.erstellt_am.slice(0, 10),
+      kategorie: "rueckmeldung",
+      dringlichkeit: "hoch",
+      titel: `Unstimmigkeit gemeldet (${p.kuerzel} – ${rm.bezug_typ})`,
+      detail: rm.text_inhalt.slice(0, 120),
+      href: `/kollegium/${encodeURIComponent(p.person_id)}${planQuery}#rueckmeldungen`,
+    });
+  }
+
+  // Stufe 4: Fällige oder unbestätigte Vereinbarungen (nur Frist-Metadaten, KEIN Klartext im Lagebild!)
+  for (const vf of abzug.vereinbarung_fristen ?? []) {
+    if (vf.status !== "offen") continue;
+    if (!vf.termin || vf.termin > inSechsMonaten) continue;
+    const p = personById.get(vf.person_id);
+    const a = aufgabeById.get(vf.aufgabe_id);
+    if (!p || !a) continue;
+    fristen.push({
+      id: `ver_${vf.vereinbarung_id}`,
+      datum: vf.termin,
+      kategorie: "vereinbarung",
+      dringlichkeit: vf.termin < heuteIso ? "hoch" : "mittel",
+      titel: `Vereinbarung fällig (${p.kuerzel} – ${a.bezeichnung})`,
+      detail: vf.von_beiden_bestaetigt
+        ? "Von beiden Seiten bestätigt · Rückblick / Abschluss prüfen"
+        : "Wartet noch auf Bestätigung der Lehrkraft im Portal",
+      href: `/kollegium/${encodeURIComponent(p.person_id)}${planQuery}#vereinbarungen`,
+    });
+  }
+
   fristen.sort((a, b) => a.datum.localeCompare(b.datum) || a.titel.localeCompare(b.titel, "de"));
 
   const ampelPrio = { kritisch: 0, hinweis: 1, ok: 2 };
@@ -1024,6 +1060,54 @@ export function berechnePersonenblatt(
     });
   }
 
+  const selbstauskunftAktiv = Boolean(abzug.schule_einstellung?.selbstauskunft_aktiv);
+  const wuensche = selbstauskunftAktiv
+    ? abzug.wuensche
+        .filter((w) => {
+          if (w.person_id !== personId) return false;
+          if (w.verfaellt_am && w.verfaellt_am < heuteIso) return false;
+          return (
+            w.sichtbar_fuer === "nur Schulleitung" ||
+            w.sichtbar_fuer === "auch Aufgabenplanung" ||
+            w.sichtbar_fuer === "auch die eigene Fachschaft" ||
+            w.sichtbar_fuer === "Aufgabenplanung" ||
+            w.sichtbar_fuer === "Fachschaft"
+          );
+        })
+        .map((w) => {
+          let zielLabel = "Wunsch";
+          if (w.fach_id) {
+            const f = fachById.get(w.fach_id);
+            zielLabel = f ? `Fach ${f.bezeichnung} (${f.kuerzel})` : w.fach_id;
+          } else if (w.aufgabe_id) {
+            zielLabel = aufgabeById.get(w.aufgabe_id)?.bezeichnung ?? w.aufgabe_id;
+          } else if (w.lerngruppe_id) {
+            const lg = lgById.get(w.lerngruppe_id);
+            zielLabel = lg ? `Lerngruppe ${lg.bezeichnung}` : w.lerngruppe_id;
+          } else if (w.qualifikation_id) {
+            zielLabel = qualById.get(w.qualifikation_id)?.bezeichnung ?? w.qualifikation_id;
+          }
+          return {
+            wunsch_id: w.wunsch_id,
+            ziel_label: zielLabel,
+            richtung: w.richtung,
+            stufe: w.stufe ?? null,
+            jahrgang: w.jahrgang ?? null,
+            stunden_von_ch: w.stunden_von_ch ?? null,
+            stunden_bis_ch: w.stunden_bis_ch ?? null,
+            ab_halbjahr: w.ab_halbjahr ?? null,
+            text_inhalt: w.text_inhalt ?? null,
+            erfasst_am: w.erfasst_am ?? null,
+            verfaellt_am: w.verfaellt_am ?? null,
+            sichtbar_fuer: w.sichtbar_fuer,
+          };
+        })
+    : [];
+
+  const rueckmeldungen = (abzug.rueckmeldungen ?? [])
+    .filter((r) => r.person_id === personId)
+    .sort((a, b) => b.erstellt_am.localeCompare(a.erstellt_am));
+
   return {
     person: {
       person_id: p.person_id,
@@ -1064,6 +1148,9 @@ export function berechnePersonenblatt(
     aufgaben,
     qualifikationen,
     geschichte,
+    selbstauskunft_aktiv: selbstauskunftAktiv,
+    wuensche,
+    rueckmeldungen,
   };
 }
 

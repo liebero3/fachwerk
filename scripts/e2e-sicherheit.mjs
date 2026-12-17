@@ -11,12 +11,17 @@ import { spawn } from "node:child_process";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
 const serverEntry = path.join(rootDir, "apps/kern/.next/standalone/apps/kern/server.js");
+const portalServerEntry = path.join(rootDir, "apps/portal/.next/standalone/apps/portal/server.js");
 const musterschuleJson = JSON.parse(
   fs.readFileSync(path.join(rootDir, "musterschule/musterschule.json"), "utf-8"),
 );
 
 if (!fs.existsSync(serverEntry)) {
-  console.error("Standalone-Server fehlt. Bitte zuerst `npm run build` ausführen.");
+  console.error("Standalone-Server (Kern) fehlt. Bitte zuerst `npm run build` ausführen.");
+  process.exit(1);
+}
+if (!fs.existsSync(portalServerEntry)) {
+  console.error("Standalone-Server (Portal) fehlt. Bitte zuerst `npm run build` ausführen.");
   process.exit(1);
 }
 
@@ -65,6 +70,36 @@ async function startServer({ port, dbPath, backupDir, require2fa }) {
     await waitForHealth(base);
   } catch (err) {
     if (stderrBuf) console.error("Server stderr:\n", stderrBuf);
+    throw err;
+  }
+  return { proc, base };
+}
+
+async function startPortalServer({ port, dbPath, syncToken, demoLogin }) {
+  const base = `http://127.0.0.1:${port}`;
+  let stderrBuf = "";
+  const proc = spawn(process.execPath, [portalServerEntry], {
+    cwd: rootDir,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HOSTNAME: "127.0.0.1",
+      NODE_ENV: "production",
+      BETTER_AUTH_URL: base,
+      BETTER_AUTH_SECRET: "e2e-portal-secret-mindestens-32-zeichen-ok",
+      FACHWERK_PORTAL_DB_PATH: dbPath,
+      FACHWERK_PORTAL_SYNC_TOKEN: syncToken,
+      FACHWERK_PORTAL_DEMO_LOGIN: demoLogin ? "1" : "0",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  proc.stderr.on("data", (d) => {
+    stderrBuf += d.toString();
+  });
+  try {
+    await waitForHealth(base);
+  } catch (err) {
+    if (stderrBuf) console.error("Portal stderr:\n", stderrBuf);
     throw err;
   }
   return { proc, base };
@@ -607,6 +642,221 @@ async function main() {
         }),
       });
       assert(badNachweis.status === 400, "Stufe 3: Ungültiges Nachweisdatum im Sekretariat abgewiesen (400)");
+
+      // --- Stufe 4 Live End-to-End: Kern <-> Portal (JWE+JWS, Demo-Login, Selbstauskunft, Vereinbarung, Rückmeldung) ---
+      console.log("1b) Live-Prüfung Stufe 4 (ausgelagertes Portal, JWE+JWS-Sync, Schutzklasse 2 & 3)…");
+      const portalDbPath = path.join(tmp, "portal.sqlite");
+      const syncToken = "e2e-sync-token-geheim-32-zeichen-ok";
+      const portalSrv = await startPortalServer({
+        port: 3429,
+        dbPath: portalDbPath,
+        syncToken,
+        demoLogin: true,
+      });
+      try {
+        const pBase = portalSrv.base;
+
+        // Unauth Portal / -> 307 /login, /api/me -> 401, /api/sync/hin ohne Token -> 401
+        const pUnauthHome = await fetch(`${pBase}/`, { redirect: "manual" });
+        assert(
+          pUnauthHome.status === 307 && pUnauthHome.headers.get("location")?.includes("/login"),
+          "Stufe 4 Portal: Unauth / -> 307 /login",
+        );
+        const pUnauthMe = await fetch(`${pBase}/api/me`);
+        assert(pUnauthMe.status === 401, "Stufe 4 Portal: Unauth /api/me -> 401");
+        const pNoSyncAuth = await fetch(`${pBase}/api/sync/hin`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        assert(pNoSyncAuth.status === 401, "Stufe 4 Portal: /api/sync/hin ohne Sync-Token -> 401");
+
+        // Vor erstem signierten Hin-Paket MUSS Demo-Login 403 sein!
+        const pEarlyDemo = await fetch(`${pBase}/api/demo-login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: pBase },
+          body: JSON.stringify({ person_id: "P_001" }),
+        });
+        assert(pEarlyDemo.status === 403, "Stufe 4 Portal: Demo-Login vor erstem signierten Hin-Paket gesperrt (403)");
+
+        // Sekretariat darf /api/portal, /api/vereinbarungen, /api/rueckmeldungen NICHT aufrufen (403)!
+        for (const pRoute of ["/api/portal", "/api/vereinbarungen?personId=P_001", "/api/rueckmeldungen"]) {
+          const rSekBlock = await fetch(`${base}${pRoute}`, { headers: { Cookie: sekCookies } });
+          assert(rSekBlock.status === 403, `Stufe 4 RBAC: Sekretariat auf ${pRoute} -> 403`);
+        }
+
+        // SL-Seite /system/portal erreichbar (200), Selbstauskunft aktivieren
+        const rPortalPage = await fetch(`${base}/system/portal`, { headers: { Cookie: cookies } });
+        assert(rPortalPage.status === 200, "Stufe 4 Kern: /system/portal -> 200");
+        const rEnableSelbst = await fetch(`${base}/api/einstellungen`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({ selbstauskunft_aktiv: true }),
+        });
+        assert(rEnableSelbst.status === 200, "Stufe 4 Kern: selbstauskunft_aktiv = true gespeichert");
+
+        // SL versucht unzulässigerweise von_beiden_bestaetigt = true zu setzen -> 400 (.strict())!
+        const rBadVer = await fetch(`${base}/api/vereinbarungen`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({
+            person_id: "P_001",
+            aufgabe_id: "A_GVP_JUFO",
+            ziel: "Test",
+            unterstuetzung: "Klärung",
+            termin: "2027-06-01",
+            status: "offen",
+            gespraech_am: "2026-12-17",
+            ruecksprache_bis: null,
+            von_beiden_bestaetigt: true,
+          }),
+        });
+        assert(rBadVer.status === 400, "Stufe 4 Schutzklasse 3: SL darf von_beiden_bestaetigt nicht einseitig senden (400)");
+
+        // Gültige Vereinbarung anlegen
+        const rNewVer = await fetch(`${base}/api/vereinbarungen`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({
+            person_id: "P_001",
+            aufgabe_id: "A_GVP_JUFO",
+            ziel: "E2E-Übergabe Jugend forscht",
+            unterstuetzung: "Einarbeitung im Tandem",
+            termin: "2027-06-01",
+            status: "offen",
+            gespraech_am: "2026-12-17",
+            ruecksprache_bis: "2027-07-31",
+          }),
+        });
+        const newVerJson = await rNewVer.json();
+        assert(rNewVer.status === 200 && Boolean(newVerJson.vereinbarung_id), "Stufe 4 Kern: Vereinbarung angelegt");
+
+        // Schlüsselkopplung: Kern holt Portal-Public-Keys & hinterlegt Kern-Public-Keys im Portal
+        const rKonfig = await fetch(`${base}/api/portal`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({
+            aktion: "konfig_speichern",
+            portal_url: pBase,
+            sync_token: syncToken,
+            public_keys_abrufen: true,
+          }),
+        });
+        const konfigJson = await rKonfig.json();
+        assert(rKonfig.status === 200 && konfigJson.status?.konfiguriert === true, "Stufe 4: Kern hat Portal-Public-Keys abgerufen");
+
+        const rPushKeys = await fetch(`${pBase}/api/admin/keys`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${syncToken}` },
+          body: JSON.stringify(konfigJson.status.kern_public_keys),
+        });
+        assert(rPushKeys.status === 200, "Stufe 4: Portal hat Kern-Public-Keys gespeichert");
+
+        // 1. Live-Sync: Kern sendet signiertes & verschlüsseltes Hin-Paket ans Portal
+        const rSync1 = await fetch(`${base}/api/portal`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({ aktion: "sync_mit_portal" }),
+        });
+        const sync1Json = await rSync1.json();
+        assert(rSync1.status === 200 && sync1Json.hin_paket_nr === 1, "Stufe 4: 1-Klick-Sync #1 Kern -> Portal -> 200");
+
+        // Demo-Login als fiktive Lehrkraft P_001 (HOF) im Portal
+        const rDemoLogin = await fetch(`${pBase}/api/demo-login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: pBase },
+          body: JSON.stringify({ person_id: "P_001" }),
+        });
+        assert(rDemoLogin.status === 200, "Stufe 4 Portal: Doppelt verriegelter Demo-Login als HOF -> 200");
+        const portalCookie = (rDemoLogin.headers.getSetCookie?.() ?? [])
+          .map((c) => c.split(";")[0])
+          .join("; ");
+
+        // Portal-Startseite (Mein Personenblatt) prüfen: 200, eigene Daten sichtbar, KEINE Geburtsdaten!
+        const rPortalMePage = await fetch(`${pBase}/`, { headers: { Cookie: portalCookie } });
+        const portalHtml = await rPortalMePage.text();
+        assert(rPortalMePage.status === 200 && portalHtml.includes("Mein Personenblatt"), "Stufe 4 Portal: / -> 200");
+        assert(!portalHtml.includes("geburtsdatum"), "Stufe 4 Portal: Keine Geburtsdaten im Portal-HTML");
+
+        // Lehrkraft HOF trägt Wunsch ein, meldet Unstimmigkeit und bestätigt die Vereinbarung
+        const rWunsch = await fetch(`${pBase}/api/me`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: portalCookie, Origin: pBase },
+          body: JSON.stringify({
+            aktion: "wunsch_speichern",
+            daten: {
+              fach_id: "F_CH",
+              aufgabe_id: null,
+              lerngruppe_id: null,
+              qualifikation_id: null,
+              richtung: "fortbilden",
+              text_inhalt: "E2E-Fortbildungswunsch Chemie",
+              erfasst_am: "2026-12-17",
+              verfaellt_am: "2028-12-17",
+              sichtbar_fuer: "nur Schulleitung",
+            },
+          }),
+        });
+        assert(rWunsch.status === 200, "Stufe 4 Portal: Lehrkraft speichert Wunsch (Klasse 2) -> 200");
+
+        const rRm = await fetch(`${pBase}/api/me`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: portalCookie, Origin: pBase },
+          body: JSON.stringify({
+            aktion: "rueckmeldung_senden",
+            bezug_typ: "kapazitaet",
+            bezug_id: "Unterrichtssoll",
+            text_inhalt: "E2E-Unstimmigkeit gemeldet",
+          }),
+        });
+        assert(rRm.status === 200, "Stufe 4 Portal: Lehrkraft meldet Unstimmigkeit -> 200");
+
+        const rVerBest = await fetch(`${pBase}/api/me`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: portalCookie, Origin: pBase },
+          body: JSON.stringify({
+            aktion: "vereinbarung_bestaetigen",
+            vereinbarung_id: newVerJson.vereinbarung_id,
+          }),
+        });
+        assert(rVerBest.status === 200, "Stufe 4 Portal: Lehrkraft bestätigt Vereinbarung (Klasse 3) -> 200");
+
+        // 2. Live-Sync: Kern holt verschlüsseltes Rück-Paket ab & quittiert es mit Hin-Paket #2!
+        const rSync2 = await fetch(`${base}/api/portal`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({ aktion: "sync_mit_portal" }),
+        });
+        const sync2Json = await rSync2.json();
+        assert(
+          rSync2.status === 200 &&
+            sync2Json.import_ergebnis?.wuensche_gesetzt === 1 &&
+            sync2Json.import_ergebnis?.rueckmeldungen_neu === 1 &&
+            sync2Json.import_ergebnis?.vereinbarungen_bestaetigt === 1,
+          "Stufe 4: 1-Klick-Sync #2 übernimmt Wunsch, Rückmeldung & Vereinbarungs-Bestätigung atomar",
+        );
+
+        // Im Portal sind nach Quittung 0 offene Änderungen verblieben!
+        const rMeAfterSync = await fetch(`${pBase}/api/me`, { headers: { Cookie: portalCookie } });
+        const meAfterSync = await rMeAfterSync.json();
+        assert(
+          meAfterSync.blatt?.offene_aenderungen_anzahl === 0,
+          "Stufe 4 Quittungsschutz: Portal zeigt 0 offene Änderungen nach Quittung",
+        );
+
+        // Im Kern Personenblatt P_001 erscheinen Wunsch, bestätigte Vereinbarung & Rückmeldung!
+        const rPersBlatt = await fetch(`${base}/kollegium/P_001?plan=2026/27-1`, { headers: { Cookie: cookies } });
+        const persHtml = await rPersBlatt.text();
+        assert(
+          rPersBlatt.status === 200 &&
+            persHtml.includes("E2E-Fortbildungswunsch Chemie") &&
+            persHtml.includes("Von beiden bestätigt") &&
+            persHtml.includes("E2E-Unstimmigkeit gemeldet"),
+          "Stufe 4 Kern: Personenblatt P_001 zeigt Wunsch (nur lesend), bestätigte Vereinbarung & Rückmeldung",
+        );
+      } finally {
+        await stopServer(portalSrv.proc);
+      }
 
       // 2. Durchlauf: 2FA-Pflicht aktiv -> RSC-Abruf ohne 2FA darf KEINE Schul-/Plan-/Variantennamen leaken (P2-1)!
       await stopServer(srv.proc);

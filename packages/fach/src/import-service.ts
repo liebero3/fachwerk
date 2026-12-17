@@ -348,6 +348,18 @@ export function ladePlanAbzugAusDb(db: FachwerkDb): PlanAbzug {
       })
       .from(vereinbarung)
       .all(),
+    vereinbarung_fristen: db
+      .select({
+        vereinbarung_id: vereinbarung.vereinbarung_id,
+        person_id: vereinbarung.person_id,
+        aufgabe_id: vereinbarung.aufgabe_id,
+        termin: vereinbarung.termin,
+        status: vereinbarung.status,
+        von_beiden_bestaetigt: vereinbarung.von_beiden_bestaetigt,
+      })
+      .from(vereinbarung)
+      .all()
+      .map((v) => ({ ...v, von_beiden_bestaetigt: Boolean(v.von_beiden_bestaetigt) })),
     schulprogrammziele: db.select().from(schulprogrammziel).all(),
     besetzungsvorgaenge: db.select().from(besetzungsvorgang).all(),
     gvp_fassungen: db.select().from(gvp_fassung).all(),

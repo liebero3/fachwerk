@@ -84,6 +84,9 @@ export interface MehrjahresJahrPunkt {
   luecke_sicher_max_ch: Centihours;
   luecke_inkl_rechnerisch_min_ch: Centihours;
   luecke_inkl_rechnerisch_max_ch: Centihours;
+  /** Unterjähriger Wegfall ab 2. HJ (z. B. Abgang zum 31.01. innerhalb des Schuljahrs, Stufe-4-Vormerkung). */
+  unterjaehriger_wegfall_hj2_ch?: Centihours;
+  unterjaehrige_abgaenge_hj2?: Array<{ kuerzel: string; datum: string; sicherheit: string; stunden_ch: Centihours }>;
 }
 
 export interface FachAbgangPerson {
@@ -500,13 +503,16 @@ export function berechneMehrjahresVorschau(
       }
     }
 
-    // 3. Kapazität gestapelt nach Abgangssicherheit (Platzhalter getrennt, P2-8)
+    // 3. Kapazität gestapelt nach Abgangssicherheit (Platzhalter getrennt, P2-8 + 31.01.-Halbjahresgranularität)
+    const stichtagHj2 = `${startJahr + t + 1}-02-01`;
     let kapBleibend = 0;
     let kapBleibendFachgerecht = 0;
     let kapPlatzhalter = 0;
     let wegFest = 0;
     let wegAngek = 0;
     let wegRech = 0;
+    let unterjaehrigHj2Ch = 0;
+    const unterjaehrigHj2Liste: Array<{ kuerzel: string; datum: string; sicherheit: string; stunden_ch: Centihours }> = [];
 
     for (const [pid, stds] of personFachStd.entries()) {
       const p = personById.get(pid);
@@ -523,6 +529,15 @@ export function berechneMehrjahresVorschau(
       } else {
         kapBleibend += stds.gesamt_ch;
         kapBleibendFachgerecht += stds.fachgerecht_ch;
+        if (!isHj2 && abg && sich && abg >= stichtag && abg < stichtagHj2) {
+          unterjaehrigHj2Ch += stds.gesamt_ch;
+          unterjaehrigHj2Liste.push({
+            kuerzel: p?.kuerzel ?? pid,
+            datum: abg,
+            sicherheit: sich,
+            stunden_ch: stds.gesamt_ch,
+          });
+        }
       }
     }
 
@@ -575,6 +590,8 @@ export function berechneMehrjahresVorschau(
       luecke_sicher_max_ch: Math.max(0, gesamtMaxStd - kapOhneSichere),
       luecke_inkl_rechnerisch_min_ch: Math.max(0, gesamtMin - kapOhneAlle),
       luecke_inkl_rechnerisch_max_ch: Math.max(0, gesamtMaxStd - kapOhneAlle),
+      unterjaehriger_wegfall_hj2_ch: unterjaehrigHj2Ch,
+      unterjaehrige_abgaenge_hj2: unterjaehrigHj2Liste,
     });
   }
 

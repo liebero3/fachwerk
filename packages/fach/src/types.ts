@@ -188,6 +188,13 @@ export interface WunschRec {
   lerngruppe_id: string | null;
   qualifikation_id: string | null;
   richtung: string;
+  stufe?: string | null;
+  jahrgang?: string | null;
+  stunden_von_ch?: Centihours | null;
+  stunden_bis_ch?: Centihours | null;
+  ab_halbjahr?: string | null;
+  text_inhalt?: string | null;
+  erfasst_am?: string;
   sichtbar_fuer: string;
   verfaellt_am?: string;
 }
@@ -289,6 +296,16 @@ export interface VereinbarungHinweisRec {
   ruecksprache_bis: string | null;
 }
 
+/** Nicht-Klartext-Fristdaten für Vereinbarungen (Klasse 3) zur Anzeige im Lagebild. */
+export interface VereinbarungFristRec {
+  vereinbarung_id: string;
+  person_id: string;
+  aufgabe_id: string;
+  termin: string | null;
+  status: string;
+  von_beiden_bestaetigt: boolean;
+}
+
 export interface SchulprogrammzielRec {
   ziel_id: string;
   bezeichnung: string;
@@ -375,6 +392,7 @@ export interface PlanAbzug {
   uv_konflikt_status?: UvKonfliktStatusRec[];
   uv_fassungen?: UvFassungRec[];
   vereinbarung_hinweise?: VereinbarungHinweisRec[];
+  vereinbarung_fristen?: VereinbarungFristRec[];
   schulprogrammziele?: SchulprogrammzielRec[];
   besetzungsvorgaenge?: BesetzungsvorgangRec[];
   gvp_fassungen?: GvpFassungRec[];
@@ -455,7 +473,15 @@ export interface StundentafelVorschlagZeile {
 export interface LagebildFristEintrag {
   id: string;
   datum: string;
-  kategorie: "befristung" | "abgang" | "wechsel_im_halbjahr" | "nachweis" | "wahlamt" | "besetzungsvorgang";
+  kategorie:
+    | "befristung"
+    | "abgang"
+    | "wechsel_im_halbjahr"
+    | "nachweis"
+    | "wahlamt"
+    | "besetzungsvorgang"
+    | "rueckmeldung"
+    | "vereinbarung";
   dringlichkeit: "hoch" | "mittel" | "info";
   titel: string;
   detail: string;
@@ -584,6 +610,22 @@ export interface PersonenblattDaten {
     einsatz_je_fach: Array<{ kuerzel: string; stunden_ch: Centihours }>;
     aufgaben: Array<{ bezeichnung: string; rolle: string; anrechnungsstunden_ch: Centihours }>;
   }>;
+  selbstauskunft_aktiv?: boolean;
+  wuensche?: Array<{
+    wunsch_id: string;
+    ziel_label: string;
+    richtung: string;
+    stufe: string | null;
+    jahrgang: string | null;
+    stunden_von_ch: Centihours | null;
+    stunden_bis_ch: Centihours | null;
+    ab_halbjahr: string | null;
+    text_inhalt: string | null;
+    erfasst_am: string | null;
+    verfaellt_am: string | null;
+    sichtbar_fuer: string;
+  }>;
+  rueckmeldungen?: RueckmeldungRec[];
 }
 
 export interface FachDetailPersonEinsatz {
