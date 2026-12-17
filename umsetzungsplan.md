@@ -1,9 +1,9 @@
 # Fachwerk: Umsetzungsplan – Technik, Architektur, Betrieb und Ausbaustufen (B5)
 
-**Status:** Konzeptdokument zu Roadmap-Schritt B5, Stand 17. Dezember 2026.  
-**Voraussetzung:** Dieses Dokument beschreibt, *wie* Fachwerk gebaut, betrieben und schrittweise eingeführt wird. Programmiert wird erst nach ausdrücklicher Freigabe dieses Plans und Klärung der offenen Entscheidungen in Abschnitt 8.
+**Status:** Konzeptdokument zu Roadmap-Schritt B5 (geschärft nach Dreier-Diskussion vor Stufe 0), Stand 17. Dezember 2026.  
+**Voraussetzung:** Dieses Dokument beschreibt, *wie* Fachwerk gebaut, betrieben und schrittweise eingeführt wird. Programmiert wird erst nach ausdrücklicher Freigabe für Stufe 0 (Abschnitt 8).
 
-Grundlagen sind `gesamtwerkzeug-hauptentwurf.md` (4. Fassung nach Review vor B5), `ui-ux-konzept.md`, `svws-import-export.md` und der synthetische Testdatensatz in `musterschule/`.
+Grundlagen sind `gesamtwerkzeug-hauptentwurf.md` (4. Fassung nach Review und Dreier-Diskussion), `ui-ux-konzept.md`, `svws-import-export.md` und der synthetische Testdatensatz in `musterschule/`.
 
 ---
 
@@ -13,10 +13,10 @@ Eine Schul-Webanwendung scheitert selten an fehlenden Funktionen, sondern an Bet
 
 1. **Null-Cloud- und Offline-Fähigkeit im Verwaltungsnetz:** Der Kern läuft ohne Internetzugriff. Alle Schriftarten, Skripte, Icons und Diagramm-Bibliotheken werden lokal ausgeliefert (keine externen CDNs).
 2. **Sparsamer Betrieb (geringe Komplexität):** Keine verteilten Microservices, keine schweren Message-Broker, keine komplizierten Build-Ketten. Ein sauber paketierter Kern, ein portabler lokaler Extraktor und – ab Ausbaustufe 4 – ein schlanker Eingabeteil für Lehrkräfte.
-3. **Eine maschinenlesbare Quelle der Wahrheit für das Datenmodell:** Tabellen, Primär- und Fremdschlüssel, Wertebereiche, Migrationen, Validatoren, das Diagramm (`gesamtwerkzeug-datenmodell.html`) und der Musterschul-Generator werden aus **einer** zentralen Schemabeschreibung abgeleitet.
-4. **Datenschutz durch Technikgestaltung:** Minimaler zweistufiger SVWS-Import über den lokalen Extraktor (keine Schüler-Einzeldaten, keine `Credentials`/`Benutzer`), physische Netztrennung zwischen Kern und Lehrkräfte-Eingabeteil, strikte Trennung der Schutzklassen 1, 2 und 3 in Datenbank, API und Exporten.
-5. **Reproduzierbare, ehrliche Rechnungen:** Kein „Auto-Verteilen“, keine versteckten Rundungen. Jeder Import, jede Summenprobe und jede Hochrechnung (einschließlich des Ganzkurs-Korridors) folgt deterministischen, nachprüfbaren Regeln.
-6. **Inkrementeller Nutzen nach Rechts- und Risikosicherheit:** Die Ausbaustufen folgen exakt der Reihenfolge aus Abschnitt 7.8 des Hauptentwurfs – beginnend mit reinen Testdaten (Stufe 0) und Daten der Schutzklasse 1 (Stufen 1–3), bevor personenbezogene Selbstauskünfte und Vereinbarungen (Stufe 4) nach datenschutz- und mitbestimmungsrechtlicher Klärung hinzukommen.
+3. **Eine typisierte Quelle der Wahrheit für das Datenmodell:** Das **Drizzle-TypeScript-Schema (`packages/schema`)** zusammen mit **Zod-Verträgen** ist die einzige Quelle für Datenbank, Migrationen, Fachlogik und Oberfläche – ohne einen fragilen eigenen JSON-zu-Drizzle-Codegenerator. Ein abgeleitetes JSON-Schema entsteht gezielt nur als Austauschvertrag für das Importpaket (`fachwerk-import.v1.json`).
+4. **Datenschutz durch Technikgestaltung:** Minimaler zweistufiger SVWS-Import über den lokalen Extraktor (keine Schüler-Einzeldaten, keine `Credentials`/`Benutzer`, amtliche Ermäßigungs-/Abwesenheitsgründe bleiben im Extraktor), clientseitige Ablehnung roher `.sqlite`-Dateien im Upload, physische Netztrennung zwischen Kern und Lehrkräfte-Eingabeteil, strikte Trennung der Schutzklassen 1, 2 und 3 in Datenbank, API und Exporten.
+5. **Reproduzierbare, ehrliche Rechnungen:** Kein „Auto-Verteilen“, keine versteckten Rundungen. Stundenwerte werden als Festkomma-Ganzzahlen (Hundertstel-Stunden) gerechnet; jede Fachregel läuft als reine, deterministische Funktion mit automatisierten Tests (einschließlich der sechs Abfragen des Hauptentwurfs).
+6. **Inkrementeller Nutzen nach Rechts- und Schuljahreskalender:** Die Datenschutzklärung (Block D) wird in **D1** (nur Verwaltungsdaten Klasse 1 – parallel zu Stufe 0) und **D2** (Selbstauskunft und Vereinbarungen) geteilt. Die Unterrichtsverteilung (Hauptzweck 1, Jahresfenster März–Juli, rein Klasse 1) rückt dadurch vor Aufgaben und GVP.
 
 ---
 
@@ -60,49 +60,77 @@ flowchart LR
 - Kein eingehender Netzwerkzugriff aus dem Internet oder dem pädagogischen Netz.
 - Anmeldung im Verwaltungsnetz wahlweise über das dortige OIDC/SSO (sofern erreichbar) oder lokale Verwaltungs-Konten mit verpflichtender Zwei-Faktor-Anmeldung (TOTP) für die Schulleitung.
 
-### Baustein 2: Lokaler SVWS-Extraktor
+### Baustein 2: Lokaler SVWS-Extraktor (CLI & optional lokal im Browser)
 
 - Läuft auf dem Arbeitsplatz oder Server, auf dem die SVWS-SQLite-Sicherung (`.sqlite` oder `.zip`) abgelegt wird – vollständig lokal, ohne eigene Datenbank und ohne Netzverbindung.
-- Öffnet die Sicherung ausschließlich mit `mode=ro` (URI `file:...?mode=ro`), prüft `Schema_Status`, liest `Credentials` und `Benutzer` **niemals**, zählt Jahrgangsstärken und Kursgrößen lokal aus, dedupliziert `SchuelerLeistungsdaten` lokal (gemäß `svws-import-export.md`, Abschnitt 4) und schreibt ein kompaktes, prüfsummengesichertes Paket (`fachwerk-import.v1.json` / `.zip`).
-- Vorteil für die Fehleranfälligkeit: Der Extraktor teilt sich die gesamte Parser- und Prüflogik als gemeinsames Paket mit dem Kern und prüft die Schema-Revision schon beim Erzeugen – eine unpassende Sicherung scheitert sofort vor Ort mit klarer Meldung.
+- **Zwei Ausführungswege über denselben Kern (`packages/svws`):** Die Extraktionslogik ist sauber vom SQLite-Lesetreiber getrennt. Dadurch läuft derselbe Extraktor sowohl als **Kommandozeilenprogramm (`node:sqlite`)** als auch **rein lokal im Browser über SQLite-WASM** (ohne Installation und ohne AppLocker-/SmartScreen-Hürde auf gehärteten Windows-/Citrix-PCs; die Rohdatei verlässt den Browser nicht, nur das erzeugte Importpaket wird gespeichert bzw. übertragen).
+- Öffnet die Sicherung strikt schreibgeschützt (`mode=ro`, `immutable=1`, sicheres Aufräumen temporär entpackter `.zip`-Dateien), prüft die benötigten Tabellen und Spalten (`PRAGMA table_info`) sowie `Schema_Status`, liest `Credentials` und `Benutzer` **niemals**, ordnet amtliche Mehr-/Minderleistungs-Schlüssel (100–380) bereits lokal den Summenfeldern zu (Einzelgründe verlassen den Extraktor nie), zählt Jahrgangsstärken und Kursgrößen aus, dedupliziert `SchuelerLeistungsdaten` lokal (`svws-import-export.md`, Abschnitt 4) und schreibt ein kompaktes, prüfsummengesichertes Paket (`fachwerk-import.v1.json`).
+- **Diagnosemodus ohne Personenbezug:** Ein eigener Aufruf erzeugt ausschließlich Tabellen-, Spalten-, Summen- und Datenqualitäts-Zählungen ohne Namen oder Kürzel – so lässt sich die Datenlage einer Schule schon vor der rechtlichen Freigabe prüfen.
+- **Schutz im Kern:** Die Upload-Oberfläche weist rohe `.sqlite`-Dateien (Magic Bytes `SQLite format 3`) bereits clientseitig im Browser ab; `apps/kern` besitzt architektonisch keinen Code zum Öffnen roher SVWS-SQLite-Dateien.
 
 ### Baustein 3: Ausgelagerter OIDC-Eingabeteil für Lehrkräfte (ab Ausbaustufe 4)
 
 - Folgt dem bewährten Muster des externen Notenmanagers (ENM) des SVWS: ein minimaler Web-Dienst außerhalb des Verwaltungsnetzes (z. B. im Schul-Hosting oder in einer DMZ des Schulträgers neben Keycloak).
-- **Anmeldung:** Erweiterbare OIDC-Konfiguration (`issuer_url`, `client_id`, konfigurierbare Claim-Zuordnung wie `sub` oder `preferred_username` → interne `person_id` über eine Zuordnungstabelle im Kern; kein Klartext-Abgleich über Namen). Standard-Startprovider ist **Keycloak**; weitere OIDC-Provider (Logineo NRW, IServ, Entra ID) lassen sich über Konfiguration ohne Codeänderung anbinden.
+- **Anmeldung:** Erweiterbare OIDC-Konfiguration über **Better Auth** (`issuer_url`, `client_id`, konfigurierbare Claim-Zuordnung wie `sub` oder `preferred_username` → interne `person_id` über eine Zuordnungstabelle im Kern; Erstkopplung offline über Einmal-Zuordnungscode statt Klartext-Abgleich über Namen). Standard-Startprovider ist **Keycloak**; weitere OIDC-Provider (Logineo NRW, IServ, Entra ID) lassen sich über Konfiguration ohne Codeänderung anbinden.
 - **Datenumfang im Eingabeteil (streng minimal):** Enthält für jede Lehrkraft ausschließlich ihren eigenen Personenblatt-Ausschnitt (Stammdaten-Kurzform, aktuelle Einsätze, formale Qualifikationen, eigene Wünsche, eigene Vereinbarungen) – keine Daten anderer Personen, keine Abgangsdaten, keine Varianten, keine Schulleitungs-Sichten.
-- **Paketaustausch mit dem Kern:** Verschlüsselte, signierte JSON-Pakete (z. B. `age` oder AES-256-GCM + Ed25519-Signatur mit getrennten Schlüsselpaaren für Hin- und Rückrichtung):
+- **Paketaustausch mit dem Kern:** Verschlüsselte, signierte JSON-Pakete über **`jose` (JWE + JWS)** mit getrennten Schlüsselpaaren für Hin- und Rückrichtung, monotoner Paketnummer gegen Replay und **Quittungs-Synchronisation**, damit ein frisches Hin-Paket niemals noch nicht abgeholte Wünsche im Portal überschreibt:
   - *Standard (ohne Netzöffnung):* Datei-Export aus dem Kern → Hochladen im Eingabeteil (z. B. vor der Selbstauskunft und nach Schuljahresbeginn), Rücklauf-Paket wieder im Kern einlesen.
   - *Optional (falls ausgehender HTTPS-Pull aus dem Verwaltungsnetz erlaubt ist):* Der Kern holt neue Rückläufe aktiv per ausgehender HTTPS-Verbindung ab; der Kern selbst bleibt auch dann von außen nicht erreichbar.
 
 ---
 
-## 3. Festgelegter Technik-Stack: TypeScript Full-Stack
+## 3. Festgelegter Technik-Stack und Monorepo-Zuschnitt
 
-Entscheidung des Auftraggebers (17. Dezember 2026) für den schulnahen Eigenbetrieb (**H2**): Fachwerk wird durchgängig in **TypeScript** umgesetzt. Da die Fachlogik bislang nur als Konzept (und noch nicht als Produktivcode) vorliegt, entsteht kein Portierungsaufwand; lediglich der Musterschul-Generator kann in Stufe 0 wahlweise als Test-Hilfsskript weiterlaufen oder direkt auf TypeScript umgestellt werden.
+Entscheidung des Auftraggebers (17. Dezember 2026) für den schulnahen Eigenbetrieb (**H2**): Fachwerk wird durchgängig in **TypeScript** als schlankes Monorepo (`npm workspaces`) umgesetzt.
+
+### 3.1 Technik-Stack
 
 | Schicht | Festgelegte Technik | Begründung |
 | --- | --- | --- |
-| **Sprache & Typisierung** | **TypeScript** durchgängig (Backend, Frontend, Extraktor) + **Zod** / JSON-Schema | Eine einzige Typdefinition von der Datenbank über API und Importpaket bis in die Browser-Oberfläche; sehr hohe Sicherheit gegen Feld- und Status-Abweichungen. |
-| **Web-Framework & UI** | **Next.js (App Router) + React + Tailwind CSS** (`output: "standalone"`, ausschließlich lokale bzw. System-Schriften – kein `next/font/google`, keine CDNs) | Stark für die interaktive UV-Gesamtmatrix (80 Lehrkräfte × 20 Fächer, Live-Salden, Filter-Chips, Detail-Schubladen), verbreiteter Standard für langlebige Webanwendungen und 100 % offline-fähig im Verwaltungsnetz. |
-| **Anmeldung (OIDC)** | **Auth.js / NextAuth** mit offener OIDC-Provider-Konfiguration (z. B. Keycloak als erster Provider, erweiterbar) | Saubere, bewährte OIDC-Anbindung für den ausgelagerten Lehrkräfte-Eingabeteil (ab Stufe 4) und – sofern im Verwaltungsnetz erreichbar – auch für den Kern. |
-| **Datenbank** | **SQLite 3** (WAL-Modus, `PRAGMA foreign_keys = ON`) mit **Drizzle ORM** und SQL-Migrationen | Für 80–250 Lehrkräfte extrem schnell und wartungsarm im Eigenbetrieb (H2); einzelne Datei für konsistente Sicherungen über die SQLite Backup API. Über Drizzle bei Bedarf später auf **PostgreSQL** übertragbar. |
-| **Lokaler SVWS-Extraktor** | Ebenfalls **TypeScript** mit eingebautem **`node:sqlite`** (Node 22+) bzw. **`bun:sqlite`** (`bun build --compile` als einzelne ausführbare Datei für Windows/Linux) | Nutzt dieselben Zod-Schemas und Validierungsregeln wie der Kern und vermeidet native C++-Build-Probleme auf Verwaltungs-Arbeitsplätzen. |
-| **Excel-Formulare (Fachschaften)** | **`exceljs`** (`.xlsx` mit Schreibschutz auf ID- und Vorbelegungsspalten) + CSV-Fallback | Lehrkräfte und Fachschaften füllen Vorlagen in Excel, LibreOffice Calc oder OnlyOffice aus; geschützte Metadaten sichern idempotenten Rücklauf. |
-| **Druck & PDF (GVP, Übergabeliste)** | **Typst** (lokales Binary) oder HTML/CSS `@media print` | Saubere, reproduzierbare PDF-Ausgaben für die drei GVP-Profile und Übergabelisten, 100 % offline. |
-| **Tests & Auslieferung (H2)** | **Vitest** + Testing Library; OCI-Container (**Docker / Podman** mit `compose.yaml`) + verschlüsseltes Backup-Skript | Einheitliche, wiederholbare Installation auf einem kleinen Linux-Server im Verwaltungsnetz; ab Stufe 4 zweiter schlanker Container für den OIDC-Eingabeteil beim Schul-Hosting. |
+| **Sprache & Typisierung** | **TypeScript** durchgängig (Backend, Frontend, Extraktor) + **Zod** | Eine einzige Typdefinition von der Datenbank über Fachlogik und Importpaket bis in die Browser-Oberfläche; keine doppelte Pflege. |
+| **Web-Framework & UI** | **Next.js (App Router) + React + Tailwind CSS** (`output: "standalone"`, `force-dynamic` auf DB-Routen, ausschließlich lokale bzw. System-Schriften – kein `next/font/google`, keine CDNs) | Stark für interaktive Planungsflächen (Tafel Klassen × Fächer, Kursliste, Lehrkräfte-Salden, Detail-Schubladen mit Tastatureingabe), 100 % offline-fähig im Verwaltungsnetz. |
+| **Anmeldung & 2FA** | **Better Auth** (Drizzle/SQLite-Adapter, lokales 2FA/TOTP im Kern + generischer OIDC-Client z. B. für Keycloak im Eingabeteil) | Löst Auth.js ab (das Ende 2025 in Better Auth aufgegangen ist und lokale TOTP-Sitzungen nicht sauber trägt); 100 % offline-fähig im Verwaltungsnetz und erweiterbar für beliebige OIDC-Provider. |
+| **Datenbank** | **SQLite 3** (`better-sqlite3` bzw. geprüftes `node:sqlite`) mit **Drizzle ORM** und SQL-Migrationen | Für Schulgrößen von 40–250 Lehrkräften extrem schnell, wartungsarm und dateibasiert zu sichern (`VACUUM INTO`). Keine unnötige PostgreSQL-Abstraktion. Pflicht-Pragmas bei jedem Verbindungsaufbau: `foreign_keys = ON`, `journal_mode = WAL`, `busy_timeout = 5000`, `synchronous = FULL`; schreibende Transaktionen nutzen `BEGIN IMMEDIATE`. |
+| **Lokaler SVWS-Extraktor** | **TypeScript** (`packages/svws`) mit austauschbarem Treiber: **`node:sqlite`** (CLI/Tests) und **SQLite-WASM** (rein lokal im Browser) | Läuft sowohl skriptbar auf Server/PC als auch ohne Installation im Browser auf gehärteten Windows-/Citrix-Arbeitsplätzen; teilt sich alle Zod-Schemas mit dem Kern. |
+| **Vorlagen & Excel (Fachschaften)** | Druck-/PDF-Vorlage + schnelles Erfassungsraster im Kern; ergänzend **`exceljs`** (`.xlsx` mit Blattschutz bei freigegebenem Filtern/Sortieren, zeilenweisem Struktur-Fingerprint und Schutz bestehender SL-Entscheidungen) | Niedrigste Einstiegshürde für Fachschaften (Papier/PDF sofort nutzbar), plus verlässlicher Excel-Rücklauf für Schulen, die Tabellen bevorzugen. |
+| **Druck & PDF (GVP, UV, Übergabeliste)** | **Typst** (lokales Binary) oder HTML/CSS `@media print` | Saubere, reproduzierbare PDF-Ausgaben für die drei GVP-Profile, Einsatzmitteilungen, Klassenübersichten und Übergabelisten, 100 % offline. |
+| **Tests & Auslieferung (H2)** | **Vitest** + Testing Library; OCI-Container (**Docker / Podman** mit `compose.yaml`, getestet mit `--network none`) + verschlüsseltes Backup-Skript | Reine Fachlogik-Tests (inkl. der sechs Hauptentwurf-Abfragen), reproduzierbarer Offline-Betrieb im Verwaltungsnetz; ab Stufe 4 zweiter schlanker Container für Baustein 3. |
 
 *Offline-Regel für Next.js im Verwaltungsnetz:* Im Build dürfen keinerlei externe Schriftarten oder Skripte eingebunden werden (System- oder lokal gebündelte Schriften, `output: "standalone"`, strenge Content-Security-Policy).
+
+### 3.2 Monorepo-Zuschnitt (`npm workspaces`)
+
+```text
+packages/
+  schema/    # Drizzle-Schema, SQL-Migrationen, Zod-Schemas (Single Source of Truth)
+  fach/      # Reine, deterministische Fachlogik über einem Planabzug (6 Abfragen, Ganzkurs-Korridor, UV-Abgleich, Delta-Varianten)
+  svws/      # SVWS-Extraktor-Kern (Treiber-Interface für node:sqlite & SQLite-WASM), Importpaket-Vertrag v1, Diagnosemodus
+  export/    # GVP-Profile, UV-Druckblätter, Übergabeliste, Excel-Vorlage/-Rücklauf, optional GPU002.txt
+apps/
+  kern/      # Next.js-Kernanwendung im Verwaltungsnetz (kein Zugriff auf rohe SVWS-SQLite-Dateien)
+  extraktor/ # Dünne CLI- und Browser-WASM-Hülle um packages/svws
+  portal/    # Ausgelagerter OIDC-Eingabeteil für Lehrkräfte (ab Stufe 4)
+third_party/
+  svws-kataloge/  # Mitgelieferte BSD-3-ASD-Kataloge inkl. Lizenzdatei
+```
 
 ---
 
 ## 4. Modell-Ergänzungen und verbindliche Fachregeln für die Umsetzung
 
-Das Review vor B5 hat mehrere technische Lücken benannt, die zu Beginn der Umsetzung als verbindlicher Bestandteil der maschinenlesbaren Schemabeschreibung (`schema/fachwerk.schema.json`) festgelegt werden:
+Die Schärfung vor Stufe 0 ergänzt das fachliche Kernmodell um eine kleine, klar abgegrenzte Umsetzungsschicht direkt im Drizzle-Schema (`packages/schema`):
 
-### 4.1 Externe Schlüssel und Zuordnungstabellen
+### 4.1 Datentypen, IDs und Kern-Korrekturen vor der ersten Migration
 
-Damit Import, Rückkontrolle und Exporte (Übergabeliste, `GPU002.txt`) ohne Freitext-Raten funktionieren, ergänzt die Umsetzungs-DDL die 22 fachlichen Tabellen um eine schmale Zuordnungsschicht:
+- **Opake IDs & Festkomma-Stunden:** Alle Primärschlüssel nutzen opake Kennungen (UUIDv7/ULID); alle Stundenfelder werden als Ganzzahlen in **Hundertstel-Stunden** gespeichert (z. B. `25,5 Std.` → `2550`), damit Rundungsfehler bei Summenproben und Salden ausgeschlossen sind.
+- **Zeitachse in `zuteilung`:** Primärschlüssel `(lerngruppe_id, person_id, ebene, gilt_ab)` mit `gilt_bis`, damit Lehrkraftwechsel zum 1. Februar oder 1. November (z. B. Vorbereitungsdienst) eindeutig abgebildet werden.
+- **Platzhalter-Lehrkräfte:** `person.ist_platzhalter` (Standard `false`) erlaubt die Planung mit noch nicht eingestellten Stellen (z. B. „N. N. Chemie/Mathe“) in Planungsständen und Varianten, ohne sie mit echten SVWS-Personen zu vermischen.
+- **GVP-Reihenfolge & `einsatz.detail`:** `aufgabe.gvp_sortierung` steuert die Reihenfolge innerhalb von `gvp_bereich`; `einsatz.detail` ist `NOT NULL DEFAULT ''`, damit der eindeutige Index `(person_id, aufgabe_id, plan_id, rolle, detail)` in SQLite nicht durch `NULL`-Werte ausgehebelt wird.
+- **Nachweis-Verlängerungen:** `person_qualifikation` erhält eine eigene `id` (statt reinem Verbund-PK), sodass erneuerte Pflichtnachweise (Erste Hilfe, Rettungsfähigkeit, Strahlenschutz) mit Ausstellungs- und Ablaufdatum sauber nachvollziehbar bleiben.
+
+### 4.2 Externe Schlüssel und Zuordnungstabellen
+
+Damit Import, Rückkontrolle und Exporte (Übergabeliste, `GPU002.txt`) ohne Freitext-Raten funktionieren, ergänzt die Umsetzungs-DDL die fachlichen Tabellen um eine schmale Zuordnungsschicht:
 
 | Tabelle / Ergänzung | Felder | Zweck |
 | --- | --- | --- |
@@ -112,45 +140,49 @@ Damit Import, Rückkontrolle und Exporte (Übergabeliste, `GPU002.txt`) ohne Fre
 | `lerngruppe` (Ergänzung) | `svws_kurzbez` (optional), `klassen_kuerzel` (optional) | Exaktes `Kurse.KurzBez` für Kurse bzw. Klassenbezug für Klassenverband. |
 | `qualifikation_extern` | PK `(quelle, katalog_id)`, FK `qualifikation_id` | Auflösung der SVWS-ASD-Lehrbefähigungs-Katalog-IDs (mitgelieferter BSD-3-Katalog). |
 
-### 4.2 Ziel-6-Vorgänge, GVP-Fassungen und Rückmeldungen
+### 4.3 Betriebs-, Vorgangs- und Steuerungstabellen
 
 | Tabelle | Felder | Zweck |
 | --- | --- | --- |
-| `besetzungsvorgang` | PK `vorgang_id`, FK `aufgabe_id`, FK `plan_id`, `status` (`in_ausschreibung`, `uebergabe_laeuft`), `ausschreibung_am`, `besetzt_ab`, `uebergabe_bis`, `notiz` | Konkrete Fristen für offene `NN`-Ausschreibungen und laufende Übergaben (getrennt vom berechneten Grundstatus `besetzt` / `offen_nn`). |
-| `gvp_fassung` | PK `fassung_id`, FK `plan_id`, `versionsnummer`, `stand`, `geprueft_am`, `benehmen_am`, `genehmigung_am`, `aktenzeichen`, `bemerkung` | Nachweis der jährlichen GVP-Prüfung (BASS 21-02 Nr. 7), des Benehmens (Nr. 5 Ziffer 2) und der Aufgabenkatalog-Genehmigung (Nr. 5 Ziffer 4). |
-| `rueckmeldung` | PK `rueckmeldung_id`, FK `person_id`, `bezug_typ`, `bezug_id`, `text`, `status` (`offen`, `erledigt`), `erstellt_am`, `erledigt_am` | Ziel für „Unstimmigkeit melden“ aus dem Lehrkräfte-Personenblatt (Schutzklasse 1, nach Erledigung gemäß Frist löschbar). |
-| `aenderungsprotokoll` | PK `log_id`, `zeitpunkt`, `benutzer_kennung`, `tabelle`, `datensatz_id`, `aktion`, `alt_wert_json`, `neu_wert_json` | Nachvollziehbarkeit von Entscheidungen und Planungsänderungen in Schutzklasse 1 (Wünsche der Klasse 2 werden darin nur ohne Inhalt protokolliert). |
+| `schule_einstellung` | `schulnummer`, `schulform`, Datenschutz-Schalter (`geburtsdatum_abgang`, `probezeit_hinweis`, `selbstauskunft_aktiv`, `gvp_anrechnung_kollegium` – **alle standardmäßig `false`**), Saldo-Toleranzen, Korrekturgruppen-Regel, `uebungsdaten_aktiv` | Zentrale, transparente Steuerung der datenschutzrelevanten Schalter und Schulparameter; deaktivierte Bausteine bleiben in der Oberfläche unsichtbar. |
+| `variante_aenderung` | PK `aenderung_id`, FK `variante_plan_id`, `ziel_tabelle`, `ziel_id`, `aktion` (`set`/`insert`/`delete`), `payload_json`, `erstellt_am` | Bildet **Delta-Varianten** auf dem Schuljahr ab (nur auf `Planung`-Plänen, nicht auf `gültig`/`abgeschlossen`). Beim Übernehmen werden Deltas gegen den aktuellen Hauptplan geprüft und atomar angewandt; Konflikte mit parallelen Hauptplan-Änderungen erscheinen ausdrücklich. |
+| `uv_fassung` | PK `fassung_id`, FK `plan_id`, `bezeichnung` (z. B. „Fassung 1 vom 20.06.“), `erstellt_am`, `abzug_json` | Benannte Sicherungspunkte der Unterrichtsverteilung für Änderungslisten („geändert seit Fassung 1“) und als unveränderter Vergleichsstand für den Rückkontroll-Import gegen das SVWS-Ist. |
+| `import_entwurf` & `import_zuordnung` | Entwurfs-Status (`offen`, `uebernommen`, `verworfen`), Paket-Prüfsumme, getroffene Einzelantworten; gemerkte Zuordnungen (gebündelte Anrechnungen, erlaubte Kopplungen, Lerngruppen-Matches) | Unterbrechbarer Import-Vorgang (erscheint im Lagebild) und Wiedererkennung wiederkehrender Entscheidungen bei Folgeimporten. |
+| `besetzungsvorgang` | PK `vorgang_id`, FK `aufgabe_id`, FK `plan_id`, `status` (`in_ausschreibung`, `uebergabe_laeuft`), `ausschreibung_am`, `besetzt_ab`, `uebergabe_bis`, `notiz` | Konkrete Fristen für offene `NN`-Ausschreibungen und laufende Übergaben (ohne redundante Speicherung von `besetzungsstatus` in `bedarf`). |
+| `gvp_fassung` | PK `fassung_id`, FK `plan_id`, `versionsnummer`, `stand`, `abzug_json`, `geprueft_am`, `benehmen_am`, `genehmigung_am`, `aktenzeichen`, `bemerkung` | Unveränderliche Archivfassung des GVP inkl. Änderungsliste zur Vorfassung sowie Nachweis von Prüfung (BASS 21-02 Nr. 7), Benehmen (Nr. 5 Ziffer 2) und Genehmigung (Nr. 5 Ziffer 4). |
+| `rueckmeldung` | PK `rueckmeldung_id`, FK `person_id`, `bezug_typ`, `bezug_id`, `text`, `status` (`offen`, `im_svws_berichtigen`, `im_werkzeug_berichtigt`, `bestaetigt`), `antwort_text`, `erstellt_am`, `erledigt_am` | Vier-Stationen-Ablauf für „Unstimmigkeit melden“ aus dem Lehrkräfte-Personenblatt (Schutzklasse 1, nach Erledigung gemäß Frist löschbar). |
+| `aenderungsprotokoll` | PK `log_id`, `zeitpunkt`, `benutzer_kennung`, `tabelle`, `datensatz_id`, `aktion`, `alt_wert_json`, `neu_wert_json` | Nachvollziehbarkeit von Entscheidungen in Schutzklasse 1. **Ausschluss:** Inhalte der Schutzklassen 2 (`wunsch`) und 3 (`vereinbarung`) werden im Änderungsprotokoll niemals im Klartext protokolliert. |
 
-### 4.3 Vereinheitlichte Fachregeln
+### 4.4 Vereinheitlichte Fachregeln
 
 1. **Voraussetzungen für Unterricht (ein Mechanismus):** Für Unterrichtsaufgaben gilt `fach_id` + `stufe` als Prüfkriterium; die Erfüllung ergibt sich eindeutig aus `qualifikation.art` in fester Rangfolge **Lehrbefähigung > Unterrichtserlaubnis > Unterrichtspraxis > fachfremd**. Für Aufgaben außerhalb des Unterrichts bleibt die explizite Tabelle `voraussetzung(aufgabe_id, qualifikation_id, pflicht)`.
-2. **Berechnete statt redundant gespeicherter Felder:**
-   - `v_einsatz_unterricht` wird als SQL-Sicht je Halbjahr aus `zuteilung` (`ebene = 'Entscheidung der Schulleitung'`, gefiltert nach `lerngruppe.gilt_in`) berechnet.
-   - Das Soll der Klassenleitungen (`A_GVP_KL`) wird automatisch aus `SUM(jahrgangsgeruest.zuege)` des Planstands abgeleitet.
-   - `besetzungsstatus` wird aus `einsatz` gegen `bedarf` berechnet (`besetzt` bei Ist ≥ Soll je Rolle, `offen_nn` bei Ist = 0) und nur durch aktive Zeilen in `besetzungsvorgang` (`in_ausschreibung`, `uebergabe_laeuft`) überlagert.
+2. **UV-Ebenen als Überlagerung & korrigierte Sicht `v_einsatz_unterricht`:**
+   - Die wirksame Zuteilung einer Lerngruppe ergibt sich aus der Überlagerung **`Entscheidung > Vorbelegung > Vorschlag`** (ohne stille Vollkopie beim Einlesen). Erst eine ausdrückliche Abweichung der Schulleitung schreibt eine Zeile auf Ebene `Entscheidung`; so bleiben Abweichungen sauber erkennbar, und ein korrigierter Fachschaftsrücklauf überschreibt keine getroffene Entscheidung.
+   - `v_einsatz_unterricht` projiziert Lerngruppen des gekoppelten Jahrespaars (`plan_id` bzw. `partner_plan_id`) sauber auf das jeweilige Zielhalbjahr, gefiltert nach `lerngruppe.gilt_in` **und** der zeitlichen Überschneidung von `zuteilung.gilt_ab`/`gilt_bis` mit den Halbjahresgrenzen.
+   - Das Soll der Klassenleitungen (`A_GVP_KL`) wird automatisch aus `SUM(jahrgangsgeruest.zuege)` abgeleitet; `besetzungsstatus` wird aus `einsatz` gegen `bedarf` berechnet und nur durch aktive `besetzungsvorgang`-Zeilen überlagert.
 3. **Verbindlicher Algorithmus für den Ganzkurs-Korridor (Sek II):**
    - Für jedes Fach, jeden Oberstufenjahrgang (`EF`, `Q1`, `Q2`) und jede Kursart (`GK`, `LK`) werden die aktuellen Schülerzahlen `sus_ist`, die aktuelle Kurszahl `k_ist` und die prognostizierte Schülerzahl `sus_prog` (aus `jahrgangsgeruest` + `eingangsprognose` + `uebergangsannahme`, inkl. additivem `zuzug_extern`) bestimmt.
    - **Untergrenze (`k_min`, Auffüllen bis Richtgröße):** `ceil(sus_prog / kurs_max)` mit `kurs_max_gk` (Standard 28) bzw. `kurs_max_lk` (Standard 24), mindestens 1 Kurs sofern das Fach in diesem Jahrgang angeboten wird und `sus_prog >= kurs_min` (konfigurierbar, Standard 10 für GK, 12 für LK).
    - **Obergrenze (`k_max`, konstante mittlere Kursgröße):**
      - Grundkurse: `ceil(sus_prog / (sus_ist / k_ist))` (begrenzt nach unten durch `k_min`).
      - Leistungskurse (Standardmodus „LK-Teilung erst über Richtgröße“): `ceil(sus_prog / kurs_max_lk)` – ergibt im Beispiel Chemie 2033/34 exakt den dokumentierten Korridor **54 bis 63 Stunden** (Sek I 32 + Sek II 22 bis 31). Optional zuschaltbarer konservativer Modus („auch LK nach mittlerer Kursgröße teilen“: `ceil(sus_prog / (sus_ist / k_ist))`) ergibt im selben Beispiel 54 bis 73 Stunden und wird in der Oberfläche klar ausgewiesen.
-4. **Planstand-Lebenszyklus & Varianten-Übernahme:**
-   - Zustandsübergänge: `Planung → gültig → abgeschlossen`; Varianten entstehen nur von `Planung` oder `gültig` und enden in `übernommen` (ersetzt Hauptplan `Planung` mit automatischer Umschlüsselung von `wunsch.lerngruppe_id` und `lerngruppe.vorgaenger_id` über `basis_lerngruppe_id`) oder `verworfen`.
-   - Übergang `Planung → gültig` durch ersten SVWS-Import: Inhaltlich übereinstimmende `geplant`-Zeilen werden automatisch als `importiert` bestätigt; nur echte Abweichungen landen auf der Prüfliste.
+4. **Planstand-Lebenszyklus & Übergang `Planung → gültig`:**
+   - Zustandsübergänge: `Planung → gültig → abgeschlossen`; Varianten entstehen ausschließlich von `Planung` (nie von `gültig`) und enden in atomarer Delta-Übernahme (mit Vorab-Sicherungspunkt) oder Verwerfung.
+   - Beim ersten SVWS-Import des neuen Schuljahrs (gleichzeitig Rückkontrolle gegen die letzte `uv_fassung`) werden inhaltlich deckungsgleiche Zeilen automatisch als `importiert` bestätigt; nur echte Abweichungen und manuell zuzuordnende Kurse erscheinen auf der Prüfliste.
 
 ---
 
-## 5. Ausbaustufen und Meilensteine (nach Abschnitt 7.8)
+## 5. Ausbaustufen und Meilensteine (nach Abschnitt 7.8 und Schuljahreskalender)
 
-Jede Stufe liefert ein in sich nutzbares, prüfbares Zwischenergebnis und endet mit einer konkreten Abnahmeprobe:
+Die rechtliche Klärung (`ROADMAP.md`, Block D) wird geteilt: **D1** (Verwaltungsdaten Klasse 1) läuft **parallel zu Stufe 0** und schaltet Stufen 1 bis 3 frei; **D2** (Selbstauskunft und Vereinbarungen) schaltet Stufe 4 frei. Die Unterrichtsverteilung rückt als Hauptzweck 1 (mit festem Jahresfenster März–Juli und ausschließlich Daten der Klasse 1) vor Aufgaben und GVP.
 
 | Stufe | Fokus & Schutzklasse | Lieferumfang | Abnahmeprobe |
 | --- | --- | --- | --- |
-| **Stufe 0 – Fundament & Testdaten** | Keine echten Daten (nur Musterschule & synthetische SVWS-SQLite) | Maschinenlesbare Schemabeschreibung, Kern-Grundgerüst + Migrationen, **lokaler SVWS-Extraktor** + Import-Assistent (Prüfliste + Summenprobe gegen Detailtabellen), Aktualisierung der Mockups/UI-Vorlagen auf A4+Review-Stand, lokale Mermaid/SVG-Erzeugung für das Datenmodell | Deterministischer Import einer synthetischen SVWS-SQLite-Datei; Lückenprobe mit `musterschule.json`; `PRAGMA foreign_key_check` = 0 Fehler; Offline-Test ohne Internet |
-| **Stufe 1 – Unterricht & Mehrjahresvorschau** | Schutzklasse 1 *(erster möglicher Echt-Probelauf nach Datenschutz-Klärung, ROADMAP Block D)* | Arbeitsräume **Lagebild** (Basis) und **Fächer & Vorschau**: Fachbilanz, Fachpotenzial, Variantenvergleich, Abgangs- und Mehrjahresvorschau inkl. Prognoseszenarien und Ganzkurs-Korridor, Grundlagen der Ausschreibung | **Erfolgsproben 1–4** aus Abschnitt 7.8 (Summenprobe, Lückenprobe, Rückschau an abgeschlossenem Schuljahr, Aufwandsprobe) |
-| **Stufe 2 – Aufgabenkatalog, GVP & Fristen** | Schutzklasse 1 | Arbeitsraum **Aufgaben & GVP** + **Sekretariat-Einstieg**: Aufgabenkatalog, Ein-Personen-Aufgaben (4 Zustände), Anrechnungsbilanz je Topf, Schulprogramm-Deckung, Fristenliste (Nachweise, Wahlämter, Befristungen), `gvp_fassung`, **3 synchrone GVP-Ausgaben (PDF/Druck)** | Vollständiger GVP-Export der drei Profile aus einem Bestand; Fristen- und Anrechnungsprobe |
-| **Stufe 3 – Unterrichtsverteilung mit Fachschaften** | Schutzklasse 1 | Arbeitsraum **Unterrichtsverteilung** (5-Schritte-Stepper): Jahrespaar (`gilt_in`), 📌-Vorbelegungen, optionaler Fachrahmen, idempotenter Excel/CSV-Formular-Export & -Import, fächerübergreifender Abgleich (Konfliktliste + Gesamtmatrix + Entscheidungs-Schublade), **Weg 1 Übergabeliste + Rückkontroll-Import**, optional **Weg 2 Untis `GPU002.txt`** | Kompletter UV-Durchlauf auf Musterschule inkl. HOF-Konflikt und Variante; Rückkontroll-Import erkennt absichtlich vergessene SVWS-Änderungen; Praxisprüfung `GPU002.txt` an realer Untis-Installation |
-| **Stufe 4 – OIDC-Eingabeteil, Selbstauskunft & Vereinbarungen** | Schutzklassen 2 & 3 *(erst nach Mitbestimmung/Datenschutz)* | **Baustein 3 (ausgelagerter OIDC-Eingabeteil)** mit Keycloak als erstem Provider (offen für weitere OIDC-Provider), verschlüsselter Paketaustausch, Lehrkräfte-Personenblatt, Wünsche (`wunsch` mit Sichtbarkeitsstufen & automatischem Verfall), Vereinbarungen (`vereinbarung` inkl. `ruecksprache_bis`), Rückmeldungen | Ende-zu-Ende-Test des verschlüsselten Paketaustauschs; Rollen- und Schutzklassen-Audit (SL darf Klasse 2 nie schreiben; Lehrkraft sieht nie fremde Daten) |
+| **Stufe 0 – Dünner Durchstich & Fundament** | Keine echten Daten (offizielle SVWS-Testdatenbank + Musterschule); *parallel startet D1* | Monorepo (`npm workspaces`), Drizzle-TS + Zod-Schema + Migrationen, **lokaler SVWS-Extraktor** (CLI `node:sqlite` + Browser-WASM-Adapter + anonymer Diagnosemodus), Basis-Import-Assistent (Prüfliste + Summenprobe), **erste zwei echte Sichten** (*Kollegiumsliste* & *Fachbilanz Ist*), **H2-Offline-Durchstich** (Container mit `--network none`, lokales TLS, Better Auth + TOTP, `VACUUM INTO`-Backup & Wiederherstellungstest), lokale SVG-Erzeugung für das Datenmodell *(Mockups werden nicht doppelt nachgezogen)* | Deterministischer Durchstich mit offizieller SVWS-Gymnasiums-Testdatenbank **und** bereinigter Musterschule; alle 6 Hauptentwurf-Abfragen als grüne Vitest-Tests; `PRAGMA foreign_key_check` = 0 Fehler; Offline-Container- und Backup-Restore-Test bestanden |
+| **Stufe 1 – Fachbilanz, Basis-Kollegium & Vorschau (1a / 1b)** | Schutzklasse 1 *(erster möglicher Echt-Probelauf nach D1)* | **1a (schneller Ist-Nutzen):** Lagebild (Jahreslauf + begonnene Vorgänge), Erststart-Assistent (**Stundentafel aus Ist ableiten**), Arbeitsraum **Fächer & Vorschau** (Fachbilanz, Fachpotenzial), Arbeitsraum **Kollegium (Basis)** (Personaltableau, Personenblatt Kl. 1 inkl. Druck für stille Kontrolle, Befristungen, Wechsel im Halbjahr). **1b (Vorschau & Varianten):** Abgangs- und Mehrjahresvorschau inkl. Prognoseszenarien, Ganzkurs-Korridor, Delta-Variantenvergleich, Grundlagen der Ausschreibung | **Erfolgsproben 1–4** aus Abschnitt 7.8 (Summenprobe, Lückenprobe, Rückschau an abgeschlossenem Schuljahr, Aufwandsprobe) |
+| **Stufe 2 – Unterrichtsverteilung mit Fachschaften** | Schutzklasse 1 *(vorher kurze Bedienprobe des Abgleichs an der vollen Musterschule)* | Arbeitsraum **Unterrichtsverteilung** (6 Schritte inkl. *Ausgangslage des Planjahrs* & Platzhalter-Lehrkräften): Jahrespaar (`gilt_in` + `zuteilung.gilt_ab`/`gilt_bis`), 📌-Vorbelegungen (inkl. Sammelaktion), Vorlage (Druck + schnelles Erfassungsraster, ergänzend `exceljs`), **4 Abgleich-Sichten** (*Offene Punkte* in 3 Stufen mit „geklärt, bleibt so“, *Tafel Klassen × Fächer* mit Tastatureingabe, *Kursliste*, *Lehrkräfte mit Saldo*), Lerngruppen-Schublade mit Zwei-Seiten-Wirkung & 1:1-Tausch, benannte `uv_fassung` + Änderungslisten, Einsatzmitteilung/Klassenübersicht als Druck, **Weg 1 Übergabeliste + einheitlicher Import-/Rückkontroll-Abgleich**. *(Optionales Extra **2b**: Untis `GPU002.txt` nach Praxisprüfung.)* | Kompletter UV-Durchlauf auf 78-Personen-Musterschule inkl. HOF-Konflikt, Halbjahreswechsel und Variante; Rückkontroll-Import erkennt absichtlich vergessene SVWS-Änderungen |
+| **Stufe 3 – Aufgabenkatalog, GVP & Sekretariat** | Schutzklasse 1 | Arbeitsraum **Aufgaben & GVP** (Tabellen-Einfügen für bestehenden GVP, rechtliche Prüfliste als Vorlage, hierarchischer Baum mit `NN`-Rückfallzuständigkeit, Ein-Personen-Aufgaben, Anrechnungsbilanz, Schulprogramm-Deckung, `gvp_fassung` + Änderungsliste zur Vorfassung, **3 synchrone GVP-Ausgaben mit Verwechslungsschutz**), Arbeitsraum **Sekretariat** (2 Listen: *Nachweise & Fristen* mit „neuen Nachweis eintragen“ + *Im SVWS zu berichtigen*), Ausbau **Kollegium** (Aufgaben-Abgangsvorschau, Belastungsbilanz, ungenutzte Qualifikationen, Gesprächsanlässe) | Vollständiger GVP-Export aller drei Profile aus einem Bestand; Fristen-, Nachweisverlängerungs- und Anrechnungsprobe |
+| **Stufe 4 – OIDC-Eingabeteil, Selbstauskunft & Vereinbarungen** | Schutzklassen 2 & 3 *(erst nach D2 / Mitbestimmung)* | **Baustein 3 (`apps/portal`)** mit Better Auth + OIDC (Keycloak als erster Provider, erweiterbar), `jose`-Paketaustausch (JWE/JWS + Replay-/Quittungsschutz), Lehrkräfte-Personenblatt (sichtbarer Datenstand, 4-Stationen-Rückmeldung), Wünsche (`wunsch` mit Radio-Auswahl, Privacy by Default, echter Löschung bei Rückzug & automatischem Verfall), Vereinbarungen (`vereinbarung` mit Zwei-Seiten-Bestätigung & `ruecksprache_bis`) | Ende-zu-Ende-Test des verschlüsselten Paketaustauschs inkl. Quittungsschutz; Rollen- und Schutzklassen-Audit (SL darf Klasse 2 nie schreiben; Lehrkraft sieht nie fremde Daten) |
 
 ---
 
@@ -158,10 +190,11 @@ Jede Stufe liefert ein in sich nutzbares, prüfbares Zwischenergebnis und endet 
 
 ### 6.1 Querschnitts-Anforderungen (von Stufe 0 an eingebaut)
 
-- **Optimistische Sperren:** Jede bearbeitbare Planungsentität (insbesondere `planstand`, `aufgabe`, `zuteilung`, `einsatz`) trägt eine `version`-Ganzzahl. Speichern mit veralteter Version wird abgewiesen und zeigt den Konflikt, statt die Änderung der Stellvertretung still zu überschreiben.
-- **Idempotenter Formular-Rücklauf:** Jede Fachschaftsvorlage enthält versteckte/geschützte Kopf- und Zeilenmetadaten (`plan_id`, `fach_id`, `formular_version`, `lerngruppe_id`, `export_hash`). Zweimaliges Einlesen derselben Datei verändert den Bestand kein zweites Mal; veraltete Vorlagen nach einer Lerngruppen-Änderung werden beim Einlesen erkannt und auf der Prüfliste gemeldet.
-- **Barrierefreiheit (BITV NRW / WCAG 2.1 AA):** Öffentliche Stellen in NRW unterliegen bei Beschäftigten-Webanwendungen den Barrierefreiheitsvorgaben *(genauer Geltungsumfang für schulinterne Werkzeuge vor Produktiveinsatz zu prüfen)*. Von Beginn an einzuplanen: saubere HTML-Landmarks, vollständige Tastaturbedienbarkeit (inkl. Schubladen und Tabellen), Fokusführung, ausreichende Kontraste (≥ 4,5:1) und keine reine Farbcodierung (immer Text/Symbol zusätzlich zur Ampelfarbe).
-- **Sicherheits-Grundschutz:** CSRF-Schutz, strenge Content-Security-Policy (keine externen Skripte/Fonts), serverseitige Validierung jeder Eingabe, verschlüsselte Übertragung (TLS) auch im Verwaltungsnetz, parametrisierte SQL-Abfragen ohne dynamische String-Verkettung.
+- **Optimistische Sperren auf Aggregat-Wurzeln:** Bearbeitbare Aggregat-Wurzeln (`planstand`, `aufgabe`, `lerngruppe`, `bedarf`, `kapazitaet`) tragen eine `version`-Ganzzahl. Speichern mit veralteter Version wird abgewiesen und zeigt den Konflikt, statt parallele Änderungen der Stellvertretung still zu überschreiben.
+- **Idempotenter Formular-Rücklauf:** Jede Excel-Fachschaftsvorlage trägt geschützte Kopf- und Zeilenmetadaten (`plan_id`, `fach_id`, `formular_version`, `lerngruppe_id`, zeilenweiser Struktur-Fingerprint) bei freigegebenem Filtern/Sortieren. Zweimaliges Einlesen verändert den Bestand kein zweites Mal; bereits getroffene Schulleitungs-Entscheidungen werden durch die Ebenen-Überlagerung nie überschrieben.
+- **Automatische Sicherungspunkte (`VACUUM INTO`):** Vor jedem Import, jeder Varianten-Übernahme und jeder UV-/GVP-Fassung erzeugt der Kern automatisch einen benannten lokalen Sicherungspunkt; Wiederherstellung ist Bestandteil der automatisierten Tests.
+- **Barrierefreiheit (BITV NRW / WCAG 2.1 AA):** Öffentliche Stellen in NRW unterliegen bei Beschäftigten-Webanwendungen den Barrierefreiheitsvorgaben *(genauer Geltungsumfang für schulinterne Werkzeuge vor Produktiveinsatz zu prüfen)*. Von Beginn an einzuplanen: saubere HTML-Landmarks, vollständige Tastaturbedienbarkeit (einschließlich Kürzel-Eingabe per Tastatur in Tafel und Kursliste sowie Schubladen), Fokusführung, ausreichende Kontraste (≥ 4,5:1) und keine reine Farbcodierung (immer Text/Symbol zusätzlich zur Ampelfarbe).
+- **Sicherheits-Grundschutz:** CSRF-Schutz, strenge Content-Security-Policy (keine externen Skripte/Fonts), serverseitige Zod-Validierung jeder Eingabe, verschlüsselte Übertragung (TLS) auch im Verwaltungsnetz, parametrisierte Drizzle-Abfragen ohne dynamische String-Verkettung.
 
 ### 6.2 Betrieb, Sicherung und Ziel-Betriebsmodell (H2)
 
@@ -173,8 +206,8 @@ Jede Stufe liefert ein in sich nutzbares, prüfbares Zwischenergebnis und endet 
 | **H1 – Schulträger / Rechenzentrum** *(Option)* | VM oder Container im Verwaltungsnetz des Trägers | Container in Schul-DMZ neben bestehendem Keycloak/SSO | Zentrale Betriebsführung und Datensicherung durch den Träger; längere Abstimmungswege. |
 
 **Datensicherung (Pflicht in beiden Optionen):**
-- Keine Dateikopie einer laufenden SQLite-Datenbank! Tägliche konsistente Sicherung über die **SQLite Online Backup API** (oder bei PostgreSQL `pg_dump`), anschließend verschlüsselt abgelegt (z. B. `restic` / verschlüsseltes Träger-Backup) mit halbjährlicher Wiederherstellungsprobe.
-- Getrennte Instanzen für **Test/Schulung** (mit Musterschul-Daten) und **Produktivbetrieb**.
+- Keine Dateikopie einer laufenden SQLite-Datenbank! Tägliche konsistente Sicherung über **`VACUUM INTO` / SQLite Online Backup API** mit automatischer `PRAGMA integrity_check`-Prüfung, anschließend verschlüsselt abgelegt (z. B. `restic` / verschlüsseltes Träger-Backup) mit halbjährlicher Wiederherstellungsprobe.
+- Für **Test/Schulung** genügt eine separate, auf jeder Seite klar als Übungsdaten gekennzeichnete Datenbankdatei (`schule_einstellung.uebungsdaten_aktiv = true`) ohne eigene zweite Server-Infrastruktur.
 
 ---
 
@@ -190,14 +223,15 @@ Entscheidung des Auftraggebers (17. Dezember 2026) für eine **duale Lizenzstruk
 
 ## 8. Stand vor der ersten Codezeile (Stufe 0)
 
-Die technischen Grundentscheidungen vor Stufe 0 sind damit getroffen:
+Die technischen und fachlichen Grundentscheidungen vor Stufe 0 sind damit getroffen:
 
 - [x] **Code-Lizenz:** **EUPL-1.2** (Texte weiterhin CC BY 4.0, SVWS-Kataloge BSD-3-Clause).
-- [x] **Technik-Stack:** **Next.js + React + TypeScript + Tailwind CSS + Drizzle ORM + SQLite + Auth.js (OIDC) + Zod + Vitest** (lokaler Extraktor ebenfalls in TypeScript mit eingebautem `node:sqlite`/`bun:sqlite`).
+- [x] **Technik-Stack:** **Next.js (App Router) + React + TypeScript + Tailwind CSS + Drizzle ORM + SQLite + Better Auth (lokal TOTP + OIDC) + Zod + Vitest** als `npm`-Workspaces-Monorepo; lokaler Extraktor über austauschbaren Treiber (`node:sqlite` CLI **und** Browser-SQLite-WASM).
+- [x] **Modell & Stufen:** `zuteilung` mit `gilt_ab`/`gilt_bis`, Platzhalter-Lehrkräfte, Delta-Varianten am Schuljahr, UV-Ebenen als Überlagerung, dünner Durchstich in Stufe 0, **Unterrichtsverteilung (Stufe 2) vor Aufgaben & GVP (Stufe 3)**, Teilung von Block D in **D1** (parallel zu Stufe 0) und **D2**.
 - [x] **Ziel-Betriebsmodell:** **H2 (schulnaher Eigenbetrieb)**, offen für H1.
-- [ ] **Ausdrückliche Programmierungs-Freigabe für Stufe 0:** Start der Umsetzung auf reinen Testdaten/Musterschule (ohne echte Schuldaten), sobald der Auftraggeber dafür grünes Licht gibt.
+- [ ] **Ausdrückliche Programmierungs-Freigabe für Stufe 0:** Start des dünnen Durchstichs auf reinen Testdaten (offizielle SVWS-Testdatenbank + Musterschule), sobald der Auftraggeber dafür grünes Licht gibt.
 
 Unabhängig von Stufe 0 bleiben für den späteren Echtbetrieb auf der Agenda (`ROADMAP.md`, Block D):
-- Datenschutz- und Mitbestimmungsklärung (Abschnitt 6.4) sowie Ergänzung der Kollegiumsnamen in der lokalen Sperrliste vor jedem Ablegen echter Personaldaten,
-- **späteres Review zum SVWS-Rückweg** (ob neben Übergabeliste + Rückkontroll-Import weitere sichere Schreibwege wie SchILD-NRW-3 `Kurse.dat` oder direkter SVWS-REST-`PATCH`-Zugriff praktisch nutzbar sind),
-- Praxisprüfung von `GPU002.txt` an einer realen Untis-Installation.
+- **D1** (Datenschutz- und Mitbestimmungsklärung für Verwaltungsdaten Klasse 1) parallel zu Stufe 0 sowie Ergänzung der Kollegiumsnamen in der lokalen Sperrliste vor jedem Ablegen echter Personaldaten; **D2** (Selbstauskunft und Vereinbarungen) vor Stufe 4,
+- **späteres Review zum SVWS-Rückweg** (ob neben Übergabeliste + Rückkontroll-Import weitere sichere Schreibwege wie ein bestehender Untis-→-SchILD-Weg, SchILD-NRW-3 `Kurse.dat` oder direkter SVWS-REST-`PATCH`-Zugriff praktisch nutzbar sind),
+- Praxisprüfung von `GPU002.txt` an einer realen Untis-Installation (erst relevant für optionales Extra 2b).

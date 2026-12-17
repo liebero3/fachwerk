@@ -4,9 +4,11 @@ Synthetischer Musterschul-Datensatz für Fachwerk (Roadmap B4).
 
 Erzeugt deterministisch (Seed 42) eine vollständig erfundene, aber realitätsnahe
 NRW-Gymnasialschule („Muster-Gymnasium Weststadt“, 4->5-zügig in Jg. 5–6,
-78 Lehrkräfte + 6 nichtlehrende Beschäftigte) über alle 22 Tabellen des
-Datenmodells (4. Fassung nach Review vor B5) und führt generische Integritäts-,
-Summen-, Wertebereichs- und Lückenproben aus.
+78 Lehrkräfte + 6 nichtlehrende Beschäftigte + 1 Platzhalter-Planstelle) über
+alle 22 fachlichen Tabellen des Datenmodells sowie die Umsetzungstabellen
+`variante_aenderung` und `besetzungsvorgang` (Stand nach Dreier-Diskussion vor
+Stufe 0) und führt generische Integritäts-, Summen-, Wertebereichs- und
+Lückenproben aus.
 
 Verwendung:
     python3 erzeuge_musterschule.py                 # erzeugt musterschule.json
@@ -549,6 +551,7 @@ def build_dataset() -> dict:
             "abgang_voraussichtlich": abgang,
             "abgang_art": abgang_art,
             "abgang_sicherheit": abgang_sich,
+            "ist_platzhalter": False,
             **meta("SVWS-SQLite"),
         })
 
@@ -649,6 +652,7 @@ def build_dataset() -> dict:
             "befristet_bis": befr, "abgang_voraussichtlich": befr,
             "abgang_art": "Befristungsende" if befr else None,
             "abgang_sicherheit": "feststehend" if befr else None,
+            "ist_platzhalter": False,
             **meta("Werkzeug"),
         })
         for p_id, g_ab, g_bis in [("2026/27-1", "2026-08-01", "2027-01-31"), ("2027/28-1", "2027-08-01", "2028-01-31"), ("2027/28-2", "2028-02-01", "2028-07-31")]:
@@ -662,6 +666,28 @@ def build_dataset() -> dict:
                 "einsatzstatus": "nur hier tätig", "andere_schule_std": 0.0,
                 "zeilenart": z_art, **meta("SVWS-Extraktor" if z_art == "importiert" else "Werkzeug"),
             })
+
+    # 1 Platzhalter-Planstelle für 2027/28 (noch nicht eingestellte Lehrkraft Chemie/Mathematik)
+    person.append({
+        "person_id": "P_085", "kuerzel": "NN-CH", "name": "N. N. (Planstelle Chemie/Mathematik)", "vorname": "",
+        "geburtsdatum": None, "personalgruppe": "Lehrkraft", "dienstherr": "Land",
+        "lehramt": "Gymnasium/Gesamtschule", "status": "Lebenszeit", "amt": None, "eintritt_schule": None,
+        "befristet_bis": None, "abgang_voraussichtlich": None, "abgang_art": None, "abgang_sicherheit": None,
+        "ist_platzhalter": True, **meta("Schulleitung"),
+    })
+    for p_id, g_ab, g_bis in [("2027/28-1", "2027-08-01", "2028-01-31"), ("2027/28-2", "2028-02-01", "2028-07-31")]:
+        kapazitaet.append({
+            "person_id": "P_085", "plan_id": p_id, "gilt_ab": g_ab, "gilt_bis": g_bis,
+            "einheit": "Unterrichtsstunden", "umfang_std": 25.5,
+            "ermaessigung_std": 0.0, "abwesenheit_std": 0.0, "mehrleistung_std": 0.0,
+            "einsatzstatus": "nur hier tätig", "andere_schule_std": 0.0,
+            "zeilenart": "geplant", **meta("Schulleitung"),
+        })
+    for qid in ("Q_LB_CH_S1", "Q_LB_CH_S2", "Q_LB_M_S1", "Q_LB_M_S2"):
+        person_qualifikation.append({
+            "person_id": "P_085", "qualifikation_id": qid, "nachweis": "Zeugnis",
+            "erworben_am": None, "gueltig_bis": None, **meta("Schulleitung"),
+        })
 
     # Pflichtnachweise & Zertifikate an Beispielpersonen (inkl. bald ablaufender Fristen!)
     cert_assignments = [
@@ -704,7 +730,7 @@ def build_dataset() -> dict:
             aid = f"A_U_{krz}_S1"
             aufgabe.append({
                 "aufgabe_id": aid, "bezeichnung": f"Unterricht {bez} Sek I", "art": "Unterricht",
-                "funktionsart": None, "gvp_bereich": None, "aufgabenbeschreibung": None,
+                "funktionsart": None, "gvp_bereich": None, "gvp_sortierung": None, "aufgabenbeschreibung": None,
                 "uebergeordnete_aufgabe_id": None, "fach_id": f"F_{krz}", "stufe": "Sek I",
                 "ziel_id": None, "fundstelle": "APO-S I / Stundentafel", "besetzung_durch": "Schulleitung",
                 "asd_anrechnungsgrund": None, "fuehrende_quelle": "SVWS", "svws_funktion_id": None,
@@ -715,7 +741,7 @@ def build_dataset() -> dict:
             aid = f"A_U_{krz}_S2"
             aufgabe.append({
                 "aufgabe_id": aid, "bezeichnung": f"Unterricht {bez} Sek II", "art": "Unterricht",
-                "funktionsart": None, "gvp_bereich": None, "aufgabenbeschreibung": None,
+                "funktionsart": None, "gvp_bereich": None, "gvp_sortierung": None, "aufgabenbeschreibung": None,
                 "uebergeordnete_aufgabe_id": None, "fach_id": f"F_{krz}", "stufe": "Sek II",
                 "ziel_id": None, "fundstelle": "APO-GOSt", "besetzung_durch": "Schulleitung",
                 "asd_anrechnungsgrund": None, "fuehrende_quelle": "SVWS", "svws_funktion_id": None,
@@ -932,19 +958,28 @@ def build_dataset() -> dict:
     ]
 
     einsatz = []
+    besetzungsvorgang = []
     einsatz_counter = 0
+    vorgang_counter = 0
+    gvp_sort_counter = Counter()
     def next_e_id() -> str:
         nonlocal einsatz_counter
         einsatz_counter += 1
         return f"E_{einsatz_counter:04d}"
 
+    def next_v_id() -> str:
+        nonlocal vorgang_counter
+        vorgang_counter += 1
+        return f"BV_{vorgang_counter:04d}"
+
     anr_by_person = defaultdict(float)
 
     for (aid, bez, art, fart, gvp_b, beschr, parent, fid, zid, fund, bes_d,
          sp, sv, anr_v, anr_aus, bstat, qreq, asd_anr, svws_fid, fuehr_q, assigns) in gvp_specs:
+        gvp_sort_counter[gvp_b] += 10
         aufgabe.append({
             "aufgabe_id": aid, "bezeichnung": bez, "art": art, "funktionsart": fart,
-            "gvp_bereich": gvp_b, "aufgabenbeschreibung": beschr,
+            "gvp_bereich": gvp_b, "gvp_sortierung": gvp_sort_counter[gvp_b], "aufgabenbeschreibung": beschr,
             "uebergeordnete_aufgabe_id": parent, "fach_id": fid, "stufe": None,
             "ziel_id": zid, "fundstelle": fund, "besetzung_durch": bes_d,
             "asd_anrechnungsgrund": asd_anr, "fuehrende_quelle": fuehr_q, "svws_funktion_id": svws_fid,
@@ -959,25 +994,40 @@ def build_dataset() -> dict:
             z_art_b = "importiert" if (p_id == "2026/27-1" and fuehr_q == "SVWS") else "geplant"
             bedarf.append({
                 "aufgabe_id": aid, "plan_id": p_id, "soll_stunden": 0.0,
-                "soll_personen": sp_p, "soll_vertretung": sv_p, "besetzungsstatus": bstat_p,
+                "soll_personen": sp_p, "soll_vertretung": sv_p,
                 "anrechnung_vorgesehen": anr_v, "anrechnung_aus": anr_aus,
                 "herkunft": "Rechtspflicht" if "Rechtspflicht" in art or "Wahlamt" in fart else ("Schulprogramm" if zid else "Organisation"),
                 "sicherheit": "feststehend", "berechnung": None, "zeilenart": z_art_b, **meta("Schulleitung"),
             })
-        endet = "2028-07-31" if aid == "A_GVP_LR" else ("2027-07-31" if fart == "Wahlamt" else None)
+            if bstat_p in ("in_ausschreibung", "uebergabe_laeuft"):
+                besetzungsvorgang.append({
+                    "vorgang_id": next_v_id(), "aufgabe_id": aid, "plan_id": p_id, "status": bstat_p,
+                    "ausschreibung_am": "2026-10-01" if bstat_p == "in_ausschreibung" else None,
+                    "besetzt_ab": "2027-08-01" if aid == "A_GVP_DIGI" else ("2028-02-01" if aid == "A_GVP_SOZ" else None),
+                    "uebergabe_bis": "2028-07-31" if bstat_p == "uebergabe_laeuft" else None,
+                    "notiz": "Tandem-Übergabe vor Ruhestand HOF" if aid == "A_GVP_SAM_CH" else "Nachbesetzung / Ausschreibung läuft",
+                    **meta("Schulleitung"),
+                })
         for pid, rolle, anr_std in assigns:
             anr_by_person[pid] += anr_std
             for p_id in ("2026/27-1", "2027/28-1", "2027/28-2"):
                 # P_079 (Schulsozialarbeit befristet bis 31.12.2027) fehlt in 2027/28-2!
                 if pid == "P_079" and p_id == "2027/28-2":
                     continue
+                if aid == "A_GVP_LR":
+                    beg_am, end_am = "2024-08-01", "2028-07-31"
+                elif fart == "Wahlamt":
+                    beg_am = "2026-08-01" if p_id == "2026/27-1" else "2027-08-01"
+                    end_am = "2027-07-31" if p_id == "2026/27-1" else "2028-07-31"
+                else:
+                    beg_am, end_am = "2024-08-01", None
                 z_art_e = "importiert" if (p_id == "2026/27-1" and fuehr_q == "SVWS") else "geplant"
                 einsatz.append({
                     "einsatz_id": next_e_id(),
                     "person_id": pid, "aufgabe_id": aid, "plan_id": p_id, "rolle": rolle,
                     "unterrichtsstunden": 0.0, "doppelbesetzung_std": 0.0,
                     "anrechnungsstunden": anr_std, "anrechnung_aus": anr_aus if anr_std > 0 else None,
-                    "detail": None, "beginnt_am": "2024-08-01", "endet_am": endet,
+                    "detail": "", "beginnt_am": beg_am, "endet_am": end_am,
                     "zeilenart": z_art_e,
                     **meta("SVWS-Extraktor" if z_art_e == "importiert" else "Werkzeug"),
                 })
@@ -986,9 +1036,11 @@ def build_dataset() -> dict:
     for idx, (krz, bez, fg, _, _) in enumerate(faecher_spec):
         aid = f"A_FKV_{krz}"
         parent = "A_GVP_KOO_SPR" if fg == "AF I" else ("A_GVP_KOO_GES" if fg == "AF II" else "A_GVP_KOO_MINT")
+        gvp_sort_counter["Weitere: Gremien und Wahlämter"] += 10
         aufgabe.append({
             "aufgabe_id": aid, "bezeichnung": f"Vorsitz der Fachkonferenz {bez}", "art": "Funktion",
             "funktionsart": "Wahlamt", "gvp_bereich": "Weitere: Gremien und Wahlämter",
+            "gvp_sortierung": gvp_sort_counter["Weitere: Gremien und Wahlämter"],
             "aufgabenbeschreibung": f"Einberufung und Leitung der Fachkonferenz {bez}, schulinterne Lehrpläne.",
             "uebergeordnete_aufgabe_id": parent, "fach_id": f"F_{krz}", "stufe": None,
             "ziel_id": None, "fundstelle": "§ 70 Abs. 1 SchulG", "besetzung_durch": "Wahl durch Fachkonferenz",
@@ -998,7 +1050,7 @@ def build_dataset() -> dict:
         for p_id in ("2026/27-1", "2027/28-1", "2027/28-2"):
             bedarf.append({
                 "aufgabe_id": aid, "plan_id": p_id, "soll_stunden": 0.0,
-                "soll_personen": 1, "soll_vertretung": 1, "besetzungsstatus": "besetzt",
+                "soll_personen": 1, "soll_vertretung": 1,
                 "anrechnung_vorgesehen": 0.0, "anrechnung_aus": None,
                 "herkunft": "Rechtspflicht", "sicherheit": "feststehend", "berechnung": None,
                 "zeilenart": "geplant", **meta("Schulleitung"),
@@ -1013,7 +1065,9 @@ def build_dataset() -> dict:
                 "person_id": holder, "aufgabe_id": aid, "plan_id": p_id, "rolle": "Leitung",
                 "unterrichtsstunden": 0.0, "doppelbesetzung_std": 0.0,
                 "anrechnungsstunden": 0.0, "anrechnung_aus": None,
-                "detail": None, "beginnt_am": "2026-08-01", "endet_am": "2027-07-31",
+                "detail": "",
+                "beginnt_am": "2026-08-01" if p_id == "2026/27-1" else "2027-08-01",
+                "endet_am": "2027-07-31" if p_id == "2026/27-1" else "2028-07-31",
                 "zeilenart": "geplant", **meta("Werkzeug"),
             })
 
@@ -1080,7 +1134,6 @@ def build_dataset() -> dict:
                     "kooperationsschule": None,
                     "schiene": None,
                     "vorgaenger_id": None,
-                    "basis_lerngruppe_id": None,
                     "zeilenart": zeilenart,
                     "svws_lerngruppe_id": f"SVWS_{plan_id}_{krz}_{jg}{c}" if zeilenart == "importiert" else None,
                     **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
@@ -1096,7 +1149,7 @@ def build_dataset() -> dict:
                         "jahrgang": jg, "bezeichnung": f"{jg} {krz}{k}", "kursart": "Wahlpflichtkurs",
                         "wochenstunden": float(ws), "schuelerzahl": 23, "gilt_in": "beide",
                         "kooperation": "nein", "kooperationsschule": None, "schiene": f"FS2-{jg}",
-                        "vorgaenger_id": None, "basis_lerngruppe_id": None, "zeilenart": zeilenart,
+                        "vorgaenger_id": None, "zeilenart": zeilenart,
                         "svws_lerngruppe_id": f"SVWS_{plan_id}_{krz}_{jg}K{k}" if zeilenart == "importiert" else None,
                         **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
                     })
@@ -1109,7 +1162,7 @@ def build_dataset() -> dict:
                         "jahrgang": jg, "bezeichnung": f"{jg} {krz}{k}", "kursart": "Wahlpflichtkurs",
                         "wochenstunden": 2.0, "schuelerzahl": 22, "gilt_in": "beide",
                         "kooperation": "nein", "kooperationsschule": None, "schiene": f"REL-{jg}",
-                        "vorgaenger_id": None, "basis_lerngruppe_id": None, "zeilenart": zeilenart,
+                        "vorgaenger_id": None, "zeilenart": zeilenart,
                         "svws_lerngruppe_id": f"SVWS_{plan_id}_{krz}_{jg}K{k}" if zeilenart == "importiert" else None,
                         **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
                     })
@@ -1121,7 +1174,7 @@ def build_dataset() -> dict:
                         "jahrgang": jg, "bezeichnung": f"{jg} WP-{krz}-K{k}", "kursart": "Wahlpflichtkurs",
                         "wochenstunden": ws, "schuelerzahl": 22, "gilt_in": "beide",
                         "kooperation": "nein", "kooperationsschule": None, "schiene": f"WP2-{jg}",
-                        "vorgaenger_id": None, "basis_lerngruppe_id": None, "zeilenart": zeilenart,
+                        "vorgaenger_id": None, "zeilenart": zeilenart,
                         "svws_lerngruppe_id": f"SVWS_{plan_id}_WP_{krz}_{jg}K{k}" if zeilenart == "importiert" else None,
                         **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
                     })
@@ -1134,7 +1187,7 @@ def build_dataset() -> dict:
                         "jahrgang": jg, "bezeichnung": f"{jg} Fö-{krz}{k}", "kursart": "Förderkurs",
                         "wochenstunden": 2.0, "schuelerzahl": 12, "gilt_in": "beide",
                         "kooperation": "nein", "kooperationsschule": None, "schiene": f"FOE-{jg}",
-                        "vorgaenger_id": None, "basis_lerngruppe_id": None, "zeilenart": zeilenart,
+                        "vorgaenger_id": None, "zeilenart": zeilenart,
                         "svws_lerngruppe_id": f"SVWS_{plan_id}_FOE_{krz}_{jg}K{k}" if zeilenart == "importiert" else None,
                         **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
                     })
@@ -1193,7 +1246,7 @@ def build_dataset() -> dict:
                     "kursart": kart, "wochenstunden": ws, "schuelerzahl": sus,
                     "gilt_in": "beide", "kooperation": koop,
                     "kooperationsschule": "Partnerschule Ost" if koop != "nein" else None,
-                    "schiene": f"{jg}-B{k}", "vorgaenger_id": None, "basis_lerngruppe_id": None,
+                    "schiene": f"{jg}-B{k}", "vorgaenger_id": None,
                     "zeilenart": zeilenart,
                     "svws_lerngruppe_id": f"SVWS_{plan_id}_{krz}_{jg}_{short}{k}" if zeilenart == "importiert" else None,
                     **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
@@ -1222,19 +1275,8 @@ def build_dataset() -> dict:
             suffix = g["bezeichnung"].replace("Q2 ", "")
             g["vorgaenger_id"] = lg26_lookup_q1.get((g["aufgabe_id"], g["kursart"], suffix))
 
-    # Variante 2027/28-1-V1: Kopie der Chemie- und Mathe-Lerngruppen (mit basis_lerngruppe_id!) zur Konfliktlösung HOF
-    lg_27_v1 = []
-    v1_map = {}
-    for g in lg_27_pair:
-        if g["aufgabe_id"] in ("A_U_CH_S1", "A_U_CH_S2", "A_U_M_S2"):
-            g_copy = dict(g)
-            g_copy["lerngruppe_id"] = next_lg_id()
-            g_copy["plan_id"] = "2027/28-1-V1"
-            g_copy["basis_lerngruppe_id"] = g["lerngruppe_id"]
-            lg_27_v1.append(g_copy)
-            v1_map[g["lerngruppe_id"]] = g_copy["lerngruppe_id"]
-
-    lerngruppe.extend(lg_26 + lg_27_pair + lg_27_v1)
+    # Delta-Variante 2027/28-1-V1: keine kopierten Lerngruppen mehr; Änderungen liegen in variante_aenderung!
+    lerngruppe.extend(lg_26 + lg_27_pair)
 
     # 7c. Unterrichts-Bedarf je Halbjahr exakt aus den Lerngruppen (nach gilt_in, exkl. Partnerschul-Koop!)
     bedarf_plans = [
@@ -1253,7 +1295,7 @@ def build_dataset() -> dict:
         for aid, std in sorted(by_aufg.items()):
             bedarf.append({
                 "aufgabe_id": aid, "plan_id": p_id, "soll_stunden": std,
-                "soll_personen": None, "soll_vertretung": None, "besetzungsstatus": None,
+                "soll_personen": None, "soll_vertretung": None,
                 "anrechnung_vorgesehen": 0.0, "anrechnung_aus": None,
                 "herkunft": "Stundentafel",
                 "sicherheit": "feststehend" if p_id == "2026/27-1" else "berechnet",
@@ -1278,11 +1320,13 @@ def build_dataset() -> dict:
     ch_s2_gks = [g for g in ch_s2_26 if g["kursart"] == "Grundkurs"]
     for g in ch_s2_lks + ch_s2_gks[:2]:
         zuteilung.append({"lerngruppe_id": g["lerngruppe_id"], "person_id": "P_001", "ebene": "Entscheidung der Schulleitung",
+                          "gilt_ab": "2026-08-01", "gilt_bis": "2027-01-31",
                           "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False,
                           "zeilenart": "importiert", **meta("SVWS-Extraktor")})
         load_26["P_001"] += g["wochenstunden"]
     for g in ch_s2_gks[2:]:
         zuteilung.append({"lerngruppe_id": g["lerngruppe_id"], "person_id": "P_002", "ebene": "Entscheidung der Schulleitung",
+                          "gilt_ab": "2026-08-01", "gilt_bis": "2027-01-31",
                           "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False,
                           "zeilenart": "importiert", **meta("SVWS-Extraktor")})
         load_26["P_002"] += g["wochenstunden"]
@@ -1291,6 +1335,7 @@ def build_dataset() -> dict:
     for idx, g in enumerate(ch_s1_26):
         pid = "P_002" if idx < 7 else ("P_003" if idx < 14 else "P_004")
         zuteilung.append({"lerngruppe_id": g["lerngruppe_id"], "person_id": pid, "ebene": "Entscheidung der Schulleitung",
+                          "gilt_ab": "2026-08-01", "gilt_bis": "2027-01-31",
                           "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False,
                           "zeilenart": "importiert", **meta("SVWS-Extraktor")})
         load_26[pid] += g["wochenstunden"]
@@ -1312,6 +1357,7 @@ def build_dataset() -> dict:
         zuteilung.append({
             "lerngruppe_id": g["lerngruppe_id"], "person_id": chosen,
             "ebene": "Entscheidung der Schulleitung",
+            "gilt_ab": "2026-08-01", "gilt_bis": "2027-01-31",
             "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"],
             "doppelbesetzung": False, "zeilenart": "importiert", **meta("SVWS-Extraktor"),
         })
@@ -1321,15 +1367,17 @@ def build_dataset() -> dict:
     m_5a = next(g for g in lg_26 if g["aufgabe_id"] == "A_U_M_S1" and g["bezeichnung"] == "5a")
     zuteilung.append({
         "lerngruppe_id": m_5a["lerngruppe_id"], "person_id": "P_060",
-        "ebene": "Entscheidung der Schulleitung", "wochenstunden": 2.0, "deputat_stunden": 2.0,
+        "ebene": "Entscheidung der Schulleitung",
+        "gilt_ab": "2026-08-01", "gilt_bis": "2027-01-31",
+        "wochenstunden": 2.0, "deputat_stunden": 2.0,
         "doppelbesetzung": True, "zeilenart": "importiert", **meta("SVWS-Extraktor"),
     })
 
     # Hinweis: einsatz für art='Unterricht' wird im Modell als berechnete Sicht (v_einsatz_unterricht)
-    # aus zuteilung (ebene='Entscheidung der Schulleitung') abgeleitet und nicht redundant gespeichert.
+    # aus zuteilung (Überlagerung Entscheidung > Vorbelegung > Vorschlag) abgeleitet.
 
-    # 7e. Planstand 2027/28-1: Demonstration der 3 UV-Ebenen (Vorbelegung SL, Vorschlag FS, Entscheidung SL)
-    # fachschaftsstatus passt exakt zu den vorhandenen Zuteilungszeilen!
+    # 7e. Planstand 2027/28-1/-2: Demonstration der 3 UV-Ebenen (Überlagerung), Halbjahreswechsel & Delta-Variante
+    # fachschaftsstatus passt exakt zu den vollständig eingereichten Zuteilungszeilen!
     for krz, _, _, _, _ in faecher_spec:
         if krz in ("CH", "M"):
             st = "vorschlag_eingereicht"
@@ -1351,7 +1399,14 @@ def build_dataset() -> dict:
             "stunden_soll": soll_ch, "toleranz_std": 1.0, **meta("Schulleitung"),
         })
 
-    # Chemie 2027/28-1 (17 Klassen Sek I = 34 Std., 6 Kurse Sek II = 22 Std., zusammen 56 Std.; P_007 kehrt aus Elternzeit mit 8 Std. Chemie zurück!)
+    def zuteilung_zeitraum(gilt_in: str) -> tuple[str, str]:
+        if gilt_in == "nur 1. HJ":
+            return ("2027-08-01", "2028-01-31")
+        if gilt_in == "nur 2. HJ":
+            return ("2028-02-01", "2028-07-31")
+        return ("2027-08-01", "2028-07-31")
+
+    # Chemie 2027/28 (17 Klassen Sek I = 34 Std., 6 Kurse Sek II = 22 Std., zusammen 56 Std.; P_007 kehrt aus Elternzeit zurück!)
     ch_s2_27 = [g for g in lg_27_pair if g["aufgabe_id"] == "A_U_CH_S2"]
     ch_s1_27 = [g for g in lg_27_pair if g["aufgabe_id"] == "A_U_CH_S1"]
     q2_lk = next(g for g in ch_s2_27 if g["jahrgang"] == "Q2" and g["kursart"] == "Leistungskurs")
@@ -1363,10 +1418,13 @@ def build_dataset() -> dict:
     # Vorbelegung SL: HOF führt Q2 LK weiter (Kontinuität, mit vorgaenger_id auf Q1 LK 2026/27!)
     zuteilung.append({
         "lerngruppe_id": q2_lk["lerngruppe_id"], "person_id": "P_001",
-        "ebene": "Vorbelegung der Schulleitung", "wochenstunden": 5.0, "deputat_stunden": 5.0,
+        "ebene": "Vorbelegung der Schulleitung",
+        "gilt_ab": "2027-08-01", "gilt_bis": "2028-07-31",
+        "wochenstunden": 5.0, "deputat_stunden": 5.0,
         "doppelbesetzung": False, "zeilenart": "geplant", **meta("Schulleitung"),
     })
-    # Vorschlag Fachschaft Chemie (56 Std.: HOF 18, DEM 16, NOW 14, P_007 8 nach Rückkehr aus Elternzeit!)
+    # Vorschlag Fachschaft Chemie (56 Std.: HOF 18, DEM 16, NOW 14, P_007 8 im 1. HJ;
+    # zusätzlich realistischer Lehrkraftwechsel zum 1. Februar 2028 in ch_s1_27[4]: HOF -> P_007!)
     ch_27_plan = [
         (q2_lk, "P_001"), (q1_gk, "P_001"),
         (q1_lk, "P_002"), (q2_gk, "P_002"),
@@ -1374,35 +1432,90 @@ def build_dataset() -> dict:
     ]
     for idx, g in enumerate(ch_s1_27):
         ch_27_plan.append((g, "P_001" if idx < 5 else ("P_002" if idx < 9 else ("P_003" if idx < 13 else "P_007"))))
+    feb_switch_lg = ch_s1_27[4]
     for g, pid in ch_27_plan:
+        if g["lerngruppe_id"] == feb_switch_lg["lerngruppe_id"]:
+            # Unterjähriger Wechsel zum 1. Februar: 1. HJ P_001, 2. HJ P_007!
+            zuteilung.append({
+                "lerngruppe_id": g["lerngruppe_id"], "person_id": "P_001",
+                "ebene": "Vorschlag der Fachschaft",
+                "gilt_ab": "2027-08-01", "gilt_bis": "2028-01-31",
+                "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"],
+                "doppelbesetzung": False, "zeilenart": "geplant", **meta("Formular-Import"),
+            })
+            zuteilung.append({
+                "lerngruppe_id": g["lerngruppe_id"], "person_id": "P_007",
+                "ebene": "Vorschlag der Fachschaft",
+                "gilt_ab": "2028-02-01", "gilt_bis": "2028-07-31",
+                "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"],
+                "doppelbesetzung": False, "zeilenart": "geplant", **meta("Formular-Import"),
+            })
+        else:
+            gab, gbis = zuteilung_zeitraum(g["gilt_in"])
+            zuteilung.append({
+                "lerngruppe_id": g["lerngruppe_id"], "person_id": pid,
+                "ebene": "Vorschlag der Fachschaft",
+                "gilt_ab": gab, "gilt_bis": gbis,
+                "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"],
+                "doppelbesetzung": False, "zeilenart": "geplant", **meta("Formular-Import"),
+            })
+
+    # Vollständiger Fachschaftsvorschlag Mathematik 2027/28 (alle Mathe-Lerngruppen besetzt!):
+    # Bewusster Abgleichskonflikt: Fachschaft Mathe plant HOF (P_001) für Q1 LK (5 Std.) ein ->
+    # Gesamtvorschlag HOF im 1. HJ = 18 + 5 = 23,0 Std. vs. echtes Soll 20,0 Std. (25,5 - 3,0 Erm. - 2,5 Anr.) = +3,0 Std.!
+    ma_27_groups = [g for g in lg_27_pair if g["aufgabe_id"] in ("A_U_M_S1", "A_U_M_S2") and g["kooperation"] != "Kurs an Partnerschule"]
+    ma_q1_lk_27 = next(g for g in ma_27_groups if g["aufgabe_id"] == "A_U_M_S2" and g["jahrgang"] == "Q1" and g["kursart"] == "Leistungskurs")
+    ma_teachers = [
+        pid for pid, tm in teacher_meta.items()
+        if "M" in (tm["f1"], tm["f2"]) and pid != "P_001" and tm["avail26"] > 0
+    ]
+    ma_load_27 = defaultdict(float)
+    for g in ma_27_groups:
+        gab, gbis = zuteilung_zeitraum(g["gilt_in"])
+        if g["lerngruppe_id"] == ma_q1_lk_27["lerngruppe_id"]:
+            chosen_m = "P_001"
+        else:
+            # Verteile gleichmäßig auf qualifizierte Mathematiklehrkräfte nach freiem Restumfang
+            ma_teachers.sort(key=lambda p: (teacher_meta[p]["avail26"] - anr_by_person[p]) - ma_load_27[p], reverse=True)
+            chosen_m = ma_teachers[0]
+            ma_load_27[chosen_m] += g["wochenstunden"]
         zuteilung.append({
-            "lerngruppe_id": g["lerngruppe_id"], "person_id": pid,
-            "ebene": "Vorschlag der Fachschaft", "wochenstunden": g["wochenstunden"],
-            "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False,
-            "zeilenart": "geplant", **meta("Formular-Import"),
+            "lerngruppe_id": g["lerngruppe_id"], "person_id": chosen_m,
+            "ebene": "Vorschlag der Fachschaft",
+            "gilt_ab": gab, "gilt_bis": gbis,
+            "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"],
+            "doppelbesetzung": False, "zeilenart": "geplant", **meta("Formular-Import"),
         })
 
-    # Bewusster Abgleichskonflikt in Mathematik 2027/28-1: Fachschaft Mathe plant HOF (P_001) mit 5 Std. ein -> Summe 23 vs. Soll 21,5!
-    ma_q1_lk_27 = next(g for g in lg_27_pair if g["aufgabe_id"] == "A_U_M_S2" and g["jahrgang"] == "Q1" and g["kursart"] == "Leistungskurs")
-    zuteilung.append({
-        "lerngruppe_id": ma_q1_lk_27["lerngruppe_id"], "person_id": "P_001",
-        "ebene": "Vorschlag der Fachschaft", "wochenstunden": 5.0, "deputat_stunden": 5.0,
-        "doppelbesetzung": False, "zeilenart": "geplant", **meta("Formular-Import"),
-    })
+    # Qualifizierte Mathematiklehrkraft mit größtem freien Puffer für die Konfliktlösung in Variante V1 bestimmen
+    ma_teachers.sort(key=lambda p: (teacher_meta[p]["avail26"] - anr_by_person[p]) - ma_load_27[p], reverse=True)
+    v1_mathe_target = ma_teachers[0]
 
-    # Variante 2027/28-1-V1: Konfliktlösung durch Entscheidung SL (Chemie unverändert, Mathe Q1 LK geht an P_041 statt HOF -> HOF = 18,0 Std.!)
-    for g, pid in ch_27_plan:
-        zuteilung.append({
-            "lerngruppe_id": v1_map[g["lerngruppe_id"]], "person_id": pid,
-            "ebene": "Entscheidung der Schulleitung", "wochenstunden": g["wochenstunden"],
-            "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False,
-            "zeilenart": "geplant", **meta("Schulleitung"),
-        })
-    zuteilung.append({
-        "lerngruppe_id": v1_map[ma_q1_lk_27["lerngruppe_id"]], "person_id": "P_041",
-        "ebene": "Entscheidung der Schulleitung", "wochenstunden": 5.0, "deputat_stunden": 5.0,
-        "doppelbesetzung": False, "zeilenart": "geplant", **meta("Schulleitung"),
-    })
+    # Delta-Variante 2027/28-1-V1: löst den HOF-Konflikt sauber über eine qualifizierte Mathematiklehrkraft
+    # (überlagert nur die betroffene Zuteilung als Änderungsliste statt Lerngruppen zu kopieren!)
+    variante_aenderung = [
+        {
+            "aenderung_id": "VA_0001",
+            "variante_plan_id": "2027/28-1-V1",
+            "ziel_tabelle": "zuteilung",
+            "ziel_id": ma_q1_lk_27["lerngruppe_id"],
+            "aktion": "set",
+            "payload_json": json.dumps({
+                "lerngruppe_id": ma_q1_lk_27["lerngruppe_id"],
+                "person_id": v1_mathe_target,
+                "ersetzt_person_id": "P_001",
+                "ebene": "Entscheidung der Schulleitung",
+                "gilt_ab": "2027-08-01",
+                "gilt_bis": "2028-07-31",
+                "wochenstunden": 5.0,
+                "deputat_stunden": 5.0,
+                "doppelbesetzung": False,
+                "begruendung": "Entlastung HOF von 23,0 auf 18,0 Std. (Soll 20,0 Std.) durch qualifizierte Mathematiklehrkraft",
+            }, ensure_ascii=False),
+            "erstellt_am": STAND,
+            **meta("Schulleitung"),
+        }
+    ]
 
     # ------------------------------------------------------------------
     # 8. Freiwillige Wünsche (Klasse 2) & Gemeinsame Vereinbarungen (Klasse 3)
@@ -1491,6 +1604,8 @@ def build_dataset() -> dict:
         "fachrahmen": fachrahmen,
         "fachschaftsstatus": fachschaftsstatus,
         "zuteilung": zuteilung,
+        "besetzungsvorgang": besetzungsvorgang,
+        "variante_aenderung": variante_aenderung,
     }
 
 
@@ -1516,7 +1631,9 @@ PK_DEFS = {
     "lerngruppe": ("lerngruppe_id",),
     "fachrahmen": ("person_id", "plan_id", "fach_id", "stufe"),
     "fachschaftsstatus": ("plan_id", "fach_id"),
-    "zuteilung": ("lerngruppe_id", "person_id", "ebene"),
+    "zuteilung": ("lerngruppe_id", "person_id", "ebene", "gilt_ab"),
+    "besetzungsvorgang": ("vorgang_id",),
+    "variante_aenderung": ("aenderung_id",),
 }
 
 
@@ -1525,7 +1642,7 @@ def validate_and_report(data: dict) -> dict:
     expected_tables = list(PK_DEFS.keys())
     assert set(expected_tables).issubset(data.keys()), "Fehlende Tabellen!"
 
-    # 1. Primärschlüssel-Eindeutigkeit über alle 22 Tabellen
+    # 1. Primärschlüssel-Eindeutigkeit über alle Tabellen
     for tname, pk_cols in PK_DEFS.items():
         seen = set()
         for row in data[tname]:
@@ -1534,15 +1651,17 @@ def validate_and_report(data: dict) -> dict:
             assert key not in seen, f"Doppelter PK in {tname}: {key}"
             seen.add(key)
 
-    # Fachliche Eindeutigkeit in einsatz: (person_id, aufgabe_id, plan_id, rolle, detail)
+    # Fachliche Eindeutigkeit in einsatz: (person_id, aufgabe_id, plan_id, rolle, detail) mit detail NOT NULL
     seen_e_biz = set()
     for e in data["einsatz"]:
+        assert e["detail"] is not None, f"einsatz.detail darf nicht NULL sein: {e['einsatz_id']}"
         bkey = (e["person_id"], e["aufgabe_id"], e["plan_id"], e["rolle"], e["detail"])
         assert bkey not in seen_e_biz, f"Fachliche Kollision in einsatz: {bkey}"
         seen_e_biz.add(bkey)
 
-    # 2. Fremdschlüssel inkl. aller 5 Selbstbezüge
-    plan_ids = {r["plan_id"] for r in data["planstand"]}
+    # 2. Fremdschlüssel inkl. aller 4 Selbstbezüge
+    plan_by_id = {r["plan_id"]: r for r in data["planstand"]}
+    plan_ids = set(plan_by_id.keys())
     sz_ids = {r["szenario_id"] for r in data["prognoseszenario"]}
     fach_ids = {r["fach_id"] for r in data["fach"]}
     person_ids = {r["person_id"] for r in data["person"]}
@@ -1553,6 +1672,10 @@ def validate_and_report(data: dict) -> dict:
 
     for p in data["planstand"]:
         assert p["art"] in {"gültig", "Planung", "Variante", "abgeschlossen"}
+        if p["art"] == "Variante":
+            assert p["basis_plan_id"] in plan_ids and plan_by_id[p["basis_plan_id"]]["art"] == "Planung", (
+                f"Variante {p['plan_id']} darf nur von Planung abgeleitet sein!"
+            )
         if p["basis_plan_id"]:
             assert p["basis_plan_id"] in plan_ids and p["basis_plan_id"] != p["plan_id"]
         if p["partner_plan_id"]:
@@ -1579,6 +1702,8 @@ def validate_and_report(data: dict) -> dict:
     for r in data["aufgabe"]:
         assert r["funktionsart"] in valid_funktionsart, f"Ungültige funktionsart: {r['funktionsart']}"
         assert r["gvp_bereich"] in valid_gvp_bereich, f"Ungültiger gvp_bereich: {r['gvp_bereich']}"
+        if r["art"] != "Unterricht":
+            assert isinstance(r["gvp_sortierung"], int), f"Fehlende gvp_sortierung bei {r['aufgabe_id']}"
         if r["fach_id"]:
             assert r["fach_id"] in fach_ids
         if r["ziel_id"]:
@@ -1593,10 +1718,22 @@ def validate_and_report(data: dict) -> dict:
     for r in data["bedarf"]:
         assert r["aufgabe_id"] in aufg_by_id and r["plan_id"] in plan_ids
         assert r["zeilenart"] in {"importiert", "geplant"}
-        assert r["besetzungsstatus"] in {None, "besetzt", "offen_nn", "in_ausschreibung", "uebergabe_laeuft"}
+        assert "besetzungsstatus" not in r, "Redundantes bedarf.besetzungsstatus soll nicht gespeichert werden!"
+    for r in data["besetzungsvorgang"]:
+        assert r["aufgabe_id"] in aufg_by_id and r["plan_id"] in plan_ids
+        assert r["status"] in {"in_ausschreibung", "uebergabe_laeuft"}
+    for r in data["variante_aenderung"]:
+        assert r["variante_plan_id"] in plan_ids and plan_by_id[r["variante_plan_id"]]["art"] == "Variante"
+        assert r["aktion"] in {"set", "insert", "delete"}
     for r in data["einsatz"]:
         assert r["person_id"] in person_ids and r["aufgabe_id"] in aufg_by_id and r["plan_id"] in plan_ids
         assert r["zeilenart"] in {"importiert", "geplant"}
+        # Keine vor Planstart bereits abgelaufenen Einsätze!
+        p_ref = plan_by_id[r["plan_id"]]
+        if r["endet_am"]:
+            assert r["endet_am"] >= p_ref["gilt_ab"], (
+                f"Abgelaufener Einsatz {r['einsatz_id']} ({r['aufgabe_id']}): endet_am {r['endet_am']} < {p_ref['gilt_ab']}"
+            )
         # Keine doppelte Speicherung von Unterrichtseinsätzen (diese werden als Sicht aus zuteilung abgeleitet)
         assert aufg_by_id[r["aufgabe_id"]]["art"] != "Unterricht"
         # Im gültigen Plan dürfen Werkzeug-Aufgaben nie als 'importiert' markiert sein!
@@ -1606,14 +1743,14 @@ def validate_and_report(data: dict) -> dict:
         assert r["plan_id"] in plan_ids and r["aufgabe_id"] in aufg_by_id
         assert r["gilt_in"] in {"beide", "nur 1. HJ", "nur 2. HJ"}
         assert r["zeilenart"] in {"importiert", "geplant"}
+        assert "basis_lerngruppe_id" not in r
         if r["vorgaenger_id"]:
             assert r["vorgaenger_id"] in lg_by_id and r["vorgaenger_id"] != r["lerngruppe_id"]
-        if r["basis_lerngruppe_id"]:
-            assert r["basis_lerngruppe_id"] in lg_by_id and r["basis_lerngruppe_id"] != r["lerngruppe_id"]
     for r in data["zuteilung"]:
         assert r["lerngruppe_id"] in lg_by_id and r["person_id"] in person_ids
         assert r["ebene"] in {"Vorbelegung der Schulleitung", "Vorschlag der Fachschaft", "Entscheidung der Schulleitung"}
         assert r["zeilenart"] in {"importiert", "geplant"}
+        assert r["gilt_ab"] and r["gilt_bis"] and r["gilt_ab"] <= r["gilt_bis"]
     for r in data["fachrahmen"]:
         assert r["person_id"] in person_ids and r["plan_id"] in plan_ids and r["fach_id"] in fach_ids
     for r in data["fachschaftsstatus"]:
@@ -1629,53 +1766,52 @@ def validate_and_report(data: dict) -> dict:
         assert r["person_id"] in person_ids and r["aufgabe_id"] in aufg_by_id
 
     # 3. Nicht-zirkuläre Status-gegen-Daten-Prüfungen
-    # 3a. besetzungsstatus gegen tatsächliche einsatz-Köpfe & Anrechnungen <= vorgesehen
+    # 3a. Abgeleiteter Grundstatus gegen tatsächliche einsatz-Köpfe & Anrechnungen <= vorgesehen
     e_by_ap = defaultdict(list)
     for e in data["einsatz"]:
         e_by_ap[(e["aufgabe_id"], e["plan_id"])].append(e)
+    nn_tasks_26 = []
     for b in data["bedarf"]:
         if aufg_by_id[b["aufgabe_id"]]["art"] == "Unterricht":
             continue
         es = e_by_ap[(b["aufgabe_id"], b["plan_id"])]
-        ist_non_sv = [e for e in es if e["rolle"] != "Stellvertretung"]
-        ist_ltg = [e for e in es if e["rolle"] == "Leitung"]
         vergebene_anr = sum(e["anrechnungsstunden"] for e in es)
         assert vergebene_anr <= (b["anrechnung_vorgesehen"] or 0.0) + 1e-6, (
             f"Anrechnung über vorgesehen bei {b['aufgabe_id']} ({b['plan_id']}): {vergebene_anr} > {b['anrechnung_vorgesehen']}"
         )
-        if b["besetzungsstatus"] == "besetzt":
-            assert len(ist_non_sv) >= (b["soll_personen"] or 0), (
-                f"Status 'besetzt' ohne genug Köpfe bei {b['aufgabe_id']} ({b['plan_id']}): {len(ist_non_sv)} < {b['soll_personen']}"
-            )
-            if (b["soll_personen"] or 0) >= 1:
-                assert len(ist_ltg) >= 1, f"Keine Leitung bei {b['aufgabe_id']} ({b['plan_id']})"
-        elif b["besetzungsstatus"] == "offen_nn":
-            assert len(es) == 0, f"offen_nn hat trotzdem Einsätze bei {b['aufgabe_id']}"
+        if b["plan_id"] == "2026/27-1" and len(es) == 0 and (b["soll_personen"] or 0) > 0:
+            nn_tasks_26.append(b["aufgabe_id"])
 
-    # 3b. fachschaftsstatus gegen echte zuteilung-Zeilen in 2027/28-1
-    fs_vorschlag_faecher = set()
-    fs_entscheid_faecher = set()
+    # 3b. fachschaftsstatus gegen vollständige zuteilung-Abdeckung in 2027/28-1
+    lg27_by_fach = defaultdict(set)
+    for g in data["lerngruppe"]:
+        if g["plan_id"] == "2027/28-1" and g["kooperation"] != "Kurs an Partnerschule":
+            lg27_by_fach[aufg_by_id[g["aufgabe_id"]]["fach_id"]].add(g["lerngruppe_id"])
+    vorschlag_lg_by_fach = defaultdict(set)
+    entscheid_lg_by_fach = defaultdict(set)
     for z in data["zuteilung"]:
         g = lg_by_id[z["lerngruppe_id"]]
         if g["plan_id"] != "2027/28-1":
             continue
         fid = aufg_by_id[g["aufgabe_id"]]["fach_id"]
         if z["ebene"] == "Vorschlag der Fachschaft":
-            fs_vorschlag_faecher.add(fid)
+            vorschlag_lg_by_fach[fid].add(g["lerngruppe_id"])
         elif z["ebene"] == "Entscheidung der Schulleitung":
-            fs_entscheid_faecher.add(fid)
+            entscheid_lg_by_fach[fid].add(g["lerngruppe_id"])
     for fs in data["fachschaftsstatus"]:
+        fid = fs["fach_id"]
         if fs["status"] == "vorschlag_eingereicht":
-            assert fs["fach_id"] in fs_vorschlag_faecher, f"Status vorschlag_eingereicht ohne Zeilen: {fs['fach_id']}"
+            assert vorschlag_lg_by_fach[fid] == lg27_by_fach[fid], (
+                f"Unvollständiger Fachschaftsvorschlag für {fid}: {len(vorschlag_lg_by_fach[fid])}/{len(lg27_by_fach[fid])}"
+            )
         elif fs["status"] == "entschieden":
-            assert fs["fach_id"] in fs_entscheid_faecher, f"Status entschieden ohne Zeilen: {fs['fach_id']}"
+            assert entscheid_lg_by_fach[fid] == lg27_by_fach[fid]
 
     # 4. Summen-, Kontingent-, Bilanz- und Abdeckungsproben
     z_sum = sum(
         z["deputat_stunden"] for z in data["zuteilung"]
         if lg_by_id[z["lerngruppe_id"]]["plan_id"] == "2026/27-1" and z["ebene"] == "Entscheidung der Schulleitung"
     )
-    # Einzelbilanzen aller aktiven Lehrkräfte in 2026/27-1 (müssen innerhalb +-5,0 Std. liegen)
     kap26 = {r["person_id"]: r for r in data["kapazitaet"] if r["plan_id"] == "2026/27-1" and r["einheit"] == "Unterrichtsstunden"}
     anr26 = defaultdict(float)
     for e in data["einsatz"]:
@@ -1689,6 +1825,11 @@ def validate_and_report(data: dict) -> dict:
         verf = k["umfang_std"] - k["ermaessigung_std"] - k["abwesenheit_std"] - k["andere_schule_std"] - anr26[pid]
         if verf > 0:
             assert abs(unt26[pid] - verf) <= 5.0, f"Unplausible Einzelbilanz bei {pid}: Ist {unt26[pid]} vs. Soll {verf}"
+
+    # Exaktes HOF-Soll nachrechnen (25.5 - 3.0 Ermäßigung - 2.5 Anrechnung = 20.0 Std.)
+    hof_k = kap26["P_001"]
+    hof_soll = hof_k["umfang_std"] - hof_k["ermaessigung_std"] - hof_k["abwesenheit_std"] - hof_k["andere_schule_std"] - anr26["P_001"]
+    assert hof_soll == 20.0, f"Unerwartetes HOF-Soll: {hof_soll}"
 
     # Chemie-Bilanz 2026/27-1 aus Zuteilung (Sicht)
     p_quals = defaultdict(set)
@@ -1704,33 +1845,53 @@ def validate_and_report(data: dict) -> dict:
     assert ch_soll == 54.0 and ch_ff == 4.0
 
     # Anrechnungskontingent & Leitungszeit 2026/27-1 im Rahmen
-    p26 = next(p for p in data["planstand"] if p["plan_id"] == "2026/27-1")
+    p26 = plan_by_id["2026/27-1"]
     anr_schule_26 = sum(e["anrechnungsstunden"] for e in data["einsatz"] if e["plan_id"] == "2026/27-1" and e["anrechnung_aus"] == "Anrechnungsstunden der Schule")
     anr_ltg_26 = sum(e["anrechnungsstunden"] for e in data["einsatz"] if e["plan_id"] == "2026/27-1" and e["anrechnung_aus"] == "Leitungszeit")
     assert anr_schule_26 <= p26["anrechnungskontingent_std"], f"Anrechnungskontingent überschritten: {anr_schule_26}"
     assert anr_ltg_26 <= p26["leitungszeit_std"], f"Leitungszeit überschritten: {anr_ltg_26}"
 
-    # 5. Lücken- und Abdeckungsproben (inkl. Variante, Vorjahresbezug, SVWS-Aufgaben)
-    nn_tasks = [b["aufgabe_id"] for b in data["bedarf"] if b["plan_id"] == "2026/27-1" and b["besetzungsstatus"] == "offen_nn"]
+    # 5. Lücken-, Halbjahreswechsel- und Delta-Varianten-Proben
     used_ziele = {a["ziel_id"] for a in data["aufgabe"] if a["ziel_id"]}
     empty_ziele = [z["ziel_id"] for z in data["schulprogrammziel"] if z["ziel_id"] not in used_ziele]
     gefahr_holders = [pq["person_id"] for pq in data["person_qualifikation"] if pq["qualifikation_id"] == "Q_GEFAHR"]
-    hof_uv27 = sum(z["deputat_stunden"] for z in data["zuteilung"] if lg_by_id[z["lerngruppe_id"]]["plan_id"] == "2027/28-1" and z["ebene"] == "Vorschlag der Fachschaft" and z["person_id"] == "P_001")
-    hof_v1 = sum(z["deputat_stunden"] for z in data["zuteilung"] if lg_by_id[z["lerngruppe_id"]]["plan_id"] == "2027/28-1-V1" and z["ebene"] == "Entscheidung der Schulleitung" and z["person_id"] == "P_001")
-    vorgaenger_count = sum(1 for g in data["lerngruppe"] if g["vorgaenger_id"])
-    basis_lg_count = sum(1 for g in data["lerngruppe"] if g["basis_lerngruppe_id"])
-    svws_gvp_count = sum(1 for a in data["aufgabe"] if a["art"] != "Unterricht" and a["fuehrende_quelle"] == "SVWS")
 
-    assert len(nn_tasks) == 3
+    # HOF im 1. HJ vs. 2. HJ 2027/28 (inkl. Lehrkraftwechsel zum 01.02.2028!)
+    hof_uv27_hj1 = sum(
+        z["deputat_stunden"] for z in data["zuteilung"]
+        if lg_by_id[z["lerngruppe_id"]]["plan_id"] == "2027/28-1"
+        and z["ebene"] == "Vorschlag der Fachschaft"
+        and z["person_id"] == "P_001"
+        and z["gilt_ab"] <= "2028-01-31" and z["gilt_bis"] >= "2027-08-01"
+    )
+    hof_uv27_hj2 = sum(
+        z["deputat_stunden"] for z in data["zuteilung"]
+        if lg_by_id[z["lerngruppe_id"]]["plan_id"] == "2027/28-1"
+        and z["ebene"] == "Vorschlag der Fachschaft"
+        and z["person_id"] == "P_001"
+        and z["gilt_ab"] <= "2028-07-31" and z["gilt_bis"] >= "2028-02-01"
+    )
+    # Delta-Variante V1 prüfen: Zielperson muss echte Mathe-Sek-II-Lehrbefähigung besitzen!
+    v1_delta = json.loads(data["variante_aenderung"][0]["payload_json"])
+    assert "Q_LB_M_S2" in p_quals[v1_delta["person_id"]], (
+        f"Variante V1 weist Mathe-LK fachfremd zu: {v1_delta['person_id']}"
+    )
+    hof_v1_hj1 = hof_uv27_hj1 - v1_delta["deputat_stunden"]
+    vorgaenger_count = sum(1 for g in data["lerngruppe"] if g["vorgaenger_id"])
+    svws_gvp_count = sum(1 for a in data["aufgabe"] if a["art"] != "Unterricht" and a["fuehrende_quelle"] == "SVWS")
+    platzhalter_count = sum(1 for p in data["person"] if p["ist_platzhalter"])
+
+    assert len(nn_tasks_26) == 3
     assert empty_ziele == ["Z_NACHH"]
     assert gefahr_holders == ["P_001"]
-    assert hof_uv27 == 23.0 and hof_v1 == 18.0
-    assert vorgaenger_count > 100 and basis_lg_count > 20 and svws_gvp_count >= 5
+    assert hof_uv27_hj1 == 23.0 and hof_uv27_hj2 == 21.0 and hof_v1_hj1 == 18.0
+    assert vorgaenger_count > 100 and svws_gvp_count >= 5 and platzhalter_count == 1
 
     return {
         "tabellen": len(expected_tables),
         "planstaende": len(data["planstand"]),
-        "lehrkraefte": sum(1 for p in data["person"] if p["personalgruppe"] == "Lehrkraft"),
+        "lehrkraefte": sum(1 for p in data["person"] if p["personalgruppe"] == "Lehrkraft" and not p["ist_platzhalter"]),
+        "platzhalter": platzhalter_count,
         "nichtlehrend": sum(1 for p in data["person"] if p["personalgruppe"] != "Lehrkraft"),
         "aufgaben_gesamt": len(data["aufgabe"]),
         "aufgaben_gvp": sum(1 for a in data["aufgabe"] if a["art"] != "Unterricht"),
@@ -1738,14 +1899,18 @@ def validate_and_report(data: dict) -> dict:
         "lerngruppen_2627": sum(1 for g in data["lerngruppe"] if g["plan_id"] == "2026/27-1"),
         "lerngruppen_2728_paar": sum(1 for g in data["lerngruppe"] if g["plan_id"] == "2027/28-1"),
         "lerngruppen_mit_vorgaenger": vorgaenger_count,
-        "lerngruppen_variante_v1": basis_lg_count,
+        "variante_aenderungen": len(data["variante_aenderung"]),
+        "besetzungsvorgaenge": len(data["besetzungsvorgang"]),
         "unterrichtsstunden_2627": z_sum,
         "chemie_soll_2627": ch_soll,
         "chemie_fachfremd_2627": ch_ff,
-        "offene_nn_aufgaben": nn_tasks,
+        "offene_nn_aufgaben": nn_tasks_26,
         "schulprogramm_ohne_aufgabe": empty_ziele,
-        "uv27_konflikt_hof_std": hof_uv27,
-        "variante_v1_hof_std": hof_v1,
+        "hof_soll_std": hof_soll,
+        "uv27_konflikt_hof_hj1_std": hof_uv27_hj1,
+        "uv27_konflikt_hof_hj2_std": hof_uv27_hj2,
+        "variante_v1_hof_hj1_std": hof_v1_hj1,
+        "variante_v1_mathe_ziel": v1_delta["person_id"],
     }
 
 
@@ -1781,6 +1946,7 @@ FK_DDL = {
     "stundentafel": ["FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)"],
     "jahrgangsgeruest": ["FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)"],
     "einsatz": [
+        "UNIQUE (person_id, aufgabe_id, plan_id, rolle, detail)",
         "FOREIGN KEY (person_id) REFERENCES person(person_id)",
         "FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)",
         "FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)",
@@ -1800,7 +1966,6 @@ FK_DDL = {
         "FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)",
         "FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)",
         "FOREIGN KEY (vorgaenger_id) REFERENCES lerngruppe(lerngruppe_id)",
-        "FOREIGN KEY (basis_lerngruppe_id) REFERENCES lerngruppe(lerngruppe_id)",
     ],
     "fachrahmen": [
         "FOREIGN KEY (person_id) REFERENCES person(person_id)",
@@ -1814,6 +1979,13 @@ FK_DDL = {
     "zuteilung": [
         "FOREIGN KEY (lerngruppe_id) REFERENCES lerngruppe(lerngruppe_id)",
         "FOREIGN KEY (person_id) REFERENCES person(person_id)",
+    ],
+    "besetzungsvorgang": [
+        "FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)",
+        "FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)",
+    ],
+    "variante_aenderung": [
+        "FOREIGN KEY (variante_plan_id) REFERENCES planstand(plan_id)",
     ],
 }
 
@@ -1844,7 +2016,13 @@ def write_sqlite(data: dict, db_path: Path) -> None:
         if not rows:
             continue
         cols = list(rows[0].keys())
-        col_defs = [f'"{c}" {_infer_sql_type(rows, c)}' for c in cols]
+        col_defs = []
+        for c in cols:
+            sql_t = _infer_sql_type(rows, c)
+            if tname == "einsatz" and c == "detail":
+                col_defs.append(f'"{c}" TEXT NOT NULL DEFAULT \'\'')
+            else:
+                col_defs.append(f'"{c}" {sql_t}')
         pk = ", ".join(f'"{c}"' for c in PK_DEFS[tname])
         constraints = [f"PRIMARY KEY ({pk})"] + FK_DDL.get(tname, [])
         cur.execute(f'CREATE TABLE "{tname}" ({", ".join(col_defs + constraints)})')
@@ -1854,23 +2032,78 @@ def write_sqlite(data: dict, db_path: Path) -> None:
             f'INSERT INTO "{tname}" ({col_names}) VALUES ({placeholders})',
             [[row.get(c) for c in cols] for row in rows],
         )
-    # Abgeleitete Sicht für Unterrichtseinsätze (vermeidet doppelte Speicherung in einsatz!)
+    # Abgeleitete Sicht für Unterrichtseinsätze über beide Halbjahre im Jahrespaar:
+    # - projiziert Lerngruppen auf das Zielhalbjahr (partner_plan_id + gilt_in),
+    # - filtert zeitlich auf zuteilung.gilt_ab/gilt_bis im Zielhalbjahr,
+    # - wendet die Ebenen-Überlagerung (Entscheidung > Vorbelegung > Vorschlag) an.
     cur.execute("""
         CREATE VIEW v_einsatz_unterricht AS
+        WITH plan_lgs AS (
+            SELECT
+                p.plan_id AS ziel_plan_id,
+                p.gilt_ab AS plan_ab,
+                p.gilt_bis AS plan_bis,
+                l.lerngruppe_id,
+                l.aufgabe_id
+            FROM planstand p
+            JOIN lerngruppe l
+              ON l.plan_id = p.plan_id
+              OR (p.partner_plan_id IS NOT NULL AND l.plan_id = p.partner_plan_id)
+            WHERE p.art <> 'Variante'
+              AND (
+                (p.halbjahr LIKE '%-1' AND l.gilt_in IN ('beide', 'nur 1. HJ'))
+                OR (p.halbjahr LIKE '%-2' AND l.gilt_in IN ('beide', 'nur 2. HJ'))
+              )
+        ),
+        ranked AS (
+            SELECT
+                pl.ziel_plan_id,
+                pl.aufgabe_id,
+                pl.lerngruppe_id,
+                z.person_id,
+                z.deputat_stunden,
+                z.doppelbesetzung,
+                CASE z.ebene
+                    WHEN 'Entscheidung der Schulleitung' THEN 3
+                    WHEN 'Vorbelegung der Schulleitung' THEN 2
+                    ELSE 1
+                END AS prio
+            FROM plan_lgs pl
+            JOIN zuteilung z
+              ON z.lerngruppe_id = pl.lerngruppe_id
+             AND z.gilt_ab <= pl.plan_bis
+             AND z.gilt_bis >= pl.plan_ab
+        ),
+        max_prio AS (
+            SELECT ziel_plan_id, lerngruppe_id, MAX(prio) AS best_prio
+            FROM ranked
+            GROUP BY ziel_plan_id, lerngruppe_id
+        )
         SELECT
-            z.person_id,
-            l.aufgabe_id,
-            l.plan_id,
-            SUM(CASE WHEN z.doppelbesetzung = 0 THEN z.deputat_stunden ELSE 0.0 END) AS unterrichtsstunden,
-            SUM(CASE WHEN z.doppelbesetzung = 1 THEN z.deputat_stunden ELSE 0.0 END) AS doppelbesetzung_std
-        FROM zuteilung z
-        JOIN lerngruppe l ON l.lerngruppe_id = z.lerngruppe_id
-        WHERE z.ebene = 'Entscheidung der Schulleitung'
-        GROUP BY z.person_id, l.aufgabe_id, l.plan_id
+            r.person_id,
+            r.aufgabe_id,
+            r.ziel_plan_id AS plan_id,
+            SUM(CASE WHEN r.doppelbesetzung = 0 THEN r.deputat_stunden ELSE 0.0 END) AS unterrichtsstunden,
+            SUM(CASE WHEN r.doppelbesetzung = 1 THEN r.deputat_stunden ELSE 0.0 END) AS doppelbesetzung_std
+        FROM ranked r
+        JOIN max_prio m
+          ON m.ziel_plan_id = r.ziel_plan_id
+         AND m.lerngruppe_id = r.lerngruppe_id
+         AND m.best_prio = r.prio
+        GROUP BY r.person_id, r.aufgabe_id, r.ziel_plan_id
     """)
     cur.execute("PRAGMA foreign_keys = ON;")
     fk_errors = cur.execute("PRAGMA foreign_key_check;").fetchall()
     assert not fk_errors, f"SQLite-FK-Prüfung fehlgeschlagen: {fk_errors[:5]}"
+    # Prüfe v_einsatz_unterricht über 2026/27-1, 2027/28-1 und 2027/28-2 (inkl. Halbjahreswechsel!)
+    s26 = cur.execute("SELECT ROUND(SUM(unterrichtsstunden + doppelbesetzung_std), 2) FROM v_einsatz_unterricht WHERE plan_id = '2026/27-1'").fetchone()[0]
+    hof_hj1 = cur.execute("SELECT ROUND(SUM(unterrichtsstunden), 2) FROM v_einsatz_unterricht WHERE plan_id = '2027/28-1' AND person_id = 'P_001'").fetchone()[0]
+    hof_hj2 = cur.execute("SELECT ROUND(SUM(unterrichtsstunden), 2) FROM v_einsatz_unterricht WHERE plan_id = '2027/28-2' AND person_id = 'P_001'").fetchone()[0]
+    p7_hj1 = cur.execute("SELECT ROUND(SUM(unterrichtsstunden), 2) FROM v_einsatz_unterricht WHERE plan_id = '2027/28-1' AND person_id = 'P_007'").fetchone()[0]
+    p7_hj2 = cur.execute("SELECT ROUND(SUM(unterrichtsstunden), 2) FROM v_einsatz_unterricht WHERE plan_id = '2027/28-2' AND person_id = 'P_007'").fetchone()[0]
+    assert s26 == 1418.0, f"v_einsatz_unterricht 2026/27-1 erwartet 1418.0, ist {s26}"
+    assert hof_hj1 == 23.0 and hof_hj2 == 21.0, f"HOF 2027/28 erwartet 23.0/21.0, ist {hof_hj1}/{hof_hj2}"
+    assert p7_hj1 == 8.0 and p7_hj2 == 10.0, f"P_007 2027/28 erwartet 8.0/10.0, ist {p7_hj1}/{p7_hj2}"
     conn.commit()
     conn.close()
 

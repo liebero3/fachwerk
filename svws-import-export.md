@@ -11,11 +11,13 @@ Standard-Importweg für Fachwerk ist das **zweistufige, rein lesende** Auslesen 
 
 Dabei gelten drei strikte Regeln:
 
-1. **Zweistufiger Import über lokalen Extraktor (Datensparsamkeit durch Technik):** Eine vollständige SVWS-SQLite-Sicherung enthält alle Schüler-, Leistungs- und Zeugnisdaten sowie die Tabellen `Credentials` und `Benutzer` (Passwort-Hashes), weil diese im SVWS mit `setImportExport(true)` markiert sind. Deshalb wird **nie die gesamte SQLite-Sicherung in Fachwerk hochgeladen**. Stattdessen läuft dort, wo die Sicherung entsteht, ein kleiner **lokaler Extraktor** (`read-only`):
-   - Er prüft `Schema_Status` und bricht bei nicht unterstützten Revisionen mit klarer Meldung ab.
+1. **Zweistufiger Import über lokalen Extraktor (Datensparsamkeit durch Technik):** Eine vollständige SVWS-SQLite-Sicherung enthält alle Schüler-, Leistungs- und Zeugnisdaten sowie die Tabellen `Credentials` und `Benutzer` (Passwort-Hashes), weil diese im SVWS mit `setImportExport(true)` markiert sind. Deshalb wird **nie die gesamte SQLite-Sicherung in Fachwerk hochgeladen** (die Upload-Oberfläche weist rohe `.sqlite`-/`SQLite format 3`-Dateien bereits im Browser per Magic-Bytes-Prüfung ab). Stattdessen läuft dort, wo die Sicherung entsteht, ein kleiner **lokaler Extraktor** (`read-only`) – architektonisch mit austauschbarem SQLite-Adapter, sodass er sowohl per **CLI (`node:sqlite`)** als auch **rein lokal im Browser (SQLite-WASM)** ohne Installation auf gehärteten Windows-/Citrix-Arbeitsplätzen laufen kann:
+   - Er prüft die tatsächlich vorhandenen Tabellen und Spalten (Schema-Fähigkeitsprüfung statt starrer Revisions-Sperre) sowie `Schema_Status` und bricht bei fehlenden Pflichtspalten mit klarer Meldung ab.
    - Er liest `Credentials`, `Benutzer` und sensible Schüler-Einzeldaten **nie**.
+   - Er ordnet die amtlichen Mehr-/Minderleistungs-Schlüssel (100–380) bereits **im Extraktor** den Summenfeldern zu, sodass keine Einzelgründe das Importpaket erreichen.
    - Er führt die Jahrgangs-Zählung und die Deduplizierung von `SchuelerLeistungsdaten` (Abschnitt 4) bereits lokal durch und gibt Schülerdaten ausschließlich als aggregierte Zahlen je Klasse, Kurs und Fach aus.
-   - Er erzeugt ein schmales, mit Prüfsumme versehenes **Importpaket** (nur die unten gelisteten Tabellen und Spalten); ausschließlich dieses Paket wird in Fachwerk hochgeladen.
+   - Er bietet zusätzlich einen **Diagnosemodus ohne Personenbezug** (nur Tabellen-, Revisions-, Summen- und Datenqualitäts-Zählung), um vor der rechtlichen Freigabe die Datenlage einer Schule gefahrlos zu prüfen.
+   - Er erzeugt ein schmales, mit Prüfsumme versehenes **Importpaket (`fachwerk-import.v1.json`)** (nur die unten gelisteten aggregierten Felder); ausschließlich dieses Paket wird in Fachwerk hochgeladen.
 2. **Keine stillschweigenden Überschreibungen:** Fachwerk prüft das Importpaket zuerst gegen den aktuellen Bestand (Prüfliste, Abschnitt 5), bevor Änderungen übernommen werden.
 3. **Kein Rückspielen einer SQLite-Datei in den SVWS:** `DataSQLite.importSQLite` im SVWS überschreibt beim Import das **vollständige** Schul-Datenbankschema (Kommentar Z. 197–198: „geht der ursprüngliche Inhalt des Ziel-Schemas verloren“). Ein Zurückschreiben über SQLite ist deshalb zu gefährlich und **ausdrücklich ausgeschlossen**.
 
@@ -47,13 +49,14 @@ Um die tatsächlichen Rückwege in die Schulverwaltung und Stundenplanung sauber
 
 Alle unten genutzten fachlichen Tabellen tragen im Quelltext `setImportExport(true)` und sind regulärer Bestandteil jeder SVWS-SQLite-Sicherung. Ausnahme ist `Schema_Status`: Sie ist mit `setImportExport(false)` markiert, wird aber beim SQLite-Export dennoch mitgeschrieben, sodass Schritt 0 zuverlässig greift.
 
-### Schritt 0: Datei-, Revisions- und Abschnittsprüfung (im lokalen Extraktor)
+### Schritt 0: Datei-, Spalten- und Abschnittsprüfung (im lokalen Extraktor)
 
-1. Ist die Sicherung ein ZIP-Archiv (Magic Bytes `PK..`), wird die enthaltene `.sqlite`-Datei temporär entpackt und schreibgeschützt (`read-only`) geöffnet.
-2. Aus `Schema_Status` werden `Revision` und `IsTainted` gelesen:
-   - Bei `Revision < 45`: Warnung (veraltete Lehramts-Tabellen; Fallback auf `LehrerLehramt*` nur nach Bestätigung).
-   - **Profil-Erkennung:** Das optionale **UV-Profil** wird nur angeboten, wenn die Schema-Revision die jeweiligen `UV_*`-Tabellen führt (mindestens `REV_48`/`50`, für vollständige UV-Tabellen `REV_66`) und `UV_Planungsabschnitte` / `UV_Lerngruppen` tatsächlich gefüllt sind.
+1. Ist die Sicherung ein ZIP-Archiv (Magic Bytes `PK..`), wird die enthaltene `.sqlite`-Datei temporär entpackt (mit sicherem Aufräumen auch bei Abbruch) und strikt schreibgeschützt (`read-only` / `immutable=1`) geöffnet; in der Browser-WASM-Variante geschieht dies vollständig im Arbeitsspeicher ohne Hochladen der Rohdatei.
+2. Aus `Schema_Status` werden `Revision` und `IsTainted` informativ gelesen; maßgeblich für die Kompatibilität ist die **Prüfung der tatsächlich benötigten Tabellen und Spalten** (`PRAGMA table_info`):
+   - Fehlen neuere Lehramts-Tabellen (`LehrerPersonaldatenLehramt*`), wird nur nach Bestätigung auf die älteren Tabellen zurückgefallen.
+   - **Profil-Erkennung:** Das optionale **UV-Profil** wird angeboten, sobald die benötigten `UV_*`-Tabellen vorhanden und tatsächlich gefüllt sind.
 3. Aus `Schuljahresabschnitte` (`ID`, `Jahr`, `Abschnitt`) wird der Zielabschnitt gewählt (Vorbelegung: neuester Abschnitt mit Lehrereinsatz) und dem Ziel-`planstand` (`halbjahr`) in Fachwerk zugeordnet.
+4. **Abweisungs- und Idempotenzregeln beim Upload in Fachwerk:** Ein Paket einer anderen Schulnummer oder einer unbekannten Hauptversion wird abgewiesen; bei einem Paket mit älterem Stand als dem zuletzt eingelesenen erscheint eine Warnung; ein unverändertes Paket meldet „keine Änderungen“. Vor dem Hochladen zeigt die Seite die Kopfdaten (Zählung und Diagnose) des Pakets.
 
 ### Schritte 1 bis 8: Lesereihenfolge nach Fremdschlüssel-Abhängigkeiten
 
@@ -126,16 +129,18 @@ Unterricht im Klassenverband (ohne Kurs) steht in SchILD/SVWS nicht in `Kurse`, 
 
 ## 5. Prüfliste (Diff vor Übernahme) und Summenprobe gegen Detailtabellen
 
-Ein Import schreibt niemals stillschweigend in den Bestand. Zuerst rechnet Fachwerk einen vollständigen **Vergleich (Diff)** und legt eine **Prüfliste** in fünf Kategorien vor:
+Ein Import schreibt niemals stillschweigend in den Bestand. Zuerst legt Fachwerk einen automatischen Sicherungspunkt (`VACUUM INTO`) vor der Übernahme an, rechnet einen vollständigen **Vergleich (Diff)** und gliedert die **Prüfliste** ohne Scheinfragen in **drei Handlungsarten**:
 
-1. **Neue Einträge:** neue Personen, neue Fächer, neue Funktionen aus `K_Schulfunktionen`, neue Lerngruppen.
-2. **Geänderte Verwaltungsdaten:** geänderte Pflichtstunden/Ermäßigungen/Abwesenheiten, neue Lehrbefähigungen, geänderte Einsatzstatus, weggefallene Personen (`DatumAbgang` gesetzt).
-3. **Abgleich mit geplanten Zeilen (inkl. Übergang `Planung` → `gültig`):** Entspricht eine geplante Zeile (`zeilenart = geplant`) dem Import inhaltlich, wird sie beim Übergang auf „gültig“ automatisch als `importiert` bestätigt. Nur **echte Abweichungen** zwischen Planung und Import landen auf der Prüfliste – geplante Zeilen werden nie stillschweigend überschrieben.
-4. **Manuell zuzuordnende Anrechnungen und Sonderfälle:** gebündelte oder geänderte `LehrerAnrechnung`-Zeilen, Schlüssel mit Prüflisten-Markierung (z. B. 160/360/240/260/300/370), unklare `KlassenLehrer.Reihenfolge`, fremde `Kurse.SchulNr`, `EpochU = '+'`.
-5. **Datenqualitäts-Warnungen:** uneinheitliche oder fehlende (`0`/`NULL`) Wochenstunden, `Fachlehrer_ID IS NULL`, Kopplungsverdacht, veraltete SVWS-Revision (`< 45`), doppelte Kürzel.
+| Handlungsart | Inhalt | Bedienung |
+| --- | --- | --- |
+| **1. Zur Kenntnis** | Neue Personen, Fächer und SVWS-Funktionen, geänderte Pflichtstunden/Ermäßigungen/Abwesenheiten, neue Lehrbefähigungen, vollzogene Abgänge | Lesen und gesammelt bestätigen (der SVWS ist führend – kein irreführender „Übernehmen“-Knopf je Einzelzeile). Beim Erstimport erscheint statt hunderter Zeilen eine kompakte Zusammenfassung mit Stichproben. |
+| **2. Zu entscheiden** | Echte Abweichungen gegenüber geplanten Zeilen (beim Übergang `Planung` → `gültig` und bei der Rückkontrolle), Zuordnung gebündelter `LehrerAnrechnung`-Zeilen auf Aufgaben, Schlüssel mit Prüflisten-Markierung (160/360/240/260/300/370), unklare `KlassenLehrer.Reihenfolge`, fremde `Kurse.SchulNr`, `EpochU = '+'`, nicht automatisch zugeordnete Lerngruppen | Je Eintrag eine gezielte Antwort (inkl. manueller Zuordnung geplanter zu eingelesenen Lerngruppen). **Entscheidungen werden gemerkt** (z. B. Anrechnungs-Aufteilung, erlaubter Kopplungsverdacht) und beim nächsten Import als „wie beim letzten Mal“ vorbelegt. |
+| **3. Im SVWS zu berichtigen** | Uneinheitliche oder fehlende (`0`/`NULL`) Wochenstunden, `Fachlehrer_ID IS NULL`, unbestätigter Kopplungsverdacht, doppelte Kürzel | Druckbare Berichtigungsliste für das Sekretariat; der nächste Import hakt behobene Punkte automatisch ab. |
 
-**Automatische Summenprobe nach Übernahme (gegen Detailtabellen):**  
-Im SVWS-Quelltext wird `LehrerAbschnittsdaten.UnterrichtsStd` nicht fortgeschrieben, und auch `AnrechnungStd`, `EntlastungStd` und `MehrleistungStd` sind Altfelder aus SchILD 2 ohne Gewähr auf Aktualität. Die verbindliche Summenprobe vergleicht deshalb gegen die **Detailtabellen aus dem Importpaket**:
+**Zwischenstand und Rückkontrolle als ein Vorgang:** Ein Import-Entwurf lässt sich jederzeit unterbrechen (erscheint im Lagebild als begonnener Vorgang) und bis zur endgültigen Übernahme verwerfen. Der erste Import des neuen Schuljahrs (`Planung` → `gültig`) und die **Rückkontrolle** gegen die festgeschriebene Unterrichtsverteilung nutzen **dieselbe Vergleichsoberfläche** (inkl. optionalem nicht-schreibendem Rückkontroll-Modus): Inhaltlich deckungsgleiche Zeilen werden automatisch bestätigt; die festgeschriebene UV-Entscheidung bleibt als unveränderter Vergleichsstand erhalten, während das eingelesene SVWS-Ist die gültigen Zeilen speist.
+
+**Automatische Summenprobe *vor* der Übernahme (gegen Detailtabellen):**  
+Im SVWS-Quelltext wird `LehrerAbschnittsdaten.UnterrichtsStd` nicht fortgeschrieben, und auch `AnrechnungStd`, `EntlastungStd` und `MehrleistungStd` sind Altfelder aus SchILD 2 ohne Gewähr auf Aktualität. Die verbindliche Summenprobe läuft daher **vor** dem Schreiben gegen die **Detailtabellen aus dem Importpaket**:
 
 - Summe der übernommenen `zuteilung.deputat_stunden` (inkl. Doppelbesetzung) gegen die Summe aus `Kurse.WochenstdKL` + `KursLehrer.Anteil` + deduplizierten `SchuelerLeistungsdaten`,
 - Summe der zugeordneten `einsatz.anrechnungsstunden` gegen `Σ LehrerAnrechnung.AnrechnungStd` (abzüglich Schlüssel 945),

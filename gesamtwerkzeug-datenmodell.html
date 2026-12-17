@@ -38,7 +38,6 @@ erDiagram
     AUFGABE ||--o{ EINSATZ : &quot;wird getragen von&quot;
     PERSON ||--o{ FACHRAHMEN : &quot;bringt je Fach ein&quot;
     LERNGRUPPE |o--o{ LERNGRUPPE : &quot;ist Vorgaenger von&quot;
-    LERNGRUPPE |o--o{ LERNGRUPPE : &quot;ist Basis-Lerngruppe von&quot;
     LERNGRUPPE ||--o{ ZUTEILUNG : &quot;wird unterrichtet von&quot;
     PERSON ||--o{ ZUTEILUNG : &quot;unterrichtet&quot;
     PERSON ||--o{ WUNSCH : &quot;will&quot;
@@ -48,7 +47,7 @@ erDiagram
     PERSON ||--o{ VEREINBARUNG : &quot;hat vereinbart&quot;
     AUFGABE ||--o{ VEREINBARUNG : &quot;ist Gegenstand von&quot;
 </pre><div id="err"></div></div>
-<p class="hint">Datenmodell des Hauptentwurfs (alle 22 Tabellen inkl. 5 Selbstbezügen), Stand 17. Dezember 2026. Quelle ist der Mermaid-Block in Abschnitt 2.1. Hinweis: Lädt Mermaid über CDN (für Offline-Betrieb im Verwaltungsnetz wird in B5 eine lokale Einbettung bzw. statische SVG vorgesehen).</p>
+<p class="hint">Datenmodell des Hauptentwurfs (alle 22 Tabellen inkl. 4 Selbstbezügen), Stand 17. Dezember 2026. Quelle ist der Mermaid-Block in Abschnitt 2.1. Hinweis: Lädt Mermaid über CDN (für Offline-Betrieb im Verwaltungsnetz wird in B5 eine lokale Einbettung bzw. statische SVG vorgesehen).</p>
 <script type="module">
 import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
 mermaid.initialize({startOnLoad:false,theme:'neutral',securityLevel:'strict',er:{useMaxWidth:true}});

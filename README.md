@@ -73,8 +73,8 @@ Einschätzungen über Personen, etwa zu Kompetenz oder Engagement, speichert das
 
 Erledigt sind die gesamte Konzeptphase (4. Fassung samt unabhängigen Kritiken und Praxisabgleich), die Kurzfassung auf einer Seite (`gesamtwerkzeug-kurzfassung.md`), das UI/UX-Konzept samt Skizzen, die SVWS-Import-/Exportspezifikation, der synthetische Musterschul-Datensatz sowie der Umsetzungsplan (`umsetzungsplan.md`). Als Nächstes folgen:
 
-1. Auf Auftrag: Start von **Stufe 0** (Schemabeschreibung, lokaler Extraktor, Kern-Grundgerüst auf reinen Testdaten mit Next.js/React/TypeScript/SQLite unter EUPL-1.2).
-2. Erst nach Klärung von Datenschutz und Mitbestimmung (`D`): schrittweiser Probelauf mit echten Daten.
+1. Auf Auftrag: Start von **Stufe 0** als dünner Durchstich (Drizzle-/Zod-Schema, CLI-/Browser-WASM-Extraktor, erste echte Sichten auf reinen Testdaten mit Next.js/React/TypeScript/SQLite/Better Auth unter EUPL-1.2).
+2. Parallel zu Stufe 0: Klärung **D1** (Datenschutz/Mitbestimmung für Verwaltungsdaten Klasse 1) für Stufen 1–3; später **D2** vor dem Lehrkräfte-Eingabeteil (Stufe 4).
 
 Die ausführliche Liste steht in `ROADMAP.md`. Dort steht auch, welche Stellen des Plans noch nicht ausreichend geprüft sind.
 

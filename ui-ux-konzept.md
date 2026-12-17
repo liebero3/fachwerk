@@ -1,57 +1,58 @@
 # Fachwerk: Usability- und UI/UX-Konzept (Seitenplan und Abläufe)
 
-**Status:** Konzeptentwurf zu Roadmap-Schritt B2 (bereinigt nach A4 und unabhängigem Review vor B5), Stand 17. Dezember 2026. Grundlage ist die vierte Fassung des Hauptentwurfs (`gesamtwerkzeug-hauptentwurf.md`). Die zugehörigen interaktiven Wireframe-Mockups in `ui-ux-mockups.html` zeigen den ersten B2-Stand (vor A4 und Review-Bereinigung) und werden zu Beginn von B5 nachgezogen; sie nutzen ausschließlich die erfundenen Beispieldaten aus Abschnitt 3.
+**Status:** Konzeptentwurf zu Roadmap-Schritt B2 (bereinigt nach A4, Review und Dreier-Diskussion vor Stufe 0), Stand 17. Dezember 2026. Grundlage sind der Hauptentwurf (`gesamtwerkzeug-hauptentwurf.md`) und der Umsetzungsplan (`umsetzungsplan.md`). Die frühen Wireframe-Skizzen in `ui-ux-mockups.html` zeigen den ersten B2-Stand (vor A4 und vor dieser Überarbeitung); sie werden bewusst nicht doppelt nachgezogen, sondern in Stufe 0 direkt durch die echte Anwendung abgelöst.
 
-Das Konzept beschreibt Informationsarchitektur, Rollen-Einstiege, Arbeitsabläufe und Bedienlogik mit dem Ziel maximaler Alltagstauglichkeit (Usability). Visuelles Design, Farben und technische Komponentenbibliothek sind bewusst nachrangig.
+Das Konzept beschreibt Informationsarchitektur, mentale Modelle, Rollen-Einstiege, Arbeitsabläufe und Fehlervermeidung mit dem Ziel maximaler Alltagstauglichkeit (Usability). Visuelles Design, Farben und Komponentenbibliothek sind bewusst nachrangig.
 
 ---
 
 ## 1. Sechs Usability-Leitprinzipien
 
 1. **Arbeitsräume nach Aufgaben, nicht nach Datenbanktabellen.**  
-   Das Datenmodell hat 22 Tabellen, und Abschnitt 4 nennt 26 Fragen der Schulleitung. Eine Oberfläche mit 22 Menüpunkten überfordert im Schulalltag. Fachwerk bündelt alle Sichten in **fünf klare Arbeitsräume** für die Schulleitung, **eine reduzierte Startseite** für Lehrkräfte und **eine fokussierte Arbeitsliste** für das Sekretariat.
-2. **Dauerhafte, unübersehbare Zeit- und Planstand-Orientierung.**  
-   Die häufigste Fehlbedienung in Planungssoftware ist das Arbeiten im falschen Schuljahr oder in der falschen Variante. Eine feste Kontextzeile ganz oben zeigt jederzeit:
-   - das gewählte Halbjahr und den Planstand mit eindeutiger Status-Markierung (**Gültig** gesperrt · **Planung** bearbeitbar · **Variante** klar als Arbeitsstand markiert),
-   - bei einer aktiven Variante eine durchgehende Aktionsleiste (*„Arbeitsvariante – zählt noch nicht · [Mit Hauptplan vergleichen] [Zum Hauptplan machen] [Verwerfen]“*),
-   - eine **globale Schnellsuche (`Strg+K`)** über Kürzel, Namen, Fächer, Aufgaben und Lerngruppen.
-3. **Ausnahmen zuerst, Details bei Bedarf (Progressive Disclosure).**  
-   Bei 80 Lehrkräften und rund 100 Aufgaben erschlägt eine unsortierte Vollansicht sofort. Jede Übersicht sortiert **Konflikte, Lücken, fachfremde Stunden und ablaufende Fristen nach oben** und bietet Ein-Klick-Filter-Chips (etwa *„Nur Konflikte“*, *„Allein besetzt“*, *„Abgang < 2 Jahre“*). Unauffällige Zeilen bleiben ruhig im Hintergrund.
+   Das Datenmodell hat 22 fachliche Tabellen, und Abschnitt 4 nennt 26 Fragen der Schulleitung. Fachwerk bündelt alle Sichten in **fünf klare Arbeitsräume** für die Schulleitung, **eine reduzierte Startseite** für Lehrkräfte und **zwei fokussierte Arbeitslisten** für das Sekretariat. Nicht eingeführte Bausteine (insbesondere Selbstauskunft und Vereinbarungen) bleiben über die Schuleinstellungen vollständig ausgeblendet, statt dauerhaft „keine Angabe“ zu zeigen.
+2. **Dauerhafte, unübersehbare Zeit- und Planstand-Orientierung (in der URL).**  
+   Die häufigste Fehlbedienung in Planungssoftware ist das Arbeiten im falschen Schuljahr, Halbjahr oder in einer vergessenen Variante. Eine feste Kontextzeile ganz oben trennt **zwei unabhängige Wähler** und verankert beide in der Seitenadresse (URL), sodass mehrere Browser-Tabs parallel sicher funktionieren und niemals stille Kontextwechsel passieren:
+   - **Zeitraum-Wähler:** Schuljahr mit explizitem Halbjahres-Schalter **`[1. HJ]` / `[2. HJ]`** innerhalb des gekoppelten Jahrespaars und klarer Status-Kennzeichnung (**Planung** bearbeitbar · **Gültig**: nur SVWS-geführte Zeilen gesperrt, Werkzeug-Aufgaben bleiben bearbeitbar · **Abgeschlossen**: deutliche Archiv-Hinweiszeile, vollständig schreibgeschützt).
+   - **Stand-Wähler:** `Hauptplan` oder benannte `Variante` (Varianten existieren nur für `Planung`, nie für `gültig`). Bei aktiver Variante erscheint eine durchgehende Aktionsleiste über alle Arbeitsräume (*„Arbeitsvariante – zählt noch nicht · [Mit Hauptplan vergleichen] [Änderungen übernehmen] [Verwerfen]“*); globale Stammdaten-Änderungen (Personen, Kataloge) sind in einer Variante gesperrt bzw. klar vom Hauptplan getrennt.
+   - **Globale Schnellsuche (`Strg+K`)** über Kürzel, Namen, Fächer, Aufgaben und Lerngruppen.
+3. **Ausnahmen zuerst, echte Einheiten statt leerer Matrizen.**  
+   Bei 80 Lehrkräften und 20 Fächern erschlägt eine unsortierte Vollansicht ebenso wie eine zu 91 % leere 80×20-Kreuztabelle. Übersichten ordnen **Blocker, Lücken, fachfremde Stunden und ablaufende Fristen nach oben**, nutzen konfigurierbare Toleranzen und den Zustand **„geklärt, bleibt so“** gegen Alarm-Müdigkeit und arbeiten immer auf der fachlich richtigen Entscheidungseinheit (in der Unterrichtsverteilung ist das die **Lerngruppe**, nie eine isolierte Fachsumme).
 4. **Zwei-Wege-Quervernetzung ohne Kontextverlust.**  
-   Jede Person, jede Aufgabe und jedes Fach ist überall klickbar. Detailansichten (etwa ein Personenblatt aus dem UV-Abgleich heraus oder eine Abgangsvorschau aus der Fachbilanz) öffnen sich zunächst in einer **Detail-Schublade am rechten Rand** statt die aktuelle Arbeitstabelle wegzunavigieren. Ein weiterer Klick wechselt bei Bedarf in die Vollansicht.
+   Jede Person, jede Aufgabe, jedes Fach und jede Lerngruppe ist überall klickbar. Detailansichten öffnen sich zunächst in einer **Detail-Schublade am rechten Rand**, ohne die Arbeitstabelle wegzunavigieren; ein weiterer Klick wechselt bei Bedarf in die Vollansicht.
 5. **Ehrliche Datenherkunft und Unsicherheit sichtbar machen.**  
-   - **Quelle:** Importierte SVWS-Zeilen tragen ein dezentes Kennzeichen (`SVWS`, im gültigen Plan gesperrt), eigene Einträge sind als `Geplant` bzw. `Manuell` markiert.
-   - **Sicherheit:** Rechnerische Abgänge sind visuell klar von angekündigten/feststehenden getrennt; mehrjährige Oberstufen-Prognosen zeigen immer den **Ganzkurs-Korridor** neben dem proportionalen Rechenwert.
-   - **Schutzklassen:** Klasse 2 (Selbstauskunft/Wünsche) und Klasse 3 (Vereinbarungen) stehen in optisch abgesetzten Bereichen mit sichtbarer Angabe, wer sie lesen darf.
-6. **Übersicht statt Automatik.**  
-   Es gibt keine „Auto-Verteilen“-Knöpfe und keine Eignungs-Rankings. Stattdessen reagiert die Oberfläche bei jeder erwogenen Änderung sofort mit einer **Live-Nebenwirkungsanzeige** (*„Wenn NOW +4 Std. Chemie übernimmt: Chemie 0 fachfremd, Englisch −4 Std., Saldo NOW unverändert“*).
+   - **Quelle & Stand:** Importierte SVWS-Zeilen tragen ein dezentes Kennzeichen (`SVWS`), eigene Einträge sind als `Geplant` bzw. `Manuell` markiert. Im Lehrkräfte-Portal steht immer der exakte Datenstand und Übertragungsstatus.
+   - **Sicherheit:** Rechnerische Abgänge sind klar von angekündigten/feststehenden getrennt; mehrjährige Oberstufen-Prognosen zeigen immer den **Ganzkurs-Korridor** neben dem proportionalen Rechenwert.
+   - **Schutzklassen:** Klasse 2 (Selbstauskunft/Wünsche) und Klasse 3 (Vereinbarungen) stehen in klar abgesetzten Bereichen mit sichtbarer Angabe, wer sie lesen darf.
+6. **Übersicht statt Automatik, angstfreies Ändern.**  
+   Es gibt keine „Auto-Verteilen“-Knöpfe und keine Eignungs-Rankings. Stattdessen zeigt jede erwogene Umbesetzung sofort eine **Zwei-Seiten-Live-Wirkung** (abgebende und aufnehmende Person, gelöste und neu entstehende offene Punkte). Änderungen speichern sofort mit **Rückgängig (`Strg+Z`)**, benannten Sicherungspunkten („vor Gespräch mit Fachschaft Mathematik“) und dem direkten Weg *„Ab hier als Variante testen“*.
 
 ---
 
-## 2. Rollen-Einstiege (geteilte Netzarchitektur & offenes OIDC)
+## 2. Rollen-Einstiege (geteilte Netzarchitektur & Better Auth)
 
-Netz-Erreichbarkeit und Anmeldung sind bewusst getrennt: Der **Kern** (Schulleitung, Stellvertretung, Sekretariat) läuft abgeschirmt im **Verwaltungsnetz**. Für Lehrkräfte läuft außerhalb ein **schlanker Eingabeteil** nach dem Muster des externen Notenmanagers (Austausch über schmale, verschlüsselte Pakete). Die Anmeldung erfolgt über eine erweiterbare OpenID-Connect-Schnittstelle (OIDC, zum Beispiel Keycloak als erster Provider). Die Rolle steuert nicht nur Zugriffsrechte, sondern auch die **Navigationskomplexität** – niemand sieht Menüpunkte, die er nicht braucht:
+Netz-Erreichbarkeit und Anmeldung sind strikt getrennt: Der **Kern** (Schulleitung, Stellvertretung, Sekretariat) läuft abgeschirmt im **Verwaltungsnetz** (Anmeldung über Better Auth mit lokalem 2FA/TOTP oder – sofern erreichbar – OIDC). Für Lehrkräfte läuft ab Stufe 4 außerhalb ein **schlanker Eingabeteil** nach dem Muster des externen Notenmanagers mit erweiterbarer **OIDC-Anbindung** (z. B. Keycloak) und verschlüsseltem Paketaustausch. Vor Stufe 4 übernimmt das **Druck-Personenblatt** (Schutzklasse 1) die stille Kontrolle zu Schuljahresbeginn.
 
 | Rolle | Einstieg nach Anmeldung | Sichtbare Bereiche | Schreibrechte |
 | --- | --- | --- | --- |
 | **Schulleitung / Stellvertretung** *(im Verwaltungsnetz)* | **Lagebild** | Alle 5 Arbeitsräume + Systembereich (SVWS-Importpaket, Stundentafel/Kataloge, Einstellungen) | Alles außer Klasse 2 (Wünsche/Selbstauskunft sind schreibgeschützt für die SL); Klasse 3 nur gemeinsam bestätigt |
-| **Lehrkraft** *(ausgelagerter OIDC-Eingabeteil)* | **Mein Personenblatt** (kein Schulleitungsmenü) | Genau 1 Arbeitsbereich mit 3 klaren Karten: *Daten prüfen*, *Meine Einsätze & Aufgaben*, *Meine Wünsche & Kenntnisse* | Eigene Wünsche (`wunsch` inkl. Sichtbarkeits-Schalter je Eintrag), eigene selbst gemeldete Kenntnisse, Bestätigung gemeinsamer Vereinbarungen, Korrekturhinweis bei fehlerhaften Stammdaten |
-| **Sekretariat** *(im Verwaltungsnetz)* | **Nachweise & Fristen** | Fokussierte Arbeitsliste für Zertifikate/Pflichtnachweise und – sofern von der Schulleitung delegiert (Abschnitt 7.3) – Vertragsdaten externer Beschäftigter (kein Zugriff auf Wünsche, Vereinbarungen oder Varianten) | Pflichtnachweise (`person_qualifikation` mit Ablaufdatum), optional Vertragsdaten von Personal anderer Träger |
+| **Stundenplanung** *(optional, falls nicht Stellvertretung)* | **UV-Abgleich (lesend)** | Nur Lesezugriff auf Unterrichtsverteilung & Exportlisten (keine Wünsche, Vereinbarungen oder GVP-Entwürfe) | Nur Klärungsnotizen an betroffenen Lerngruppen (oder rein über Dateiaustausch) |
+| **Sekretariat** *(im Verwaltungsnetz)* | **Sekretariat (2 Reiter)** | Genau **2 Arbeitslisten**: (1) *Nachweise & Fristen* (mit Handlung „neuen Nachweis eintragen“ statt „Verlängern“) und (2) *Im SVWS zu berichtigen* (druckbare Datenqualitäts-Liste aus dem Import) sowie optional Vertragsdaten externer Beschäftigter | Pflichtnachweise (`person_qualifikation` mit Bescheinigungsdatum), Abhaken von Berichtigungshinweisen, optional Vertragsdaten Personal anderer Träger |
+| **Lehrkraft** *(ausgelagerter OIDC-Eingabeteil, ab Stufe 4)* | **Mein Personenblatt** (kein Schulleitungsmenü) | Genau 1 Arbeitsbereich mit sichtbarem **Datenstand** und 3 klaren Karten: *Daten prüfen* (inkl. 4-Stationen-Rückmeldung), *Meine Einsätze & Aufgaben*, *Meine Wünsche & Kenntnisse* | Eigene Wünsche (`wunsch` mit Radio-Auswahl für Sichtbarkeit, echte Löschung bei Rückzug), selbst gemeldete Kenntnisse, Bestätigung gemeinsamer Vereinbarungen, Meldung von Unstimmigkeiten |
 
-Fachschaften benötigen im Standardbetrieb **keine eigene Rolle und kein Schreibrecht** in Fachwerk: Ihre Vorschläge werden über strukturierte Vorlagen/Formulare eingeholt und von der Schulleitung importiert.
+Fachschaften benötigen im Standardbetrieb **keine eigene Rolle und kein Schreibrecht** in Fachwerk: Ihre Vorschläge werden über Vorlagen (Druck + Erfassungsraster bzw. Excel) eingeholt und von der Schulleitung erfasst bzw. eingelesen.
 
 ---
 
 ## 3. Seitenplan: Zuordnung aller 26 Sichten (Abschnitt 4) zu den 5 Arbeitsräumen
 
-| Arbeitsraum | Enthaltene Sichten aus Abschnitt 4 | Hauptaufgabe im Schuljahr |
+| Arbeitsraum | Unteransichten & enthaltene Sichten aus Abschnitt 4 | Hauptaufgabe & Ausbaustufe |
 | --- | --- | --- |
-| **1. Lagebild** *(Startseite)* | Offene Punkte, Wechsel im Halbjahr, komprimierte Ampel-Einstiege in Fachversorgung, kritische Aufgaben, Fristen und UV-Fortschritt | Schneller Überblick bei jedem Login („Was steht bis zum nächsten Termin an?“) |
-| **2. Unterrichtsverteilung** | Lerngruppen & 📌-Vorbelegungen, optionaler Fachrahmen / Fachangebot, Fachschaftsstatus (Formulare & Import), fächerübergreifender Abgleich (Konflikte + Gesamtmatrix inkl. Epochen, Klassenleitungen, Schienen), Wunschbilanz & Vergleich Vorbelegung / Vorschlag / Entscheidung, Export | Geführter 5-Schritte-Prozess im Frühjahr/Frühsommer (Hauptzweck 1) |
-| **3. Fächer & Vorschau** | Fachbilanz je Planstand, Fachpotenzial, Variantenvergleich (Umbesetzungen), Vorschau (2–5 Jahre nach Abgangssicherheit + aufrückende Jahrgänge), Mehrjahres-Zügigkeitsvorschau nach Prognoseszenario mit Ganzkurs-Korridor, Grundlagen der Ausschreibung (Fach-Teil) | Laufende Fachkontrolle und mittel-/langfristige Personalplanung (Hauptzweck 2) |
-| **4. Aufgaben & GVP** | Aufgabenkatalog & Geschäftsverteilungsplan, Aufgabenblatt (mit Reserve & Wünschen), Ein-Personen-Aufgaben (4 Zustände), Anrechnungsbilanz je Topf, Schulprogramm-Deckung, Fristenliste (Pflichtnachweise, Wahlämter, Verträge), Abgleich rechtliche Prüfliste, Fortbildungsbedarf | Übersicht und Absicherung aller Aufgaben außerhalb des Unterrichts |
-| **5. Kollegium** | Kollegiumsliste (erzeugtes Personaltableau), Personenblatt (erzeugtes Portfolio inkl. Einsatzgeschichte, Wünsche, Vereinbarungen, Planungshinweis), Abgangsvorschau je Person, Liste befristeter Kapazität, Belastungsbilanz, ungenutzte Qualifikationen, Wunsch-Bedarf-Abgleich, Liste der Gesprächsanlässe | Personalüberblick, Übergaben und Gesprächsvorbereitung |
-| **System** *(dezent im Menüfuß)* | SVWS-Import (schmales Paket des lokalen Extraktors mit Diff-Prüfliste und Summenprobe), Stundentafel & Jahrgangsgerüst, Prognoseszenarien, Kataloge (`fach`, `qualifikation`), OIDC-/Paket-Einstellungen | 2–3× im Jahr beim Import und bei Stundentafel-Änderungen |
+| **1. Lagebild** *(Startseite)* | **Jahreslauf & begonnene Vorgänge** (z. B. pausierter Import-Entwurf, Erststart-Checkliste bei leerem Bestand), Offene Punkte, Wechsel im Halbjahr, Fachampel, kritische Aufgaben, UV-Fortschritt | Schneller Überblick bei jedem Login (*„Was steht an? Wo war ich stehen geblieben?“*) – ab Stufe 1a |
+| **2. Unterrichtsverteilung** | Geführter **6-Schritte-Prozess**: (1) Ausgangslage des Planjahrs (inkl. Platzhalter-Stellen), (2) Lerngruppen & 📌-Vorbelegungen (optional Fachrahmen), (3) Vorlagen ausgeben, (4) Rückläufe erfassen/einlesen, (5) Abgleich mit **4 Sichten** (*Offene Punkte*, *Tafel Klassen × Fächer*, *Kursliste*, *Lehrkräfte mit Saldo*), (6) schrittweise festschreiben, `uv_fassung` & Export (Übergabeliste, Einsatzmitteilung, Klassenübersicht, optional `GPU002.txt`) | Jährliche Unterrichtsverteilung im Frühjahr/Frühsommer (Hauptzweck 1) – Stufe 2 |
+| **3. Fächer & Vorschau** | **Schulweite Fächer-Übersicht** (links) + Fachdetails: Fachbilanz & Fachpotenzial, Mehrjahres-Vorschau (2–7 Jahre nach Abgangssicherheit + Prognoseszenarien + Ganzkurs-Korridor), **gemeinsame Grundlagen der Ausschreibung** (Fach + Aufgaben), Zugriff auf den kontextübergreifenden Variantenvergleich | Laufende Fachkontrolle und mittel-/langfristige Personalplanung (Hauptzweck 2) – Stufe 1a/1b |
+| **4. Aufgaben & GVP** | **Hierarchischer GVP-Baum** (inkl. `NN`-Rückfallzuständigkeit), Aufgabenblatt (Reserve & Wünsche), Kompakttabelle Klassenleitungen, Ein-Personen-Aufgaben (4 Zustände), Anrechnungsbilanz je Topf, Schulprogramm-Deckung, Fristenliste, rechtliche Prüfliste, Fortbildungsbedarf, **GVP-Ausgabe (3 Profile) & `gvp_fassung`** | Übersicht, rechtliche Absicherung und direkter Geschäftsverteilungsplan – Stufe 3 |
+| **5. Kollegium** | Genau **3 klare Unteransichten** statt versteckter Einzelsichten: (1) *Kollegiumsliste, Befristungen & Wechsel im Halbjahr* (erzeugtes Personaltableau + Personenblatt inkl. Druck + Abgangsvorschau), (2) *Belastungsbilanz & ungenutzte Qualifikationen*, (3) *Gesprächsanlässe & Wunsch-Bedarf-Abgleich* | Personalüberblick, Übergaben und Gesprächsvorbereitung – Basis (1) in Stufe 1a/1b, (2)–(3) in Stufe 3/4 |
+| **System** *(dezent im Menüfuß)* | SVWS-Import-Assistent (Importpaket, Übergang `Planung → gültig`, Rückkontrolle), Stundentafel & Jahrgangsgerüst, Prognoseszenarien, Kataloge (`fach`, `qualifikation`), Schuleinstellungen (Datenschutz-Schalter, Toleranzen, Korrekturgruppen-Regel), Sicherungspunkte, OIDC-/Paket-Steuerung | 2–3× im Jahr beim Import, bei Einrichtung und für Sicherungspunkte |
 
 ---
 
@@ -61,73 +62,102 @@ Fachschaften benötigen im Standardbetrieb **keine eigene Rolle und kein Schreib
 
 Verzichtet bewusst auf dekorative Kennzahlen-Kacheln ohne Handlungsbezug. Zeigt vier handlungsorientierte Blöcke:
 
-1. **Nächste Entscheidungen & Fristen:** chronologisch sortierte Liste (ablaufende Nachweise, endende Wahlämter/Verträge, Wechsel im Halbjahr, fällige Vereinbarungen, angekündigte Abgänge) – jeder Eintrag springt direkt zur betroffenen Aufgabe oder Person.
-2. **Aktiver UV-Fortschritt** *(sichtbar während der Planungsphase)*: Fortschrittsbalken der Fachschafts-Rückläufe (z. B. *16 von 20 Fächern eingelesen*), Anzahl offener roter Konflikte, Direktlink *„Abgleich öffnen“*.
-3. **Fachampel (Ausnahmen zuerst):** Fächer mit Unterdeckung, fachfremdem Unterricht oder absehbarer Lücke im nächsten Planstand; Klick öffnet das Fach in *Fächer & Vorschau*.
-4. **Kritische Aufgaben außerhalb des Unterrichts:** Zähler-Chips für *Unbesetzt*, *Allein besetzt*, *Ohne Vertretung*, *Ohne zweite qualifizierte Person* mit den obersten 3–4 Fällen als Direktlinks.
+1. **Jahreslauf & begonnene Vorgänge:** Zeigt den aktuellen Stand im Schuljahreskalender sowie unterbrochene Arbeiten (z. B. *„SVWS-Import 2026/27-2: 4 von 9 Prüfpunkten offen – fortsetzen“*). Solange der Bestand noch leer ist, führt hier die **Erststart-Checkliste** (Abschnitt 4.7) durch die Einrichtung.
+2. **Nächste Entscheidungen & Fristen:** chronologisch sortierte Liste (ablaufende Nachweise, endende Wahlämter/Verträge, Wechsel im Halbjahr, fällige Vereinbarungen, angekündigte Abgänge, offene Rückmeldungen aus dem Kollegium) – jeder Eintrag springt direkt zur betroffenen Stelle.
+3. **Aktiver UV-Fortschritt** *(während der Planungsphase)*: Fortschritt der Fachschafts-Rückläufe (z. B. *16 von 20 Fächern eingelesen*), Zähler offener Blocker und zu entscheidender Punkte, Direktlink *„Abgleich öffnen“*.
+4. **Fachampel & kritische Aufgaben (Ausnahmen zuerst):** Fächer mit Unterdeckung, fachfremdem Unterricht oder absehbarer Lücke; ab Stufe 3 daneben Zähler-Chips für *Unbesetzt*, *Allein besetzt*, *Ohne Vertretung*, *Ohne 2. qualifizierte Person*.
 
-### 4.2 Unterrichtsverteilung: 5-Schritte-Stepper mit Formular-Workflow
+### 4.2 Unterrichtsverteilung: 6-Schritte-Stepper und neues Abgleich-Modell
 
-Die UV-Seite führt oben einen klaren **5-Schritte-Stepper**, zwischen dem jederzeit vor- und zurückgesprungen werden kann:
+Die UV-Seite führt oben einen klaren **6-Schritte-Stepper**, zwischen dem jederzeit vor- und zurückgesprungen werden kann:
 
-1. **Lerngruppen & Vorbelegungen:**  
-   Tabellenansicht nach Fach (Klassenverband automatisch aus Stundentafel/Gerüst erzeugt, Kurse ergänzt, gekoppeltes Jahrespaar `HJ1`/`HJ2` für Epochenfächer, Kooperationskurse markiert). Direkt in der Zeile setzt die Schulleitung per 📌-Schalter einzelne **Vorbelegungen** (etwa Hauptfach-Kontinuität 5–7 oder mangels Alternative). Optionaler Tab *„Fachrahmen (optional)“* bleibt im Standard leer und wird nur bei Bedarf für Engpassfächer geöffnet.
-2. **Fachschafts-Vorlagen ausgeben:**  
-   Übersicht aller Fächer mit Status (`Offen` · `Vorlage ausgegeben` · `Eingelesen` · `Entschieden`). Ein Klick erzeugt je Fach (oder als ZIP-Gesamtpaket) das strukturierte **Fachschafts-Formular** (enthält die zu belegenden Lerngruppen, markierte 📌-Vorbelegungen, Vorgänger-Lehrkraft, geplante Klassenleitung, Epochen-Halbjahr, optional Schiene und freigegebene Wünsche).
-3. **Rückläufe einlesen (Import-Prüfung):**  
-   Drag-&-Drop-Zone für zurückgesendete Fachschafts-Formulare. Vor dem Speichern zeigt eine kompakte **Vorschau**: erkannte Zuordnungen, fehlende/unbekannte Kürzel, noch offene Lerngruppen und geänderte Vorbelegungen. Ein Klick übernimmt den Stand in `zuteilung` (Ebene *Vorschlag der Fachschaft*).
-4. **Fächerübergreifender Abgleich (Herzstück):**  
-   Zwei umschaltbare Ansichten auf denselben Datenbestand:
-   - **Konfliktliste (Standardansicht):** Bündelt ausschließlich Abweichungen nach Schweregrad:
-     - 🔴 *Stundensoll verletzt* (z. B. `HOF`: Chemie 18 + Mathe 5 = 23 vs. Soll 21,5 → `+1,5`; bei Epochenfächern mit `HJ1 / HJ2 / Ø`),
-     - 🔴 *Offene Lerngruppen* ohne Lehrkraft,
-     - 🟠 *Fachfremde Zuteilung* (fehlende Lehrbefähigung für Fach oder Stufe),
-     - 🟡 *Hinweise* (doppelte Schiene, geplante Klassenleitung ohne Unterricht in ihrer Klasse, hohe Zahl an Korrekturgruppen als neutraler Zählhinweis, Abweichung über Toleranz eines optionalen Fachrahmens).
-   - **Gesamtmatrix (Lehrkräfte × Fächer):** Kreuztabelle mit Spalten für jedes Fach, Gesamtstunden, Unterrichtssoll, Saldo und Anzahl Lerngruppen. Ein Klick auf einen Konflikt oder eine Zelle öffnet rechts die **Entscheidungs-Schublade**: Dort ändert die Schulleitung Zuteilungen in der Ebene *Entscheidung* – Vorbelegung (📌) und Fachschaftsvorschlag bleiben als dezente Referenz daneben sichtbar, und der Saldo aktualisiert sich sofort live.
-5. **Entscheidung & Export:**  
-   Zusammenfassung aller Abweichungen zwischen Fachschaftsvorschlag und Entscheidung (als Gesprächsgrundlage für Rückmeldungen an die Fachschaften), Schaltfläche *„Entscheidung festschreiben“* sowie zwei klar getrennte **Exporte**: **Weg 1** als strukturierte **Übergabeliste** in SVWS-Pflegereihenfolge (mit anschließendem Rückkontroll-Import als Abnahme für die Verwaltungsdaten) und **Weg 2** optional als **Untis-`GPU002.txt`** (nur für die Stundenplanung). Änderungen aus der Stundenplan-Rückkopplung (etwa Freistunden oder rechtlich gesicherte freie Tage bei Teilzeit) können gezielt nachgezogen werden.
+1. **Ausgangslage des Planjahrs:**  
+   Bevor einzelne Lerngruppen verteilt werden, prüft die Schulleitung die Gesamtbilanz des Planjahrs: Wer steht in `1. HJ` und `2. HJ` zur Verfügung, welche Abgänge, Rückkehrer, Befristungen, Abordnungen und **Platzhalter-Lehrkräfte** (`ist_platzhalter = ja`, z. B. „N. N. Chemie/Mathe“) sind eingerechnet, und wie steht die verfügbare Gesamtstunden-Kapazität gegen den geschätzten Gesamtbedarf?
+2. **Lerngruppen & Vorbelegungen:**  
+   Tabellenansicht nach Fach im gekoppelten Jahrespaar (`gilt_in`: `beide`, `nur 1. HJ`, `nur 2. HJ`; Kooperationskurse markiert). Die Schulleitung setzt einzelne **📌-Vorbelegungen** direkt in der Zeile oder als **Sammelaktion** (*„Gewählte Zeilen mit bisheriger Lehrkraft vorbelegen“*, etwa für Kontinuität in Jahrgängen 6/7 oder Q2). **Verbindliche 📌-Regel:** Eine Vorbelegung ist von der Schulleitung gesetzt; die Fachschaft kann in der Bemerkung widersprechen, die Zelle aber nicht still überschreiben. Der optionale Tab *„Fachrahmen (optional)“* bleibt im Standard leer.
+3. **Fachschafts-Vorlagen ausgeben:**  
+   Statusliste je Fach (`Offen` · `Vorlage ausgegeben` · `Eingelesen` · `Entschieden`). Erzeugt je Fach zuerst ein **klares Druckblatt** (niedrigste Hürde für Fachkonferenzen) und ergänzend eine geschützte **Excel-Vorlage** (`exceljs`, mit freigegebenem Filtern/Sortieren). Stunden einer Person in anderen Fächern stehen bewusst *nicht* auf der Fachschaftsvorlage, weil sie während des Ausfüllens schon veraltet wären.
+4. **Rückläufe erfassen & einlesen:**  
+   Zwei gleichwertige Wege: zügiges **Erfassungsraster direkt am Bildschirm** (Kürzel tippen, Pfeiltasten weiter – ideal für abgegebene Papierblätter) oder Drag-&-Drop-Import der Excel-Vorlage über dieselbe **Vergleichsansicht („Quelle gegen Entscheidung“)**. Durch die Ebenen-Überlagerung (`Entscheidung > Vorbelegung > Vorschlag`) überschreibt ein korrigierter Fachschaftsrücklauf niemals bereits getroffene Schulleitungs-Entscheidungen; geänderte 📌-Zeilen erscheinen als Abweichung. Hat eine Fachschaft nichts geliefert, entscheidet die Schulleitung direkt im Raster.
+5. **Fächerübergreifender Abgleich (Herzstück – 4 Sichten statt leerer Kreuztabelle):**  
+   Alle vier Sichten arbeiten auf demselben Bestand; die 80×20-Kreuztabelle (`Lehrkräfte × Fächer`, zu ~91 % leer) entfällt als Arbeitsfläche und bleibt nur als optionaler Druck:
+   - **Sicht 1 – Offene Punkte (3 Dringlichkeitsstufen mit Status):**
+     - 🔴 **Blocker:** unbesetzte Lerngruppe, Zuteilung an eine im Zeitraum abwesende/ausgeschiedene Person, harte Deputatsüberschreitung über oberer Grenze, unmöglicher Zeitschnitt.
+     - 🟠 **Bewusst zu entscheiden:** Saldo außerhalb der konfigurierten Toleranz (aber unter der harten Grenze; bei Epochenfächern ehrlich über `1. HJ`, `2. HJ` und Jahresdurchschnitt geprüft), fachfremde Zuteilung, Abweichung eines Fachschaftsvorschlags von einer 📌-Vorbelegung, Vorbereitungsdienst über selbstständigem Unterricht.
+     - 🟡 **Hinweise:** Klassenleitung ohne Unterricht in der eigenen Klasse, viele Korrekturgruppen, Lehrkraftwechsel in fortgeführter Lerngruppe (besonders Q1 → Q2), doppelte Schiene (sofern gepflegt).
+     - Jeder Punkt trägt einen Zustand: **`offen`**, **`in Klärung`** (kurze Notiz an der Lerngruppe/dem Punkt – nie an der Person; wird mit Abschluss des Planjahrs gelöscht) oder **`geklärt, bleibt so`** (mit Kurzbegründung, z. B. „Ausgleich im 2. HJ“).
+   - **Sicht 2 – Tafel `Klassen × Fächer` (Sek I):** Kompakte Tafel (ca. 26 Klassen × 13 Fächer) mit Lehrkraft-Kürzel direkt in der Zelle und **Tastatureingabe** (Kürzel tippen, mit Pfeiltasten weiter).
+   - **Sicht 3 – Kursliste:** Alle Kurse (Oberstufe, WP, Religion, 2. Fremdsprache, Kooperationen) filterbar nach Jahrgang, Fach, Status und Schiene, ebenfalls per Tastatur bearbeitbar.
+   - **Sicht 4 – Lehrkräfte mit Saldo:** Kompakte Liste aller ~80 Personen mit Fächeraufteilung (`Ch 18 · M 5`), Unterrichtssoll, Saldo (sortierbar nach negativem Saldo = freie Stunden für offene Gruppen!), Teilzeit, Korrekturgruppen und neutralem `Rücksprache`-Hinweis.
+   - **Die zwei Schubladen im Abgleich:**
+     - **Schublade der Lerngruppe (Ort jeder Entscheidung):** Kopf (Fach, Klasse/Kurs, Stunden, Halbjahre, Vorgänger, Schülerzahl), darunter die drei Zeilen **Vorbelegung · Vorschlag · Entscheidung** (nur die dritte ist bearbeitbar). Zeigt sofort die **Zwei-Seiten-Live-Wirkung** auf abgebende und aufnehmende Person samt gelösten/neuen offenen Punkten, eine **neutrale Liste qualifizierter Lehrkräfte** (feste alphabetische Ordnung nach Kürzel mit Saldo, Fachstunden und Hinweis „unterrichtet die Klasse schon“ – keine Eignungs-Sortierung), einen direkten **1:1-Tauschdialog** zweier Lerngruppen, Teilung/Doppelbesetzung sowie **„ab Datum“** für einen Lehrkraftwechsel zum 1. Februar oder 1. November.
+     - **Schublade der Person (Kontrolle):** Unterrichtssoll als sichtbare Rechnung in einer Zeile, alle Lerngruppen über alle Fächer je Halbjahr (Klick öffnet die Lerngruppen-Schublade mit Rückweg), stundenplanrelevante Eckdaten (Teilzeit, andere Schule, Oberstufenkurse, Korrekturgruppen), neutraler Hinweis `Rücksprache`.
+   - **Rückgängig & Varianten:** Sofort-Speichern mit `Strg+Z` für die letzte Handlung, *„Zurück auf Vorschlag“* je Lerngruppe, benannter **Sicherungspunkt** („vor Gespräch mit Fachschaft Mathematik“) und *„Ab hier als Variante testen“*.
+6. **Schrittweise festschreiben, Nachbesserung & Export:**  
+   - **Je Fach** abschließbar (gesperrt, Rückmeldeblatt inkl. freiwilliger Kurzbegründung je Abweichung druckbar; *„wieder öffnen“* bleibt möglich).
+   - **Benannte UV-Fassungen** (`uv_fassung`, z. B. *„Fassung 1 vom 20.06.“*): danach ist nichts starr gesperrt – spätere Änderungen durch Ausfälle oder Stundenplan-Rückkopplung (Freistunden, freie Teilzeittage; als Klärung an der Lerngruppe erfasst) erscheinen automatisch als **Änderungsliste seit der letzten Fassung**.
+   - **Ausgaben:** **Einsatzmitteilung je Lehrkraft** und **Übersicht je Klasse** als Druck (sofortiger Nutzen schon vor Stufe 4), **Weg 1** als strukturierte **Übergabeliste** in SVWS-Pflegereihenfolge (vollständig oder als Delta seit letzter Fassung; Abnahme über den einheitlichen Rückkontroll-Import), sowie optional **Weg 2** als Untis-`GPU002.txt` (Extra 2b).
 
-### 4.3 Fächer & Vorschau (Fachbilanz, Mehrjahres-Korridor, Varianten)
+*Qualitätssicherung vor Baubeginn von Stufe 2:* Kurze Bedienprobe des Abgleichs an der vollständigen 78-Personen-Musterschule mit drei festen Aufgaben (HOF-Konflikt lösen, drei offene Lerngruppen besetzen, freie Kapazität in Mathematik finden).
 
-Geteilt in eine schmale **Fachliste links** (mit Ampel, Ist/Soll, fachfremdem Anteil) und die **Detailfläche rechts** mit drei Reitern:
+### 4.3 Fächer & Vorschau (Fachbilanz, Mehrjahres-Korridor, Ausschreibungen)
 
-- **Reiter 1 – Aktuelle Fachbilanz & Fachpotenzial:** Soll vs. Ist je Stufe (getrennt nach Lehrbefähigung / Unterrichtserlaubnis / fachfremd), Fachpotenzial mit explizitem Hinweis auf gebundene Zweitfächer, sowie die Liste aller im Fach eingesetzten und zusätzlich qualifizierten Personen.
-- **Reiter 2 – Mehrjahres-Vorschau & Zügigkeit (2–7 Jahre):** Oben Szenario-Umschalter (*Standardszenario „Dauerhaft 4-zügig“* vs. Vergleichsszenario *„Dreizügig ab 2027/28“*). Darunter eine übersichtliche Zeittafel/Grafik:
-  - **Bedarfslinie:** Sek I exakt berechnet + Sek II als **Ganzkurs-Korridor** (Untergrenze bei voller Kursauslastung bis Obergrenze bei konstanter Kursgröße, neben dem proportionalen Trend und der aktuellen Auslastungsquote).
-  - **Kapazitätsbalken:** gestapelt nach Sicherheit (*bleibender Bestand* · *angekündigte Abgänge* · *rechnerische Abgänge*).
-  - Klick auf eine abgängige Person öffnet direkt ihre **Abgangsvorschau** in der Schublade.
-- **Reiter 3 – Umbesetzung als Variante testen:** Schnelle Gegenüberstellung *Hauptplan vs. Variante V1 vs. Variante V2* in einer kompakten Vergleichstabelle über **alle betroffenen Fächer gleichzeitig** (damit sofort sichtbar wird, ob ein Tausch im Nachbarfach eine Lücke aufreißt).
+Geteilt in die **schulweite Fachliste links** (mit Ampel, Ist/Soll, fachfremdem Anteil) und die **Detailfläche rechts** mit drei Reitern:
+
+- **Reiter 1 – Aktuelle Fachbilanz & Fachpotenzial:** Soll vs. Ist je Stufe (getrennt nach Lehrbefähigung / Unterrichtserlaubnis / Unterrichtspraxis / fachfremd), Fachpotenzial mit explizitem Hinweis auf gebundene Zweitfächer, sowie die Liste aller im Fach eingesetzten und zusätzlich qualifizierten Personen.
+- **Reiter 2 – Mehrjahres-Vorschau & Zügigkeit (2–7 Jahre):** Oben Szenario-Umschalter (*Standardszenario* vs. *Vergleichsszenario*). Zeigt Sek-I-Bedarf exakt + Sek-II-Bedarf als **Ganzkurs-Korridor** (Untergrenze bei Richtgröße bis Obergrenze bei konstanter Kursgröße, neben proportionalem Trend und Auslastung) gegen nach Sicherheit gestapelte Kapazität (*bleibender Bestand · angekündigte Abgänge · rechnerische Abgänge*). Klick auf eine abgängige Person öffnet direkt ihre Abgangsvorschau in der Schublade.
+- **Reiter 3 – Grundlagen der Ausschreibung (Fach + Aufgaben):** Führt für ein Fach die Mehrjahres-Lücke und die betroffenen Sonderaufgaben aus den Abgangsvorschauen auf einer Seite zusammen, damit die Schulleitung sachlich trennt, was in die Ausschreibung muss und was intern besetzbar ist.
+
+Der **Variantenvergleich** (Hauptplan vs. Delta-Variante über alle betroffenen Fächer und Salden hinweg) ist kontextübergreifend direkt über die Varianten-Leiste am oberen Rand erreichbar.
 
 ### 4.4 Aufgaben & Geschäftsverteilung (GVP)
 
-Nach der Einführung ersetzt dieser Arbeitsraum die separate Word- oder PDF-Datei des Geschäftsverteilungsplans vollständig: Der GVP ergibt sich unmittelbar aus `aufgabe` (`gvp_bereich`, `aufgabenbeschreibung`) und dem gültigen Planstand (`einsatz`).
+Ersetzt nach Einführung in Stufe 3 die separate Word-/PDF-Datei des Geschäftsverteilungsplans vollständig: Der GVP ergibt sich direkt aus `aufgabe` (`gvp_bereich`, `gvp_sortierung`, `funktionsart`, `aufgabenbeschreibung`, `uebergeordnete_aufgabe_id`) und den gültigen Einsätzen.
 
-Klassische **Master-Detail-Ansicht** mit direkter GVP-Ausgabe:
-- **Oben:** kompakte Filter-Chips (*Alle*, *Unbesetzt*, *Allein besetzt*, *Ohne Vertretung*, *Ohne 2. qualifizierte Person*, *Rechtspflicht*, *Schulprogramm*), Reiter für **Anrechnungsbilanz je Topf** (Schulkontingent vs. Leitungszeit vs. zweckgebundene Zuweisungen), **Schulprogramm-Deckung** und **Fristenliste** sowie der primäre Knopf **„GVP erzeugen (Druck/PDF)“**.
-- **Links:** Aufgabenliste mit GVP-Bereich, Zustands-Symbol, Soll/Ist-Köpfen und Anrechnungsstunden.
-- **Rechts (Aufgabenblatt):** GVP-Bereich, sachliche `aufgabenbeschreibung` (insbesondere für genehmigungspflichtige Funktionsstellen nach BASS 21-02 Nr. 5/7), Herkunft/Fundstelle/Besetzungsweg (klar getrennt: *Schulleitung* vs. *Wahlamt*), aktuelle Träger (Rolle, Erfahrung aus Einsatzgeschichte, Abgangswarnung), darunter **weitere qualifizierte Personen im Haus** (Reserve) und **freigegebene Wünsche** (mit neutralem Hinweis, falls bei einer Person `ruecksprache_bis` gesetzt ist).
-- **GVP-Ausgabe in drei synchronen Profilen (auf Knopfdruck):**
-  - **Funktionsbezogener GVP (ohne Namen):** nach `gvp_bereich` (am Gymnasium vorbelegt nach BASS 21-02 Nr. 7 mit 1.1–1.5 und 2, ergänzt um eine eigene Werkzeuggruppe „Weitere: Gremien und Wahlämter“ außerhalb von Nr. 7) gegliederte Aufgabenstruktur mit `funktionsart` (ohne Besoldungsgruppen), `aufgabenbeschreibung`, organisatorischer Anbindung (`uebergeordnete_aufgabe_id`) und offenen `NN`-Funktionen – für dauerhafte Veröffentlichung ohne Personenbezug.
-  - **Zuständigkeiten für das Kollegium:** erste Anlaufstellen und Zuständige (Leitung/Stellvertretung) – *ohne* Abgangsdaten, *ohne* Wünsche/Vereinbarungen und mit einem **Schalter „Anrechnungsstunden anzeigen / ausblenden“** (je nach Klärung mit Lehrerrat/Datenschutz).
-  - **Vollständige Fassung für Schulleitung und Schulaufsicht:** vollständig mit namentlicher Besetzung, Vertretung, `funktionsart`, Anrechnungsstunden je Topf, Befristungen/Übergabeterminen, Fundstellen, Wahlperioden und Ausschreibungsdaten offener `NN`-Funktionen (direkt nutzbar für die jährliche Überprüfung nach BASS 21-02 Nr. 7).
+- **Oben:** kompakte Filter-Chips (*Alle*, *Unbesetzt*, *Allein besetzt*, *Ohne Vertretung*, *Ohne 2. qualifizierte Person*, *Rechtspflicht*, *Schulprogramm*), Reiter für **Klassenleitungen (Kompakttabelle)**, **Anrechnungsbilanz je Topf**, **Schulprogramm-Deckung** und **Fristenliste** sowie der primäre Knopf **„GVP prüfen & ausgeben“**.
+- **Links (Hierarchischer GVP-Baum):** nach `gvp_bereich` und `gvp_sortierung` gegliedert (Reihenfolge bearbeitbar), mit sichtbarer organisatorischer Anbindung (`uebergeordnete_aufgabe_id` als `NN`-Rückfallzuständigkeit), Zustands-Symbol, Soll/Ist-Köpfen und Anrechnungsstunden.
+- **Rechts (Aufgabenblatt):** GVP-Bereich, `funktionsart`, sachliche `aufgabenbeschreibung`, Herkunft/Fundstelle/Besetzungsweg (klar getrennt: *Schulleitung* vs. *Wahlamt* – bei Wahlämtern wird nur das Ergebnis eingetragen, nichts geplant), aktuelle Träger (Rolle, Erfahrung aus Einsatzgeschichte, Abgangswarnung; unterjähriger Wechsel „ab 2. HJ“ als einzelne Handlung), darunter **weitere qualifizierte Personen im Haus** (Reserve) und – sofern freigeschaltet – **freigegebene Wünsche** (inkl. neutralem `ruecksprache_bis`-Hinweis).
+- **Vorab-Prüfung, `gvp_fassung` & drei GVP-Ausgaben mit Verwechslungsschutz:**
+  - Vor der Ausgabe erscheint eine kurze **Prüfliste** (Aufgaben ohne Bereich, Funktionsstellen ohne Beschreibung, unbesetzte Pflichtfunktionen, Leitungsrollen mit baldigem Abgang) mit Direkt-Sprüngen – als Hinweis, nicht als Sperre.
+  - **Fassung festhalten (`gvp_fassung`):** Nummer, Stand und später die Daten zu Prüfung (BASS 21-02 Nr. 7), Benehmen und Genehmigung; erzeugt automatisch die **Änderungsliste gegenüber der Vorfassung** und hält die drei Dateien unveränderlich aufbewahrt. Entsteht der GVP aus einem `Planung`-Stand, trägt jede Seite das Wasserzeichen „Entwurf“.
+  - **Drei klare, unverwechselbare Ausgaben** (mit Ausgabe-Name, Fassung und Datum in jeder Fußzeile):
+    1. **„Aufgabenstruktur (ohne Namen)“:** funktionsbezogener GVP nach BASS 21-02 Nr. 7 (1.1–1.5, 2 + eigene Werkzeuggruppe Gremien/Wahlämter) ohne Personennamen.
+    2. **„Zuständigkeiten (Kollegium)“:** Zuständige (Leitung/Stellvertretung) ohne Abgangsdaten und ohne Wünsche; der Schalter **„Anrechnungsstunden anzeigen“** steht standardmäßig auf **aus**.
+    3. **„Vollfassung (Schulleitung und Schulaufsicht)“:** mit deutlicher Fußzeile **„nicht zur Veröffentlichung“** – vollständig inkl. Anrechnungstöpfen, Befristungen, Fundstellen und `NN`-Ausschreibungsdaten.
 
 ### 4.5 Personenblatt (Schulleitung & Lehrkraft-Selbstauskunft)
 
-Dieselbe klare Drei-Zonen-Struktur für beide Rollen – bei der Lehrkraft ohne Schulleitungsnavigation und ohne fremde Daten:
+Dieselbe klare Drei-Zonen-Struktur für beide Rollen – in Stufen 1–3 bereits als **Druck-Personenblatt** (Tatsachenteil Kl. 1) nutzbar, ab Stufe 4 zusätzlich interaktiv im ausgelagerten OIDC-Eingabeteil:
 
-1. **Kopf (Schutzklasse 1 – SVWS):** Stammdaten, Status, wirksame Kapazität (`umfang_std` minus Ermäßigung/Abwesenheit/andere Schule plus Mehrleistung), Unterrichtssoll, aktueller Saldo, ggf. Befristung/Wechsel im Halbjahr. Bei der Lehrkraft ein unauffälliger Knopf *„Unstimmigkeit melden“*.
-2. **Einsätze & Geschichte (Schutzklasse 1):** Aktueller Unterricht (Stunden + Lerngruppen), Aufgaben außerhalb des Unterrichts (mit Rolle, Anrechnungstopf, Wahlende) und einklappbare Einsatzgeschichte der letzten Jahre. Für die Schulleitung zusätzlich ein Direktknopf **„Abgangsvorschau simulieren“** (zeigt auf einen Klick alle Fächer und Aufgaben, die beim Ausscheiden dieser Person betroffen wären, inkl. interner Reserve).
-3. **Qualifikationen, Wünsche & Vereinbarungen (Klassen 2 und 3, optisch getrennt):**
+1. **Kopf (Schutzklasse 1 – SVWS):** Stammdaten, Status, **sichtbare Kopfrechnung** des Unterrichtssolls (`Pflichtstunden − Ermäßigung − Abwesenheit − andere Schule + Mehrleistung − Anrechnung = Unterrichtssoll`), aktueller Saldo, Befristung/Wechsel im Halbjahr. Im Portal steht ganz oben unübersehbar der **Datenstand** (*„Stand der Daten: 3. Februar“*) und nach dem Speichern eines Wunschs der Übertragungsstatus (*„gespeichert, wird beim nächsten Abgleich übertragen“*).
+2. **„Unstimmigkeit melden“ als 4-Stationen-Ablauf:** (1) Lehrkraft wählt die betroffene Angabe und schreibt einen kurzen Satz (mit ausdrücklichem Hinweis, dort keine Gründe für Ermäßigungen oder Abwesenheiten einzutragen); (2) Meldung erscheint im Lagebild der Schulleitung; (3) Schulleitung antwortet mit einem von drei Status (*wird im SVWS berichtigt* → wandert auf die Sekretariatsliste · *im Werkzeug berichtigt* · *Angabe stimmt*, mit kurzer Antwort); (4) Lehrkraft sieht den aktuellen Status ihrer Meldung.
+3. **Einsätze & Geschichte (Schutzklasse 1):** Aktueller Unterricht (Stunden + Lerngruppen), Aufgaben außerhalb des Unterrichts (Rolle, Anrechnungstopf, Wahlende) und einklappbare Einsatzgeschichte. Für die Schulleitung zusätzlich der Direktknopf **„Abgangsvorschau simulieren“**.
+4. **Qualifikationen, Wünsche & Vereinbarungen (Klassen 2 und 3, erst sichtbar wenn aktiviert):**
    - Formale Qualifikationen (`SVWS`) und selbst gemeldete Kenntnisse (`Selbstauskunft`).
-   - **Wünsche (Klasse 2):** ausschließlich durch die Lehrkraft bearbeitbar. Jeder Wunsch hat einen klaren, selbsterklärenden **Sichtbarkeits-Schalter** (*🔒 Nur Schulleitung* · *👥 Auch Aufgabenplanung* · *📘 Auch eigene Fachschaft*) und zeigt sein Ablaufdatum an. Eine leere Wunschliste hat keinerlei Warnung oder Mahnung (Freiwilligkeit!).
-   - **Vereinbarungen (Klasse 3):** nur für Schulleitung und betroffene Lehrkraft sichtbar, mit Bestätigungsstatus von beiden, Rückblick-Termin und gemeinsam gesetztem `ruecksprache_bis`-Schalter.
+   - **Wünsche (Klasse 2):** ausschließlich durch die Lehrkraft bearbeitbar. Sichtbarkeit über explizite **Radio-Auswahl** (*🔒 Nur Schulleitung* [Standard / Privacy by Default] · *👥 Auch Aufgabenplanung* · *📘 Auch eigene Fachschaft*) statt fehleranfälligem Klick-Zyklus; sichtbares Ablaufdatum; zurückgezogene Wünsche werden im Kern **echt gelöscht** (nicht nur ausgeblendet). Keine Warnung bei leerer Wunschliste.
+   - **Vereinbarungen (Klasse 3):** nur für Schulleitung und betroffene Lehrkraft sichtbar; **Zwei-Seiten-Bestätigung** mit automatischem Reset der Bestätigung bei inhaltlicher Änderung sowie gemeinsam gesetztem `ruecksprache_bis`-Schalter.
 
-### 4.6 SVWS-Import-Assistent (zweistufig über lokalen Extraktor)
+### 4.6 SVWS-Import-Assistent (zweistufig, unterbrechbar, ohne Scheinfragen)
 
-Da der Import nur zwei- bis dreimal im Schuljahr läuft, muss er **selbsterklärend und angstfrei** sein:
-1. **Schmales Importpaket ablegen:** Der lokale Extraktor erzeugt aus der SVWS-SQLite-Sicherung (`.sqlite`/`.zip`) vor Ort ein minimales, prüfsummengesichertes Paket (ohne Schüler-Einzeldaten, ohne `Credentials`/`Benutzer`). Nur dieses Paket wird in Fachwerk hochgeladen; der Assistent zeigt Schema-Revision und Profil (klassisch oder zusätzlich `UV_*`).
-2. **Prüfliste (Diff vor Übernahme):** Gruppiert nach *Neue Personen*, *Geänderte Kapazität*, *Abgleich mit geplanten Zeilen* (übereinstimmende Zeilen werden beim Wechsel auf „gültig“ bestätigt, echte Abweichungen vorgelegt; geplante Zeilen werden nie stillschweigend überschrieben) und *Datenqualitäts-Warnungen*.
-3. **Automatische Summenprobe & Rückkontrolle:** Nach dem Import prüft das System sofort je Lehrkraft gegen die Detailtabellen des Pakets (Kurse/Leistungsdaten, `LehrerAnrechnung`, `LehrerEntlastung`/`LehrerMehrleistung`) und zeigt bei einer Rückkontrolle zusätzlich jede Abweichung gegenüber dem entschiedenen UV-Plan.
+1. **Paket prüfen & Modus wählen (vor dem Hochladen):** Die Upload-Fläche **weist rohe `.sqlite`-Dateien bereits im Browser per Magic-Bytes-Prüfung ab** (mit Verweis auf den lokalen CLI-/Browser-WASM-Extraktor). Bei einem gültigen `fachwerk-import.v1.json` zeigt die Seite schon vor dem Hochladen Kopfdaten, Zählung und Diagnose sowie **drei explizite Modi**: *(a) Laufenden Stand aktualisieren*, *(b) Übergang `Planung → gültig` inkl. Rückkontrolle* oder *(c) rein lesender Rückkontroll-Abgleich*. Pakete einer anderen Schule oder unbekannten Hauptversion werden abgewiesen, ältere Stände mit Warnung markiert, unveränderte Pakete als „keine Änderungen“ erkannt.
+2. **Prüfliste in drei Handlungsarten (Diff vor Übernahme):** Vor dem Schreiben legt Fachwerk automatisch einen Sicherungspunkt (`VACUUM INTO`) an. Statt Scheinfragen für SVWS-geführte Felder gliedert sich die Prüfliste in:
+   - **Zur Kenntnis:** neue Personen/Fächer, geänderte Kapazität, neue Lehrbefähigungen, vollzogene Abgänge – gesammelt bestätigen (beim Erstimport kompakte Zusammenfassung mit Stichproben).
+   - **Zu entscheiden:** echte Abweichungen von geplanten Zeilen (inkl. manueller Zuordnung geplanter zu eingelesenen Lerngruppen in derselben Vergleichsansicht wie beim Fachschaftsrücklauf), Aufteilung gebündelter `LehrerAnrechnung`-Zeilen (Split-Widget), unklare Klassenleitungen, `EpochU`, Kooperationen. **Jede Antwort wird gemerkt** und beim nächsten Import als „wie beim letzten Mal“ vorbelegt.
+   - **Im SVWS zu berichtigen:** uneinheitliche/fehlende Wochenstunden, Lerngruppen ohne Lehrkraft, unbestätigter Kopplungsverdacht, doppelte Kürzel – wandert direkt als druckbare Arbeitsliste in den Arbeitsraum *Sekretariat* und hakt sich beim Folgeimport automatisch ab.
+   - **Unterbrechbar:** Der Import-Entwurf lässt sich jederzeit parken (erscheint im Lagebild) oder bis zum letzten Schritt verwerfen.
+3. **Automatische Summenprobe *vor* der Übernahme:** Vergleicht noch vor dem Schreiben je Lehrkraft gegen die **Detailtabellen aus dem Importpaket** (Kurse/Leistungsdaten, `LehrerAnrechnung`, `LehrerEntlastung`/`LehrerMehrleistung`). Jede Abweichung (`> 0,01 Std.`) stoppt zur Klärung.
+
+### 4.7 Erststart und leere Zustände
+
+Ein leeres Werkzeug zeigt im Lagebild eine klare, fünfstufige **Einrichtungs-Checkliste**:
+
+1. Leitungs-Konto (mit 2FA/TOTP) anlegen und Schulform wählen (setzt Stufen, Kursarten und mitgelieferte Kataloge).
+2. Erster SVWS-Import über das Paket des lokalen Extraktors (liefert sofort Personen, Fächer, Kapazität, Lerngruppen und Fachbilanz Ist).
+3. **Stundentafel aus dem Ist ableiten:** Häufigste Wochenstunden je Fach und Jahrgang aus dem Klassenverband werden als Vorschlag berechnet und von der Schulleitung bestätigt oder berichtigt (spart das Abtippen von 50–120 Werten und bringt das Soll am ersten Tag).
+4. Bekannte Abgänge eintragen (ca. 15 Minuten → Vorschau rechnet sofort).
+5. Ab Stufe 3 Aufgabenkatalog aufbauen: Vorschläge aus Funktionskatalog/Anrechnungen, **rechtliche Prüfliste als Vorlage zum Ankreuzen** und **Tabellen-Einfügen** (Bezeichnung, Bereich, Kürzel, Rolle, Anrechnung) für den vorhandenen GVP.
+
+**Regeln für leere Zustände:** Jede leere Sicht benennt kurz, was fehlt, und bietet genau den nächsten Schritt an. Übungsdaten tragen auf jeder Seite ein unübersehbares Kennzeichen.
 
 ---
 
@@ -135,9 +165,10 @@ Da der Import nur zwei- bis dreimal im Schuljahr läuft, muss er **selbsterklär
 
 | Risiko im Schulalltag | Schutzmechanismus in der Oberfläche |
 | --- | --- |
-| Planen im falschen Halbjahr oder in einer vergessenen Variante | Fixierte Kopfzeile mit Farbkodierung; Varianten-Banner immer sichtbar; nach Übernahme einer Variante direktes Aufräum-Angebot für verworfene Varianten. |
-| Fachschaften fühlen sich durch „starren Rahmen“ bevormundet | Fachrahmen bleibt im Standard ausgeblendet/leer; Formulare enthalten nur Lerngruppen + klar markierte 📌-Vorbelegungen. |
-| Medienbruch beim Einlesen der Fachschafts-Formulare | Strukturierte Vorlagen mit stabilen Lerngruppen-IDs, Drag-&-Drop-Import mit sofortiger Fehler- und Konfliktvorschau vor dem Speichern. |
-| Überforderung von Lehrkräften bei der Selbstauskunft | Eigener, menüfreier Einstieg über OIDC; 3 klare Karten statt Fachjargon; kein Pflichtfeld, keine rote Warnung bei leeren Wünschen. |
-| Scheingenauigkeit bei 5–7-Jahres-Prognosen | Gestrichelte Darstellung rechnerischer Abgänge; Ganzkurs-Korridor statt isolierter Kommazahl; Auslastungs-Hinweis sichtbar neben dem Trend. |
-| Verwechslung von Schutzklassen | Klasse 2 (Wünsche) für Schulleitung strikt schreibgeschützt; Sichtbarkeits-Badge an jedem Wunsch; `ruecksprache_bis` zeigt in der Aufgabenplanung ausschließlich den neutralen Hinweis ohne Inhalt. |
+| Planen im falschen Schuljahr, Halbjahr oder in einer vergessenen Variante | Zwei getrennte Wähler (Zeitraum `[1. HJ]/[2. HJ]` + Stand) in der URL; kein stiller Wechsel; durchgehende Varianten-Leiste; Stammdaten-Sperre in Varianten; keine Varianten auf gültigen Plänen. |
+| Alarm-Müdigkeit in der UV-Konfliktliste (fast niemand trifft exakt `0,0`) | 3 Dringlichkeitsstufen mit konfigurierbaren Saldo-Schwellen und Zustand **„geklärt, bleibt so“** (mit Kurzbegründung). |
+| Leere 80×20-Kreuztabelle oder unrealistisches Ändern von Fachsummen | Arbeiten auf der **Lerngruppe** (Tafel Klassen × Fächer, Kursliste, Lehrkräfteliste) + Lerngruppen-Schublade mit Zwei-Seiten-Live-Wirkung und 1:1-Tauschdialog. |
+| Versehentlicher Upload einer rohen SVWS-SQLite-Sicherung | Clientseitige Magic-Bytes-Prüfung weist `.sqlite`-Dateien bereits im Browser ab; Verweis auf CLI-/Browser-WASM-Extraktor. |
+| Verwechslung der drei GVP-Ausgaben (Vollfassung landet im Lehrerzimmer) | Kurze, eindeutige Titel, Ausgabe- und Fassungs-Fußzeile auf jeder Seite, Warnhinweis „nicht zur Veröffentlichung“ auf der Vollfassung, Anrechnungs-Schalter im Kollegiums-GVP standardmäßig `aus`. |
+| Unklare Datenaktualität oder verlorene Wünsche im ausgelagerten Portal | Sichtbarer Datenstand und Sync-Status ganz oben; Radio-Auswahl (*Privacy by Default*); echte Löschung bei Rückzug; 4-Stationen-Rückmeldung; Quittungs-Sync im Hintergrund. |
+| Veraltete oder dauerhaft leere „keine Angabe“-Felder | Nicht eingeführte Bausteine (Selbstauskunft, Vereinbarungen) bleiben über Schuleinstellungen vollständig unsichtbar. |
