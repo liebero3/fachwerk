@@ -420,41 +420,56 @@ export function PersonenblattClient({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {blatt.unterricht.map((u) => (
-                  <tr
-                    key={`${u.lerngruppe_id}-${u.ebene}-${u.gilt_ab}`}
-                    className={!u.wirksam_zum_beginn ? "no-print bg-slate-50/80 text-slate-500" : ""}
-                  >
-                    <td className="px-2 py-1.5 font-medium text-slate-900">
-                      {u.fach_kuerzel} · {u.bezeichnung}
-                      {u.doppelbesetzung && <span className="ml-1 text-slate-500">(Doppelbes.)</span>}
-                      {!u.wirksam_zum_beginn && (
-                        <span className="ml-1.5 rounded bg-slate-200 px-1 py-0.5 text-[10px] font-medium text-slate-700">
-                          {u.gilt_ab > blatt.planstand.gilt_ab ? `ab ${u.gilt_ab}` : `verdrängt (${u.ebene})`}
+                {blatt.unterricht.map((u) => {
+                  const istSpaetererWechsel = !u.wirksam_zum_beginn && u.gilt_ab > blatt.planstand.gilt_ab;
+                  const istVerdraengt = !u.wirksam_zum_beginn && !istSpaetererWechsel;
+                  return (
+                    <tr
+                      key={`${u.lerngruppe_id}-${u.ebene}-${u.gilt_ab}`}
+                      className={
+                        istVerdraengt
+                          ? "no-print bg-slate-50/80 text-slate-500"
+                          : istSpaetererWechsel
+                            ? "bg-blue-50/40"
+                            : ""
+                      }
+                    >
+                      <td className="px-2 py-1.5 font-medium text-slate-900">
+                        {u.fach_kuerzel} · {u.bezeichnung}
+                        {u.doppelbesetzung && <span className="ml-1 text-slate-500">(Doppelbes.)</span>}
+                        {istSpaetererWechsel && (
+                          <span className="ml-1.5 rounded bg-blue-100 px-1 py-0.5 text-[10px] font-medium text-blue-900">
+                            ab {u.gilt_ab}
+                          </span>
+                        )}
+                        {istVerdraengt && (
+                          <span className="ml-1.5 rounded bg-slate-200 px-1 py-0.5 text-[10px] font-medium text-slate-700">
+                            verdrängt ({u.ebene})
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-2 py-1.5 text-slate-600">{u.stufe}</td>
+                      <td className="px-2 py-1.5 font-mono text-slate-600">
+                        {u.gilt_ab}–{u.gilt_bis}
+                        <div className="no-print font-sans text-[10px] text-slate-400">{u.ebene}</div>
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <span
+                          className={
+                            u.rang === "fachfremd"
+                              ? "font-semibold text-amber-900"
+                              : "text-slate-600"
+                          }
+                        >
+                          {u.rang}
                         </span>
-                      )}
-                    </td>
-                    <td className="px-2 py-1.5 text-slate-600">{u.stufe}</td>
-                    <td className="px-2 py-1.5 font-mono text-slate-600">
-                      {u.gilt_ab}–{u.gilt_bis}
-                      <div className="no-print font-sans text-[10px] text-slate-400">{u.ebene}</div>
-                    </td>
-                    <td className="px-2 py-1.5">
-                      <span
-                        className={
-                          u.rang === "fachfremd"
-                            ? "font-semibold text-amber-900"
-                            : "text-slate-600"
-                        }
-                      >
-                        {u.rang}
-                      </span>
-                    </td>
-                    <td className="px-2 py-1.5 text-right font-mono font-semibold text-slate-900">
-                      {formatHours(u.deputat_stunden_ch)}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="px-2 py-1.5 text-right font-mono font-semibold text-slate-900">
+                        {formatHours(u.deputat_stunden_ch)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
