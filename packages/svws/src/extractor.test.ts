@@ -313,4 +313,50 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("P1-17 & P2-15: Teilgruppen-svws_key bleibt bei Schülerzugang stabil und bei gleicher Schülermenge eindeutig", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-svws-tg-"));
+    try {
+      const sqlitePath = path.join(tmpDir, "svws.sqlite");
+      buildSyntheticSvwsSqlite(sqlitePath);
+
+      // Zwei Teilgruppen für F6 in 07a anlegen: Gruppe 1 (Schüler 1, Lehrer 101) & Gruppe 2 (Schüler 2, Lehrer 102)
+      const db1 = new DatabaseSync(sqlitePath);
+      db1.exec(`
+        INSERT INTO Schueler VALUES (5, 2, '-', 'NEUER_SCHUELER_5');
+        INSERT INTO SchuelerLernabschnittsdaten VALUES (405, 5, 10, 0, 301);
+        UPDATE SchuelerLeistungsdaten SET Fachlehrer_ID = 101 WHERE ID = 505;
+        INSERT INTO SchuelerLeistungsdaten VALUES (506, 402, 3, 'PUK', NULL, 102, 4.0, NULL, '-', NULL, NULL, NULL);
+      `);
+      db1.close();
+
+      const pktVor = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: "2026-10-15T10:00:00.000Z" });
+      const tgVor = pktVor.lerngruppen.filter((l) => l.fach_krz === "F6").map((l) => l.svws_key).sort();
+      expect(tgVor).toEqual(["KV_301_3_PUK_TG_1", "KV_301_3_PUK_TG_2"]);
+
+      // P1-17: Schüler 5 kommt zu Teilgruppe 2 (Lehrer 102) hinzu -> Schlüssel bleiben unverändert!
+      const db2 = new DatabaseSync(sqlitePath);
+      db2.exec(`INSERT INTO SchuelerLeistungsdaten VALUES (507, 405, 3, 'PUK', NULL, 102, 4.0, NULL, '-', NULL, NULL, NULL)`);
+      db2.close();
+
+      const pktNach = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: "2026-10-15T10:00:00.000Z" });
+      const tgNach = pktNach.lerngruppen.filter((l) => l.fach_krz === "F6").map((l) => l.svws_key).sort();
+      expect(tgNach).toEqual(tgVor);
+
+      // P2-15: Zwei Teilgruppen mit identischer Schülermenge erhalten eindeutige Schlüssel (kein stilles Zusammenführen)
+      const db3 = new DatabaseSync(sqlitePath);
+      db3.exec(`
+        DELETE FROM SchuelerLeistungsdaten WHERE ID IN (506, 507);
+        INSERT INTO SchuelerLeistungsdaten VALUES (508, 401, 3, 'PUK', NULL, 102, 4.0, NULL, '-', NULL, NULL, NULL);
+      `);
+      db3.close();
+
+      const pktIdent = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: "2026-10-15T10:00:00.000Z" });
+      const tgIdent = pktIdent.lerngruppen.filter((l) => l.fach_krz === "F6").map((l) => l.svws_key);
+      expect(tgIdent).toHaveLength(2);
+      expect(new Set(tgIdent).size).toBe(2);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -1330,7 +1330,24 @@ export function uebernehmeDeltaVariante(
     throw new Fachfehler("Variante enthält keine Änderungen zum Übernehmen.", 400);
   }
 
-  // Jedes Delta sequentiell gegen den aktuellen Bestand validieren (inkl. Konfliktprüfung!)
+  const assertFachNichtAbgeschlossen = (abzugCheck: PlanAbzug, basisId: string, partnerId: string | null, lgId: string) => {
+    const lgRec = abzugCheck.lerngruppen.find((l) => l.lerngruppe_id === lgId);
+    const aufgRec = lgRec ? abzugCheck.aufgaben.find((a) => a.aufgabe_id === lgRec.aufgabe_id) : undefined;
+    if (!aufgRec?.fach_id) return;
+    const planIds = new Set([basisId, ...(partnerId ? [partnerId] : [])]);
+    const gesperrt = (abzugCheck.fachschaftsstatus ?? []).some(
+      (fs) => planIds.has(fs.plan_id) && fs.fach_id === aufgRec.fach_id && fs.status === "entschieden",
+    );
+    if (gesperrt) {
+      throw new Fachfehler(
+        "Mindestens ein betroffenes Fach ist bereits als „entschieden“ festgeschrieben. Bitte öffnen Sie das Fach zuerst wieder in Schritt 6.",
+        409,
+        "FACH_ABGESCHLOSSEN",
+      );
+    }
+  };
+
+  // Jedes Delta sequentiell gegen den aktuellen Bestand validieren (inkl. Konflikt- & Fachsperren-Prüfung, P1-3!)
   let simZ = vorabAbzug.zuteilungen.map((z) => ({ ...z }));
   const betroffeneLgIds = new Set<string>();
   for (const d of deltasVorab) {
@@ -1344,6 +1361,7 @@ export function uebernehmeDeltaVariante(
       gilt_ab?: string;
       gilt_bis?: string;
     };
+    assertFachNichtAbgeschlossen(vorabAbzug, basisRow.plan_id, basisRow.partner_plan_id, p.lerngruppe_id);
     const giltAb = p.gilt_ab ?? basisRow.gilt_ab;
     const giltBis = p.gilt_bis ?? basisRow.gilt_bis;
     const check = pruefeDeltaGegenBestand(
@@ -1402,13 +1420,19 @@ export function uebernehmeDeltaVariante(
     const zielZuteilungen = wendeDeltaVarianteAn(abzugLive, params.variante_plan_id);
 
     for (const lgId of betroffeneLgIds) {
-      // Nochmals sicherstellen, dass Lerngruppe im Planungs-Jahrespaar liegt
+      // P1-3: Auch in Phase 3 (innerhalb BEGIN IMMEDIATE) Fach-Abschluss-Sperre gegen TOCTOU prüfen!
+      assertFachNichtAbgeschlossen(abzugLive, basisLive.plan_id, basisLive.partner_plan_id, lgId);
+      // Nochmals sicherstellen, dass Lerngruppe im Planungs-Jahrespaar liegt und ihr Plan selbst noch Planung ist
       const lgRow = conn.db.select().from(lerngruppe).where(eq(lerngruppe.lerngruppe_id, lgId)).all()[0];
       if (
         !lgRow ||
         (lgRow.plan_id !== basisLive.plan_id && lgRow.plan_id !== basisLive.partner_plan_id)
       ) {
         throw new Fachfehler(`Lerngruppe ${lgId} gehört nicht zum Planungs-Jahrespaar.`, 400);
+      }
+      const lgPlan = abzugLive.planstaende.find((p) => p.plan_id === lgRow.plan_id);
+      if (!lgPlan || lgPlan.art !== "Planung") {
+        throw new Fachfehler(`Lerngruppe ${lgId} gehört zu einem nicht mehr änderbaren Planstand.`, 400);
       }
 
       const zielFuerLg = zielZuteilungen.filter((z) => z.lerngruppe_id === lgId);

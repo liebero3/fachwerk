@@ -290,6 +290,7 @@ export async function POST(req: Request) {
           person_id: d.person_id,
           fach_id: d.fach_id,
           stufe: d.stufe,
+          benutzer_kennung: userKennung,
         });
         return NextResponse.json({ ok: true });
       }

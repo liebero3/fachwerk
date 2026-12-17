@@ -66,10 +66,17 @@ export function ermittleWirksameZuteilungen(
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const zuteilungen = zuteilungenOverride ?? abzug.zuteilungen;
 
+  const partner = plan.partner_plan_id
+    ? (abzug.planstaende.find((p) => p.plan_id === plan.partner_plan_id) ?? null)
+    : null;
+  // Gekoppeltes Jahrespaar gilt ausschließlich, solange beide Pläne gemeinsam in Planung sind.
+  // Gültige Pläne führen ihren eigenen vollständigen SVWS-Bestand ohne Fremd-Lerngruppen vom Partner.
+  const koppelMitPartner = partner !== null && plan.art === "Planung" && partner.art === "Planung";
+
   const relevanteLgs = abzug.lerngruppen.filter((l) => {
     const gehoertZumPaar =
       l.plan_id === plan.plan_id ||
-      (plan.partner_plan_id !== null && l.plan_id === plan.partner_plan_id);
+      (koppelMitPartner && l.plan_id === partner!.plan_id);
     if (!gehoertZumPaar) return false;
     if (isHj1) return l.gilt_in === "beide" || l.gilt_in === "nur 1. HJ";
     if (isHj2) return l.gilt_in === "beide" || l.gilt_in === "nur 2. HJ";
@@ -85,6 +92,20 @@ export function ermittleWirksameZuteilungen(
     }
   }
 
+  const pickWirksamFuerGruppe = (gruppe: ZuteilungRec[]): ZuteilungRec[] => {
+    if (gruppe.length === 0) return [];
+    const aktivAbBeginn = gruppe.filter((z) => z.gilt_ab <= plan.gilt_ab && z.gilt_bis >= plan.gilt_ab);
+    let zeitscheibe: ZuteilungRec[];
+    if (aktivAbBeginn.length > 0) {
+      zeitscheibe = aktivAbBeginn;
+    } else {
+      const fruehestesAb = gruppe.reduce((min, z) => (z.gilt_ab < min ? z.gilt_ab : min), gruppe[0]!.gilt_ab);
+      zeitscheibe = gruppe.filter((z) => z.gilt_ab === fruehestesAb);
+    }
+    const maxPrio = Math.max(...zeitscheibe.map((c) => ebenePrio(c.ebene)));
+    return zeitscheibe.filter((z) => ebenePrio(z.ebene) === maxPrio);
+  };
+
   const result: WirksameZuteilung[] = [];
   for (const lg of relevanteLgs) {
     const aufgabe = aufgabeById.get(lg.aufgabe_id);
@@ -92,22 +113,13 @@ export function ermittleWirksameZuteilungen(
     const cands = zByLg.get(lg.lerngruppe_id) ?? [];
     if (cands.length === 0) continue;
 
-    // Hauptentwurf 2.2: Auswertung zum Halbjahresbeginn, kein Doppelzählen bei Wechsel im Halbjahr.
-    // Falls keine Zuteilung zu plan.gilt_ab aktiv ist, greift das früheste Zeitsegment im Halbjahr.
-    const aktivAbBeginn = cands.filter((z) => z.gilt_ab <= plan.gilt_ab && z.gilt_bis >= plan.gilt_ab);
-    let zeitscheibe: ZuteilungRec[];
-    if (aktivAbBeginn.length > 0) {
-      zeitscheibe = aktivAbBeginn;
-    } else {
-      const fruehestesAb = cands.reduce((min, z) => (z.gilt_ab < min ? z.gilt_ab : min), cands[0]!.gilt_ab);
-      zeitscheibe = cands.filter((z) => z.gilt_ab === fruehestesAb);
-    }
-
-    const maxPrio = Math.max(...zeitscheibe.map((c) => ebenePrio(c.ebene)));
-    for (const z of zeitscheibe) {
-      if (ebenePrio(z.ebene) === maxPrio) {
-        result.push({ lerngruppe: lg, zuteilung: z, aufgabe });
-      }
+    // Hauptentwurf 2.2 & P1-4: Auswertung zum Halbjahresbeginn, Ebenen-Priorität getrennt für
+    // Haupt- und Doppelbesetzungen (eine Doppelbesetzung als SL-Entscheidung verdrängt niemals
+    // eine Hauptbesetzung aus Vorschlag oder Vorbelegung).
+    const hauptWirksam = pickWirksamFuerGruppe(cands.filter((z) => !z.doppelbesetzung));
+    const doppelWirksam = pickWirksamFuerGruppe(cands.filter((z) => z.doppelbesetzung));
+    for (const z of [...hauptWirksam, ...doppelWirksam]) {
+      result.push({ lerngruppe: lg, zuteilung: z, aufgabe });
     }
   }
   return result;

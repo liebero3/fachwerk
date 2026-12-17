@@ -129,7 +129,7 @@ export default async function UvDruckPage({
                 <strong className="font-mono">{lk.kuerzel}</strong> – {lk.name}
                 <div className="text-[10px] text-slate-500">
                   SI: {lk.rang_sek1 ?? "–"} · SII: {lk.rang_sek2 ?? "–"}
-                  {lk.abgang_hinweis ? ` · ${lk.abgang_hinweis}` : ""}
+                  {lk.ist_platzhalter ? " · Platzhalter (N. N.)" : ""}
                 </div>
               </div>
             ))}
@@ -265,7 +265,11 @@ export default async function UvDruckPage({
                           {formatHours(l.wochenstunden_ch)} Std. ({l.gilt_in})
                         </td>
                         <td className="py-1 pl-3 text-right font-mono font-semibold text-slate-900">
-                          {l.wirksam?.person_kuerzel ?? "unbesetzt"}
+                          {l.hat_zeitwechsel
+                            ? l.zeitscheiben
+                                .map((z) => `${z.person_kuerzel} (${z.gilt_ab}–${z.gilt_bis})`)
+                                .join(" → ")
+                            : (l.wirksam?.person_kuerzel ?? "unbesetzt")}
                         </td>
                       </tr>
                     ))}
@@ -304,11 +308,47 @@ export default async function UvDruckPage({
 
       <div className="space-y-4">
         {ws.lehrkraefte.map((lk) => {
-          const meineLgs = ws.lerngruppen.filter(
-            (l) =>
-              l.wirksam?.person_id === lk.person_id ||
-              l.doppelbesetzungen.some((d) => d.person_id === lk.person_id),
-          );
+          // P1-9: Alle Zeitscheiben (inkl. unterjähriger Wechsel ab Datum) und Doppelbesetzungen je Person sammeln
+          const einsatzZeilen: Array<{
+            key: string;
+            fach_kuerzel: string;
+            bezeichnung: string;
+            jahrgang: string;
+            gilt_in: string;
+            zeitraumHinweis: string | null;
+            deputat_stunden_ch: number;
+            istDoppel: boolean;
+          }> = [];
+          for (const l of ws.lerngruppen) {
+            const hauptScheiben = l.zeitscheiben.filter((z) => z.person_id === lk.person_id);
+            for (const z of hauptScheiben) {
+              const zeigeDatum = l.hat_zeitwechsel || z.gilt_ab > ws.paar_ab || z.gilt_bis < ws.paar_bis;
+              einsatzZeilen.push({
+                key: `${l.lerngruppe_id}:H:${z.gilt_ab}`,
+                fach_kuerzel: l.fach_kuerzel,
+                bezeichnung: l.bezeichnung,
+                jahrgang: l.jahrgang,
+                gilt_in: l.gilt_in,
+                zeitraumHinweis: zeigeDatum ? `${z.gilt_ab} – ${z.gilt_bis}` : null,
+                deputat_stunden_ch: z.deputat_stunden_ch,
+                istDoppel: false,
+              });
+            }
+            const doppelScheiben = l.doppelbesetzungen.filter((d) => d.person_id === lk.person_id);
+            for (const d of doppelScheiben) {
+              const zeigeDatum = d.gilt_ab > ws.paar_ab || d.gilt_bis < ws.paar_bis;
+              einsatzZeilen.push({
+                key: `${l.lerngruppe_id}:D:${d.gilt_ab}`,
+                fach_kuerzel: l.fach_kuerzel,
+                bezeichnung: l.bezeichnung,
+                jahrgang: l.jahrgang,
+                gilt_in: l.gilt_in,
+                zeitraumHinweis: zeigeDatum ? `${d.gilt_ab} – ${d.gilt_bis}` : null,
+                deputat_stunden_ch: d.deputat_stunden_ch,
+                istDoppel: true,
+              });
+            }
+          }
           return (
             <div key={lk.person_id} className="break-inside-avoid rounded border border-slate-300 bg-white p-4 space-y-2">
               <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 pb-1.5">
@@ -328,7 +368,7 @@ export default async function UvDruckPage({
                 {formatHours(lk.mehrleistung_ch)} Mehrl. − {formatHours(lk.anrechnung_ch)} Anr. ={" "}
                 {formatHours(lk.soll_ch)} Std.
               </div>
-              {meineLgs.length === 0 ? (
+              {einsatzZeilen.length === 0 ? (
                 <p className="text-xs text-slate-500">Keine Unterrichtszuteilungen im Planjahr.</p>
               ) : (
                 <table className="min-w-full border-collapse text-xs">
@@ -337,31 +377,34 @@ export default async function UvDruckPage({
                       <th className="border border-slate-200 px-2 py-1 text-left">Fach</th>
                       <th className="border border-slate-200 px-2 py-1 text-left">Klasse / Kurs</th>
                       <th className="border border-slate-200 px-2 py-1 text-left">Jg.</th>
-                      <th className="border border-slate-200 px-2 py-1 text-left">Halbjahre</th>
+                      <th className="border border-slate-200 px-2 py-1 text-left">Zeitraum</th>
                       <th className="border border-slate-200 px-2 py-1 text-right">Deputat</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {meineLgs.map((l) => {
-                      const doppel = l.doppelbesetzungen.find((d) => d.person_id === lk.person_id);
-                      const stdCh = doppel ? doppel.deputat_stunden_ch : l.wochenstunden_ch;
-                      return (
-                        <tr key={l.lerngruppe_id}>
-                          <td className="border border-slate-200 px-2 py-1 font-mono font-semibold">
-                            {l.fach_kuerzel}
-                          </td>
-                          <td className="border border-slate-200 px-2 py-1">
-                            {l.bezeichnung}
-                            {doppel ? " (Doppelbesetzung)" : ""}
-                          </td>
-                          <td className="border border-slate-200 px-2 py-1 font-mono">{l.jahrgang}</td>
-                          <td className="border border-slate-200 px-2 py-1">{l.gilt_in}</td>
-                          <td className="border border-slate-200 px-2 py-1 text-right font-mono">
-                            {formatHours(stdCh)} Std.
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {einsatzZeilen.map((z) => (
+                      <tr key={z.key}>
+                        <td className="border border-slate-200 px-2 py-1 font-mono font-semibold">
+                          {z.fach_kuerzel}
+                        </td>
+                        <td className="border border-slate-200 px-2 py-1">
+                          {z.bezeichnung}
+                          {z.istDoppel ? " (Doppelbesetzung)" : ""}
+                        </td>
+                        <td className="border border-slate-200 px-2 py-1 font-mono">{z.jahrgang}</td>
+                        <td className="border border-slate-200 px-2 py-1">
+                          {z.gilt_in}
+                          {z.zeitraumHinweis ? (
+                            <span className="ml-1.5 font-mono text-[11px] text-slate-600">
+                              ({z.zeitraumHinweis})
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="border border-slate-200 px-2 py-1 text-right font-mono">
+                          {formatHours(z.deputat_stunden_ch)} Std.
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               )}

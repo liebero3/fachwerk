@@ -21,6 +21,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmMuster, setConfirmMuster] = useState(false);
+  const [bestaetigteAbweichungen, setBestaetigteAbweichungen] = useState<Set<string>>(new Set());
 
   async function runPreview(candidate: ImportPaketV1, targetUvPlanId?: string) {
     setError(null);
@@ -48,6 +49,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
       setPaket(candidate);
       setPruefliste(json.pruefliste);
       setRueckkontrolle(json.rueckkontrolle ?? null);
+      setBestaetigteAbweichungen(new Set());
       const plaene = json.planungsPlaene ?? [];
       setPlanungsPlaene(plaene);
       if (targetUvPlanId) {
@@ -99,6 +101,15 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
       setInfo("Rein lesender Rückkontroll-Abgleich aktualisiert – die Datenbank wurde nicht verändert.");
       return;
     }
+    if (modus === "planung_zu_gueltig" && abweichungenRk.length > 0) {
+      const fehlend = abweichungenRk.filter((e) => !bestaetigteAbweichungen.has(e.schluessel));
+      if (fehlend.length > 0) {
+        setError(
+          `Bitte prüfen und bestätigen Sie zuerst alle ${abweichungenRk.length} offenen Abweichungen im Rückkontroll-Abgleich.`,
+        );
+        return;
+      }
+    }
     setError(null);
     setBusy(true);
     try {
@@ -110,6 +121,9 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
           modus,
           uv_plan_id: uvPlanId || paket.abschnitt.halbjahr,
           uebungsdaten: false,
+          ...(modus === "planung_zu_gueltig"
+            ? { bestaetige_abweichungen: [...bestaetigteAbweichungen] }
+            : {}),
         }),
       });
       const json = (await res.json()) as { ok?: boolean; planId?: string; error?: string };
@@ -165,8 +179,8 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
           <h2 className="text-base font-semibold text-slate-900">1. Importpaket hochladen</h2>
           <p className="mt-1 text-xs text-slate-600">
             Für prüfsummengesicherte Pakete (<code className="font-mono">fachwerk-import.v1.json</code>) –
-            sowohl für den regulären Import als auch für den **Weg-1-Rückkontroll-Abgleich** nach der Pflege in
-            SchILD/SVWS. Rohe <code>.sqlite</code>-Dateien werden schon im Browser abgewiesen.
+            sowohl für den regulären Import als auch für den <strong>Weg-1-Rückkontroll-Abgleich</strong> nach der
+            Pflege in SchILD/SVWS. Rohe <code>.sqlite</code>-Dateien werden schon im Browser abgewiesen.
           </p>
           <label className="mt-4 block">
             <span className="sr-only">Importpaket JSON wählen</span>
@@ -257,7 +271,12 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={busy || (modus !== "rueckkontrolle" && !pruefliste.summenprobe.ok)}
+                disabled={
+                  busy ||
+                  (modus !== "rueckkontrolle" && !pruefliste.summenprobe.ok) ||
+                  (modus === "planung_zu_gueltig" &&
+                    abweichungenRk.some((e) => !bestaetigteAbweichungen.has(e.schluessel)))
+                }
                 onClick={handleCommit}
                 className={`rounded px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50 ${
                   modus === "rueckkontrolle"
@@ -377,41 +396,87 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
               </div>
 
               {abweichungenRk.length > 0 && (
-                <div className="max-h-72 overflow-y-auto rounded border border-slate-200 bg-white">
-                  <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-600">
-                      <tr>
-                        <th className="px-2.5 py-1.5">Status</th>
-                        <th className="px-2.5 py-1.5">Bereich</th>
-                        <th className="px-2.5 py-1.5">Klasse / Kurs</th>
-                        <th className="px-2.5 py-1.5">Fach</th>
-                        <th className="px-2.5 py-1.5">UV-Plan</th>
-                        <th className="px-2.5 py-1.5">SVWS-Ist</th>
-                        <th className="px-2.5 py-1.5">Hinweis</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {abweichungenRk.slice(0, 80).map((e, i) => (
-                        <tr key={`${e.schluessel}-${i}`} className="bg-amber-50/40">
-                          <td className="px-2.5 py-1.5 font-semibold text-red-900">
-                            {e.status === "abweichende_lehrkraft"
-                              ? "Lehrkraft ≠"
-                              : e.status === "abweichende_stunden"
-                                ? "Stunden ≠"
-                                : e.status === "fehlt_im_svws"
-                                  ? "Fehlt im SVWS"
-                                  : "Neu im SVWS"}
-                          </td>
-                          <td className="px-2.5 py-1.5 text-slate-600">{e.bereich}</td>
-                          <td className="px-2.5 py-1.5 font-medium text-slate-900">{e.bezeichnung}</td>
-                          <td className="px-2.5 py-1.5 font-mono">{e.fach_kuerzel}</td>
-                          <td className="px-2.5 py-1.5 font-mono">{e.uv_lehrkraft ?? "–"}</td>
-                          <td className="px-2.5 py-1.5 font-mono font-semibold">{e.svws_lehrkraft ?? "–"}</td>
-                          <td className="px-2.5 py-1.5 text-slate-700">{e.detail}</td>
+                <div className="space-y-2">
+                  {modus === "planung_zu_gueltig" && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                      <span>
+                        <strong>Zu entscheiden ({abweichungenRk.length}):</strong> Für den Übergang{" "}
+                        <em>Planung → gültig</em> müssen offene Abweichungen geprüft und bestätigt werden (
+                        {abweichungenRk.filter((e) => bestaetigteAbweichungen.has(e.schluessel)).length}/
+                        {abweichungenRk.length} bestätigt).
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const alleBestaetigt = abweichungenRk.every((e) =>
+                            bestaetigteAbweichungen.has(e.schluessel),
+                          );
+                          setBestaetigteAbweichungen(
+                            alleBestaetigt ? new Set() : new Set(abweichungenRk.map((e) => e.schluessel)),
+                          );
+                        }}
+                        className="rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-100"
+                      >
+                        {abweichungenRk.every((e) => bestaetigteAbweichungen.has(e.schluessel))
+                          ? "Auswahl aufheben"
+                          : "Alle Abweichungen geprüft & bestätigen"}
+                      </button>
+                    </div>
+                  )}
+                  <div className="max-h-72 overflow-y-auto rounded border border-slate-200 bg-white">
+                    <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600">
+                        <tr>
+                          {modus === "planung_zu_gueltig" && <th className="px-2.5 py-1.5">OK</th>}
+                          <th className="px-2.5 py-1.5">Status</th>
+                          <th className="px-2.5 py-1.5">Bereich</th>
+                          <th className="px-2.5 py-1.5">Klasse / Kurs</th>
+                          <th className="px-2.5 py-1.5">Fach</th>
+                          <th className="px-2.5 py-1.5">UV-Plan</th>
+                          <th className="px-2.5 py-1.5">SVWS-Ist</th>
+                          <th className="px-2.5 py-1.5">Hinweis</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {abweichungenRk.slice(0, 80).map((e, i) => (
+                          <tr key={`${e.schluessel}-${i}`} className="bg-amber-50/40">
+                            {modus === "planung_zu_gueltig" && (
+                              <td className="px-2.5 py-1.5">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Abweichung ${e.bezeichnung} bestätigen`}
+                                  checked={bestaetigteAbweichungen.has(e.schluessel)}
+                                  onChange={(ev) => {
+                                    setBestaetigteAbweichungen((prev) => {
+                                      const next = new Set(prev);
+                                      if (ev.target.checked) next.add(e.schluessel);
+                                      else next.delete(e.schluessel);
+                                      return next;
+                                    });
+                                  }}
+                                />
+                              </td>
+                            )}
+                            <td className="px-2.5 py-1.5 font-semibold text-red-900">
+                              {e.status === "abweichende_lehrkraft"
+                                ? "Lehrkraft ≠"
+                                : e.status === "abweichende_stunden"
+                                  ? "Stunden ≠"
+                                  : e.status === "fehlt_im_svws"
+                                    ? "Fehlt im SVWS"
+                                    : "Neu im SVWS"}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-slate-600">{e.bereich}</td>
+                            <td className="px-2.5 py-1.5 font-medium text-slate-900">{e.bezeichnung}</td>
+                            <td className="px-2.5 py-1.5 font-mono">{e.fach_kuerzel}</td>
+                            <td className="px-2.5 py-1.5 font-mono">{e.uv_lehrkraft ?? "–"}</td>
+                            <td className="px-2.5 py-1.5 font-mono font-semibold">{e.svws_lehrkraft ?? "–"}</td>
+                            <td className="px-2.5 py-1.5 text-slate-700">{e.detail}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>

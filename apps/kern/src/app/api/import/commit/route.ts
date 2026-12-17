@@ -142,11 +142,15 @@ export async function POST(req: Request) {
   try {
     if (modus === "planung_zu_gueltig") {
       const userKennung = authRes.session.user.email || authRes.session.user.name;
+      const bestaetigeAbweichungen = Array.isArray(body.bestaetige_abweichungen)
+        ? body.bestaetige_abweichungen.filter((x): x is string => typeof x === "string")
+        : [];
       const res = uebernehmePlanungZuGueltig(conn, parsed.data, {
         uv_plan_id: uvPlanId,
         backup_dir: getBackupDir(),
         benutzer_kennung: userKennung,
         uebungsdaten: Boolean(body.uebungsdaten ?? false),
+        bestaetige_abweichungen: bestaetigeAbweichungen,
       });
       return NextResponse.json({
         ok: true,

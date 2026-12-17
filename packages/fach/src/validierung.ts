@@ -5,12 +5,14 @@
 export class Fachfehler extends Error {
   readonly status: number;
   readonly code: string;
+  readonly details?: Record<string, unknown>;
 
-  constructor(message: string, status = 400, code = "FACHFEHLER") {
+  constructor(message: string, status = 400, code = "FACHFEHLER", details?: Record<string, unknown>) {
     super(message);
     this.name = "Fachfehler";
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
