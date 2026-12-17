@@ -104,7 +104,9 @@ export function Schritt3Vorlagen({
                       </Link>
                       <a
                         href={`/api/uv/vorlage?plan=${encodeURIComponent(ws.plan.plan_id)}&fach=${encodeURIComponent(f.fach_id)}&format=xlsx`}
-                        onClick={() => setTimeout(() => router.refresh(), 800)}
+                        onClick={() => {
+                          if (kannSchreiben && f.status === "offen") void markAusgegeben(f.fach_id);
+                        }}
                         className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 font-medium text-emerald-950 hover:bg-emerald-100"
                       >
                         Excel (.xlsx)
@@ -544,6 +546,18 @@ export function Schritt4Ruecklaeufe({
                   Geprüfte Vorschläge übernehmen
                 </button>
               </div>
+
+              {excelPruefung.fehlende_lerngruppen && excelPruefung.fehlende_lerngruppen.length > 0 && (
+                <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                  <strong>Hinweis ({excelPruefung.fehlende_lerngruppen.length} fehlende Zeile(n) im Rücklauf):</strong>{" "}
+                  Folgende Lerngruppen des Fachs fehlen in der hochgeladenen Datei und bleiben unverändert:{" "}
+                  {excelPruefung.fehlende_lerngruppen
+                    .slice(0, 8)
+                    .map((l) => `${l.jahrgang} ${l.bezeichnung}`)
+                    .join(", ")}
+                  {excelPruefung.fehlende_lerngruppen.length > 8 ? " …" : ""}
+                </div>
+              )}
 
               <div className="max-h-80 overflow-y-auto rounded border border-slate-200">
                 <table className="min-w-full divide-y divide-slate-200 text-left text-xs">

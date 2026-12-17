@@ -5,7 +5,6 @@ import {
   erzeugeFachschaftsExcel,
   ladePlanAbzugAusDb,
   pruefeFachschaftsExcel,
-  setzeFachschaftsstatus,
 } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
@@ -30,7 +29,6 @@ export async function GET(req: Request) {
 
   const conn = getKernConnection();
   const abzug = ladePlanAbzugAusDb(conn.db);
-  const userKennung = authCheck.session.user.email || authCheck.session.user.name;
 
   try {
     if (format === "json") {
@@ -38,22 +36,8 @@ export async function GET(req: Request) {
       return NextResponse.json({ ok: true, daten });
     }
 
+    // P2-1: GET ist strikt lesend (Statuswechsel „vorlage_ausgegeben“ läuft CSRF-geschützt über POST /api/uv)
     const { buffer, filename } = await erzeugeFachschaftsExcel(abzug, planId, fachId);
-
-    // Status automatisch auf "vorlage_ausgegeben" setzen, wenn noch "offen" und Planung
-    const plan = abzug.planstaende.find((p) => p.plan_id === planId);
-    const curStatus = (abzug.fachschaftsstatus ?? []).find(
-      (fs) => fs.plan_id === planId && fs.fach_id === fachId,
-    )?.status;
-    if (plan?.art === "Planung" && (!curStatus || curStatus === "offen")) {
-      setzeFachschaftsstatus(conn, {
-        plan_id: planId,
-        fach_id: fachId,
-        status: "vorlage_ausgegeben",
-        quelle_formular: filename,
-        benutzer_kennung: userKennung,
-      });
-    }
 
     return new NextResponse(new Uint8Array(buffer), {
       status: 200,

@@ -41,6 +41,7 @@ import {
   type ImportPaketV1,
   type ImportWarnung,
 } from "@fachwerk/schema";
+import { Fachfehler } from "./validierung.ts";
 import type { PlanAbzug } from "./types.ts";
 
 /** Bildet Fremdsprachen-Statistikkürzel (z. B. F6, L6, S0, S8, E5) auf das Lehrbefähigungs-Basiskürzel ab. */
@@ -199,23 +200,25 @@ export function erstelleImportPruefliste(
     else imSvwsBerichtigen.push(w);
   }
 
-  // I2 & N5 & N6: Geplante Zeilen, fehlende geplante Lerngruppen & Verweise auf entfallene Lerngruppen prüfen
+  // I2 & N5 & N6 & P2-16: Geplante Zeilen, fehlende geplante Lerngruppen & Verweise auf entfallene Lerngruppen prüfen
   const targetPlanId = paket.abschnitt.halbjahr;
   const incomingLgIds = new Set(paket.lerngruppen.map((lg) => `LG_${targetPlanId}_${lg.svws_key}`));
   const bestehendePlanLgs = db
     .select({
       id: lerngruppe.lerngruppe_id,
+      plan_id: lerngruppe.plan_id,
       bezeichnung: lerngruppe.bezeichnung,
       zeilenart: lerngruppe.zeilenart,
     })
     .from(lerngruppe)
     .all()
-    .filter((l) => l.id.startsWith(`LG_${targetPlanId}_`));
+    .filter((l) => l.plan_id === targetPlanId);
+  const bestehendePlanLgIds = new Set(bestehendePlanLgs.map((l) => l.id));
   const alleZutsFuerPlan = db
     .select({ lg: zuteilung.lerngruppe_id, zeilenart: zuteilung.zeilenart })
     .from(zuteilung)
     .all()
-    .filter((z) => z.lg.startsWith(`LG_${targetPlanId}_`));
+    .filter((z) => bestehendePlanLgIds.has(z.lg));
   const lgsMitGeplantZut = new Set(
     alleZutsFuerPlan.filter((z) => z.zeilenart === "geplant").map((z) => z.lg),
   );
@@ -360,12 +363,7 @@ export function erstelleImportPruefliste(
   };
 }
 
-/** Übernimmt ein geprüftes fachwerk-import.v1.json atomar per BEGIN IMMEDIATE (inkl. Vorab-Backup & Post-Write-Summenprobe). */
-export function uebernehmeImportPaket(
-  conn: FachwerkConnection,
-  paket: ImportPaketV1,
-  optionen?: { backupDir?: string; uebungsdaten?: boolean },
-): {
+export interface ImportUebernahmeErgebnis {
   planId: string;
   backupPath: string | null;
   personen: number;
@@ -377,16 +375,30 @@ export function uebernehmeImportPaket(
   entfernteVeralteteLerngruppen: number;
   geschuetzteGeplantZeilen: number;
   geloesteVerweise: number;
-} {
+}
+
+/**
+ * Kern der SVWS-Paketübernahme – MUSS innerhalb einer laufenden `withImmediateTransaction` aufgerufen werden!
+ * Ermöglicht atomare Verbund-Transaktionen (z. B. Übergang Planung → gültig inkl. Import, P0-2).
+ */
+export function uebernehmeImportPaketInTransaktion(
+  conn: FachwerkConnection,
+  paket: ImportPaketV1,
+  optionen?: { uebungsdaten?: boolean },
+): Omit<ImportUebernahmeErgebnis, "backupPath"> {
   const stand = paket.erzeugt_am.slice(0, 10);
   const planId = paket.abschnitt.halbjahr;
 
-  let backupPath: string | null = null;
-  if (conn.dbPath !== ":memory:" && optionen?.backupDir) {
-    const ts = new Date().toISOString().replace(/[:.]/g, "-");
-    const target = path.join(optionen.backupDir, `vor-import-${ts}.sqlite`);
-    const res = createVerifiedBackup(conn.sqlite, target);
-    backupPath = res.backupPath;
+  // P2-4: Ein regulärer Import darf niemals still in einen Planstand im Status „Planung“ schreiben!
+  const existingPlan = conn.sqlite
+    .prepare(`SELECT art FROM planstand WHERE plan_id = ?`)
+    .get(planId) as { art: string } | undefined;
+  if (existingPlan && existingPlan.art === "Planung") {
+    throw new Fachfehler(
+      `Der Planstand ${planId} befindet sich im Status „Planung“. Bitte verwenden Sie den Modus „Rückkontrolle“ oder „Übergang Planung → gültig“.`,
+      409,
+      "PLANSTAND_IST_PLANUNG",
+    );
   }
 
   let zuteilungCount = 0;
@@ -397,7 +409,7 @@ export function uebernehmeImportPaket(
   let geschuetzteGeplantZeilen = 0;
   let geloesteVerweise = 0;
 
-  withImmediateTransaction(conn.sqlite, () => {
+  {
     // 0. Schuleinstellungen aktualisieren (Datenschutz-Schalter bleiben standardmäßig aus!)
     conn.db
       .insert(schule_einstellung)
@@ -1220,16 +1232,14 @@ export function uebernehmeImportPaket(
         );
       }
     }
-  });
-
-  const fkErrors = conn.sqlite.pragma("foreign_key_check") as unknown[];
-  if (fkErrors.length > 0) {
-    throw new Error(`Fremdschlüsselfehler nach Import: ${JSON.stringify(fkErrors.slice(0, 5))}`);
+    const fkErrors = conn.sqlite.pragma("foreign_key_check") as unknown[];
+    if (fkErrors.length > 0) {
+      throw new Error(`Fremdschlüsselfehler nach Import: ${JSON.stringify(fkErrors.slice(0, 5))}`);
+    }
   }
 
   return {
     planId,
-    backupPath,
     personen: paket.personen.length,
     lerngruppen: paket.lerngruppen.length,
     zuteilungen: zuteilungCount,
@@ -1239,6 +1249,32 @@ export function uebernehmeImportPaket(
     entfernteVeralteteLerngruppen,
     geschuetzteGeplantZeilen,
     geloesteVerweise,
+  };
+}
+
+/** Übernimmt ein geprüftes fachwerk-import.v1.json atomar per BEGIN IMMEDIATE (inkl. Vorab-Backup & Post-Write-Summenprobe). */
+export function uebernehmeImportPaket(
+  conn: FachwerkConnection,
+  paket: ImportPaketV1,
+  optionen?: { backupDir?: string; uebungsdaten?: boolean },
+): ImportUebernahmeErgebnis {
+  let backupPath: string | null = null;
+  if (conn.dbPath !== ":memory:" && optionen?.backupDir) {
+    const ts = new Date().toISOString().replace(/[:.]/g, "-");
+    const target = path.join(optionen.backupDir, `vor-import-${ts}.sqlite`);
+    const res = createVerifiedBackup(conn.sqlite, target);
+    backupPath = res.backupPath;
+  }
+
+  const kern = withImmediateTransaction(conn.sqlite, () =>
+    uebernehmeImportPaketInTransaktion(conn, paket, {
+      uebungsdaten: optionen?.uebungsdaten,
+    }),
+  );
+
+  return {
+    ...kern,
+    backupPath,
   };
 }
 

@@ -896,6 +896,29 @@ export async function extrahiereImportPaket(
   // Kopplungsverdacht: dieselbe Lehrkraft im selben Jahrgang+Fach über >= 2 Klassen mit Teilgruppen
   const kopplungMap = new Map<string, { klassen: string[]; susSumme: number; fachKrz: string; jg: string }>();
   const sortedKvEntries = [...kvMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const usedSvwsKeys = new Set<string>(lerngruppen.map((l) => l.svws_key));
+
+  const medianSchuelerId = (ids: Set<number>): number => {
+    if (ids.size === 0) return Number.MAX_SAFE_INTEGER;
+    const sorted = [...ids].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+  };
+  const minSchuelerId = (ids: Set<number>): number => {
+    let min = Number.MAX_SAFE_INTEGER;
+    for (const id of ids) if (id < min) min = id;
+    return min;
+  };
+  const sortTeilgruppen = <T extends { schuelerIds: Set<number>; fachlehrerId: number | null }>(list: T[]): T[] =>
+    [...list].sort((a, b) => {
+      const medDiff = medianSchuelerId(a.schuelerIds) - medianSchuelerId(b.schuelerIds);
+      if (medDiff !== 0) return medDiff;
+      const minDiff = minSchuelerId(a.schuelerIds) - minSchuelerId(b.schuelerIds);
+      if (minDiff !== 0) return minDiff;
+      const hDiff = hashSchuelerMenge(a.schuelerIds).localeCompare(hashSchuelerMenge(b.schuelerIds));
+      if (hDiff !== 0) return hDiff;
+      return (a.fachlehrerId ?? -1) - (b.fachlehrerId ?? -1);
+    });
 
   for (const [, grp] of sortedKvEntries) {
     const klInfo = klasseById.get(grp.klassenId);
@@ -987,16 +1010,32 @@ export async function extrahiereImportPaket(
       addLehrerSum(zid, zCh);
     }
 
-    // N5: Stabile KV-Lerngruppen-Identität ohne Lehrkraft im Schlüssel (überlebt Lehrkraftwechsel!)
-    const echteGeschwister = siblings.filter(
-      (s) => !(s.fachlehrerId === null && hatUnterrichteteSchwester),
+    // N5 / P1-17 / P2-15: Stabile KV-Lerngruppen-Identität ohne Lehrkraft im Schlüssel.
+    // Bei Teilgruppen sichert die Median-Sortierung nach Schüler-ID stabile Slots (_TG_1, _TG_2, …),
+    // die sowohl Lehrkraftwechsel als auch einzelne Schülerzu-/-abgänge überleben und Duplikate verhindern.
+    const echteGeschwister = sortTeilgruppen(
+      siblings.filter((s) => !(s.fachlehrerId === null && hatUnterrichteteSchwester)),
+    );
+    const scheinGeschwister = sortTeilgruppen(
+      siblings.filter((s) => s.fachlehrerId === null && hatUnterrichteteSchwester),
     );
     const kvBasisKey = `KV_${grp.klassenId}_${grp.fachId}_${grp.kursart}`;
-    const svwsKey = istScheingruppeOhneBedarf
-      ? `${kvBasisKey}_SCHEIN_${hashSchuelerMenge(grp.schuelerIds)}`
-      : echteGeschwister.length === 1
-        ? kvBasisKey
-        : `${kvBasisKey}_TG_${hashSchuelerMenge(grp.schuelerIds)}`;
+    let svwsKey: string;
+    if (istScheingruppeOhneBedarf) {
+      const idx = Math.max(0, scheinGeschwister.indexOf(grp)) + 1;
+      svwsKey = `${kvBasisKey}_SCHEIN_${idx}`;
+    } else if (echteGeschwister.length === 1) {
+      svwsKey = kvBasisKey;
+    } else {
+      const idx = Math.max(0, echteGeschwister.indexOf(grp)) + 1;
+      svwsKey = `${kvBasisKey}_TG_${idx}`;
+    }
+    if (usedSvwsKeys.has(svwsKey)) {
+      let suffix = 2;
+      while (usedSvwsKeys.has(`${svwsKey}_${suffix}`)) suffix += 1;
+      svwsKey = `${svwsKey}_${suffix}`;
+    }
+    usedSvwsKeys.add(svwsKey);
 
     const lgItem: z.infer<typeof ImportLerngruppeSchema> = {
       svws_key: svwsKey,

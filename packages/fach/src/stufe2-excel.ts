@@ -12,10 +12,145 @@ async function loadExcelJS(): Promise<typeof ExcelJSType> {
 
 export const FACHSCHAFT_FORMULAR_VERSION = "1";
 
+const MAX_XLSX_ENTRIES = 256;
+const MAX_XLSX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024; // 20 MiB gesamt (P1-10)
+const MAX_XLSX_SINGLE_ENTRY_BYTES = 10 * 1024 * 1024; // 10 MiB pro XML-Eintrag
+const MAX_XLSX_COMPRESSION_RATIO = 100;
+const MAX_XLSX_ROWS = 2500;
+const MAX_BEMERKUNG_ZEICHEN = 240;
+
+/**
+ * P1-10: Prüft das ZIP-Zentralverzeichnis einer .xlsx-Datei VOR dem Entpacken durch exceljs
+ * gegen ZIP-Bomben, ZIP64, zu viele Einträge und extremes Kompressionsverhältnis.
+ */
+export function pruefeXlsxZipSicher(raw: Buffer | Uint8Array): void {
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  if (buf.byteLength < 22 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+    throw new Fachfehler("Die hochgeladene Datei ist keine gültige Excel-Datei (.xlsx).", 400);
+  }
+
+  // End-of-Central-Directory (EOCD, 0x06054b50) rückwärts suchen (max. 64 KiB Kommentar + 22 B)
+  const minPos = Math.max(0, buf.byteLength - 65557);
+  let eocdPos = -1;
+  for (let pos = buf.byteLength - 22; pos >= minPos; pos--) {
+    if (buf.readUInt32LE(pos) === 0x06054b50) {
+      eocdPos = pos;
+      break;
+    }
+  }
+  if (eocdPos < 0) {
+    throw new Fachfehler("Ungültige ZIP-Struktur in der Excel-Datei.", 400);
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdPos + 10);
+  const cdSize = buf.readUInt32LE(eocdPos + 12);
+  const cdOffset = buf.readUInt32LE(eocdPos + 16);
+
+  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Fachfehler("ZIP64-Archive sind für Fachschaftsvorlagen nicht zulässig.", 413, "XLSX_ZIP_BOMBE");
+  }
+  if (totalEntries === 0 || totalEntries > MAX_XLSX_ENTRIES) {
+    throw new Fachfehler(
+      `Excel-Archiv enthält eine unzulässige Anzahl von Einträgen (${totalEntries}, erlaubt max. ${MAX_XLSX_ENTRIES}).`,
+      413,
+      "XLSX_ZIP_BOMBE",
+    );
+  }
+  if (cdOffset + cdSize > eocdPos) {
+    throw new Fachfehler("Beschädigtes ZIP-Zentralverzeichnis in der Excel-Datei.", 400);
+  }
+
+  let offset = cdOffset;
+  let totalUncompressed = 0;
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (offset + 46 > cdOffset + cdSize || buf.readUInt32LE(offset) !== 0x02014b50) {
+      throw new Fachfehler("Ungültiger Eintrag im ZIP-Zentralverzeichnis.", 400);
+    }
+    const compSize = buf.readUInt32LE(offset + 20);
+    const uncompSize = buf.readUInt32LE(offset + 24);
+    const nameLen = buf.readUInt16LE(offset + 28);
+    const extraLen = buf.readUInt16LE(offset + 30);
+    const commentLen = buf.readUInt16LE(offset + 32);
+
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff) {
+      throw new Fachfehler("ZIP64-Einträge sind für Fachschaftsvorlagen nicht zulässig.", 413, "XLSX_ZIP_BOMBE");
+    }
+    if (offset + 46 + nameLen + extraLen + commentLen > cdOffset + cdSize) {
+      throw new Fachfehler("Abgeschnittener Eintrag im ZIP-Zentralverzeichnis.", 400);
+    }
+
+    const entryName = buf.subarray(offset + 46, offset + 46 + nameLen).toString("utf8");
+    if (entryName.includes("..") || entryName.startsWith("/") || entryName.startsWith("\\")) {
+      throw new Fachfehler("Unzulässiger Dateipfad innerhalb der Excel-Datei.", 400);
+    }
+    if (uncompSize === 0 && compSize > 64) {
+      throw new Fachfehler("Verdächtige Größenangabe im ZIP-Zentralverzeichnis (mögliche ZIP-Bombe).", 413, "XLSX_ZIP_BOMBE");
+    }
+    if (uncompSize > MAX_XLSX_SINGLE_ENTRY_BYTES) {
+      throw new Fachfehler(
+        `Einzelner Inhalt der Excel-Datei überschreitet das Limit von ${MAX_XLSX_SINGLE_ENTRY_BYTES / (1024 * 1024)} MiB.`,
+        413,
+        "XLSX_ZIP_BOMBE",
+      );
+    }
+    totalUncompressed += uncompSize;
+    if (totalUncompressed > MAX_XLSX_UNCOMPRESSED_BYTES) {
+      throw new Fachfehler(
+        `Entpackte Gesamtgröße der Excel-Datei überschreitet das Limit von ${MAX_XLSX_UNCOMPRESSED_BYTES / (1024 * 1024)} MiB.`,
+        413,
+        "XLSX_ZIP_BOMBE",
+      );
+    }
+    if (uncompSize > 100_000 && compSize > 0 && uncompSize / compSize > MAX_XLSX_COMPRESSION_RATIO) {
+      throw new Fachfehler(
+        "Unplausibel hohes Kompressionsverhältnis in der Excel-Datei (ZIP-Bomben-Schutz).",
+        413,
+        "XLSX_ZIP_BOMBE",
+      );
+    }
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+}
+
+/** P1-11 & P2-19: Typgerechtes, sicheres Auslesen einer Excel-Zelle ohne „[object Object]“-Artefakte. */
+function leseExcelZelleSicher(
+  cell: ExcelJSType.Cell,
+): { ok: true; text: string; numValue?: number } | { ok: false; fehler: string } {
+  const val = cell.value;
+  if (val === null || val === undefined) return { ok: true, text: "" };
+  if (typeof val === "string") return { ok: true, text: val.normalize("NFC") };
+  if (typeof val === "number") return { ok: true, text: String(val), numValue: val };
+  if (typeof val === "boolean") return { ok: true, text: val ? "WAHR" : "FALSCH" };
+  if (val instanceof Date) return { ok: true, text: val.toISOString().slice(0, 10) };
+
+  if (typeof val === "object") {
+    const obj = val as unknown as Record<string, unknown>;
+    if ("error" in obj) {
+      return { ok: false, fehler: `Excel-Fehlerwert in Zelle (${String(obj.error)}) ist nicht zulässig.` };
+    }
+    if ("formula" in obj || "sharedFormula" in obj) {
+      return { ok: false, fehler: "Formelzellen sind im Rücklauf nicht zulässig – bitte nur einfache Werte eintragen." };
+    }
+    if (Array.isArray(obj.richText)) {
+      const joined = obj.richText
+        .map((part) => (part && typeof part === "object" && "text" in part ? String((part as { text: unknown }).text ?? "") : ""))
+        .join("")
+        .normalize("NFC");
+      return { ok: true, text: joined };
+    }
+    if ("text" in obj && typeof obj.text === "string") {
+      return { ok: true, text: obj.text.normalize("NFC") };
+    }
+    return { ok: false, fehler: "Nicht unterstütztes Excel-Zellformat." };
+  }
+
+  return { ok: false, fehler: "Unbekannter Excel-Zelltyp." };
+}
+
 function safeExcelText(val: string | null | undefined): string {
-  const s = val ?? "";
-  // Schutz vor Formelausführung in Excel/LibreOffice bei nutzergepflegten Texten
-  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  // P2-5: In .xlsx werden String-Zellen nicht als Formel ausgewertet; kein sichtbares Apostroph voranstellen.
+  return (val ?? "").normalize("NFC");
 }
 
 function zeilenFingerprint(lg: {
@@ -93,10 +228,11 @@ export async function erzeugeFachschaftsExcel(
     { width: 15, hidden: true },
   ];
 
-  // AutoFilter auf sichtbare Spalten (Sortieren & Filtern im geschützten Blatt freigegeben!)
+  // P1-12: AutoFilter über ALLE Spalten A:K ziehen, damit beim Sortieren die versteckten
+  // Strukturspalten J (LG_ID) und K (FINGERPRINT) mit den sichtbaren Zeilen zusammenbleiben!
   sheet.autoFilter = {
     from: { row: 4, column: 1 },
-    to: { row: Math.max(4, 4 + daten.lerngruppen.length), column: 9 },
+    to: { row: Math.max(4, 4 + daten.lerngruppen.length), column: 11 },
   };
 
   let rowIdx = 5;
@@ -208,6 +344,7 @@ export interface ExcelRuecklaufPruefung {
   fach_kuerzel: string;
   formular_version: string;
   zeilen: ExcelRuecklaufZeile[];
+  fehlende_lerngruppen: Array<{ lerngruppe_id: string; jahrgang: string; bezeichnung: string }>;
   fehler_anzahl: number;
   neu_oder_geaendert_anzahl: number;
   unveraendert_anzahl: number;
@@ -216,8 +353,8 @@ export interface ExcelRuecklaufPruefung {
 }
 
 /**
- * Liest eine zurückgesendete Fachschafts-Excel-Datei (`exceljs`) ein, prüft Metadaten &
- * zeilenweisen Struktur-Fingerprint und erstellt die Vergleichsansicht „Quelle gegen Entscheidung“.
+ * Liest eine zurückgesendete Fachschafts-Excel-Datei (`exceljs`) ein, prüft ZIP-Sicherheit, Metadaten &
+ * zeilenweisen Struktur-Fingerprint (inkl. Abgleich der sichtbaren Spalten A–E) und erstellt die Vergleichsansicht.
  */
 export async function pruefeFachschaftsExcel(
   abzug: PlanAbzug,
@@ -225,6 +362,9 @@ export async function pruefeFachschaftsExcel(
   buffer: Buffer | Uint8Array,
   erwartetesFachId?: string,
 ): Promise<ExcelRuecklaufPruefung> {
+  // P1-10: ZIP-Zentralverzeichnis VOR dem Entpacken gegen ZIP-Bomben prüfen!
+  pruefeXlsxZipSicher(buffer);
+
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
   try {
@@ -241,13 +381,21 @@ export async function pruefeFachschaftsExcel(
       400,
     );
   }
+  if (mainSheet.rowCount > MAX_XLSX_ROWS) {
+    throw new Fachfehler(
+      `Excel-Blatt überschreitet das Zeilenlimit (${mainSheet.rowCount} Zeilen, erlaubt max. ${MAX_XLSX_ROWS}).`,
+      400,
+    );
+  }
 
   const meta = new Map<string, string>();
   metaSheet.eachRow((row, idx) => {
     if (idx === 1) return;
-    const k = String(row.getCell(1).value ?? "").trim();
-    const v = String(row.getCell(2).value ?? "").trim();
-    if (k) meta.set(k, v);
+    const kRes = leseExcelZelleSicher(row.getCell(1));
+    const vRes = leseExcelZelleSicher(row.getCell(2));
+    if (kRes.ok && vRes.ok && kRes.text.trim()) {
+      meta.set(kRes.text.trim(), vRes.text.trim());
+    }
   });
 
   const formVer = meta.get("formular_version") ?? "";
@@ -278,21 +426,88 @@ export async function pruefeFachschaftsExcel(
 
   const paarLgIds = new Set(holeJahrespaarLerngruppen(abzug, paar).map((l) => l.lerngruppe_id));
   const lgById = new Map(ws.lerngruppen.filter((l) => l.fach_id === metaFachId).map((l) => [l.lerngruppe_id, l]));
-  const personByKrz = new Map(abzug.personen.map((p) => [p.kuerzel.trim().toUpperCase(), p]));
+  // P2-19: Unicode NFC-Normalisierung für den Kürzelabgleich (z. B. Umlaute aus macOS/LibreOffice)
+  const personByKrz = new Map(
+    abzug.personen.map((p) => [p.kuerzel.normalize("NFC").trim().toUpperCase(), p]),
+  );
+  const konfliktNotizByLg = new Map<string, string | null>();
+  for (const st of abzug.uv_konflikt_status ?? []) {
+    if (st.plan_id === paar.plan.plan_id && st.lerngruppe_id && st.konflikt_key === `UNBESETZTE_LERNGRUPPE|${st.lerngruppe_id}|`) {
+      konfliktNotizByLg.set(st.lerngruppe_id, st.notiz ?? null);
+    }
+  }
 
   const zeilen: ExcelRuecklaufZeile[] = [];
   const seenLg = new Set<string>();
 
   mainSheet.eachRow((row, rowNumber) => {
     if (rowNumber < 5) return;
-    const lgId = String(row.getCell(10).value ?? "").trim();
-    const fpExcel = String(row.getCell(11).value ?? "").trim();
+    const lgIdCell = leseExcelZelleSicher(row.getCell(10));
+    const fpCell = leseExcelZelleSicher(row.getCell(11));
+    const lgId = lgIdCell.ok ? lgIdCell.text.trim() : "";
+    const fpExcel = fpCell.ok ? fpCell.text.trim() : "";
     if (!lgId) return;
-    if (seenLg.has(lgId)) return;
+
+    const visJgCell = leseExcelZelleSicher(row.getCell(1));
+    const visBezCell = leseExcelZelleSicher(row.getCell(2));
+    const visStdCell = leseExcelZelleSicher(row.getCell(4));
+    const visGiltCell = leseExcelZelleSicher(row.getCell(5));
+    const krzCell = leseExcelZelleSicher(row.getCell(8));
+    const bemCell = leseExcelZelleSicher(row.getCell(9));
+
+    const visJg = visJgCell.ok ? visJgCell.text.trim() : "";
+    const visBez = visBezCell.ok ? visBezCell.text.trim() : "";
+    const visGilt = visGiltCell.ok ? visGiltCell.text.trim() : "";
+
+    // P2-20: Doppelte Zeilen derselben Lerngruppe nicht still ignorieren, sondern als Strukturfehler melden!
+    if (seenLg.has(lgId)) {
+      const lgRef = lgById.get(lgId);
+      zeilen.push({
+        lerngruppe_id: lgId,
+        jahrgang: lgRef?.jahrgang ?? visJg,
+        bezeichnung: lgRef?.bezeichnung ?? visBez,
+        wochenstunden_ch: lgRef?.wochenstunden_ch ?? 0,
+        gilt_in: lgRef?.gilt_in ?? visGilt,
+        eingelesen_kuerzel: krzCell.ok ? (krzCell.text.trim().toUpperCase() || null) : null,
+        aufgeloest_person_id: null,
+        bemerkung: bemCell.ok ? (bemCell.text.trim() || null) : null,
+        vorbelegung_kuerzel: lgRef?.vorbelegung?.person_kuerzel ?? null,
+        bisher_vorschlag_kuerzel: lgRef?.vorschlag?.person_kuerzel ?? null,
+        entscheidung_kuerzel: lgRef?.entscheidung?.person_kuerzel ?? null,
+        status: "struktur_abweichung",
+        hinweis: `Doppelte Zeile für Lerngruppe ${lgRef?.bezeichnung ?? lgId} in Zeile ${rowNumber} – bitte Duplikat entfernen.`,
+      });
+      return;
+    }
     seenLg.add(lgId);
 
-    const rawKrz = String(row.getCell(8).value ?? "").trim().replace(/^'/, "");
-    const rawBem = String(row.getCell(9).value ?? "").trim().replace(/^'/, "");
+    // P1-11: Formel-/Fehlerzellen sofort als Strukturabweichung abweisen (kein "[object Object]")
+    if (!krzCell.ok || !bemCell.ok || !visJgCell.ok || !visBezCell.ok || !visStdCell.ok || !visGiltCell.ok) {
+      const lgRef = lgById.get(lgId);
+      const fehlerGrund =
+        (!krzCell.ok && krzCell.fehler) ||
+        (!bemCell.ok && bemCell.fehler) ||
+        "Unzulässiger Zellinhalt (Formel oder Fehlerwert) in dieser Zeile.";
+      zeilen.push({
+        lerngruppe_id: lgId,
+        jahrgang: lgRef?.jahrgang ?? visJg,
+        bezeichnung: lgRef?.bezeichnung ?? visBez,
+        wochenstunden_ch: lgRef?.wochenstunden_ch ?? 0,
+        gilt_in: lgRef?.gilt_in ?? visGilt,
+        eingelesen_kuerzel: null,
+        aufgeloest_person_id: null,
+        bemerkung: null,
+        vorbelegung_kuerzel: lgRef?.vorbelegung?.person_kuerzel ?? null,
+        bisher_vorschlag_kuerzel: lgRef?.vorschlag?.person_kuerzel ?? null,
+        entscheidung_kuerzel: lgRef?.entscheidung?.person_kuerzel ?? null,
+        status: "struktur_abweichung",
+        hinweis: fehlerGrund,
+      });
+      return;
+    }
+
+    const rawKrz = krzCell.text.normalize("NFC").trim().replace(/^'/, "");
+    const rawBem = bemCell.text.normalize("NFC").trim().replace(/^'/, "");
     const normKrz = rawKrz ? rawKrz.toUpperCase() : null;
     const normBem = rawBem || null;
 
@@ -300,10 +515,10 @@ export async function pruefeFachschaftsExcel(
     if (!lg || !paarLgIds.has(lgId)) {
       zeilen.push({
         lerngruppe_id: lgId,
-        jahrgang: String(row.getCell(1).value ?? ""),
-        bezeichnung: String(row.getCell(2).value ?? lgId),
+        jahrgang: visJg,
+        bezeichnung: visBez || lgId,
         wochenstunden_ch: 0,
-        gilt_in: String(row.getCell(5).value ?? ""),
+        gilt_in: visGilt,
         eingelesen_kuerzel: normKrz,
         aufgeloest_person_id: null,
         bemerkung: normBem,
@@ -316,8 +531,22 @@ export async function pruefeFachschaftsExcel(
       return;
     }
 
+    // P1-12 & P2-20: Fingerprint Pflicht (leer = Fehler!) UND Abgleich der sichtbaren Spalten A, B, D, E gegen DB!
     const expectedFp = zeilenFingerprint(lg);
-    if (fpExcel && fpExcel !== expectedFp) {
+    const visStdNum =
+      visStdCell.numValue !== undefined
+        ? visStdCell.numValue
+        : Number(visStdCell.text.trim().replace(",", "."));
+    const visStdCh = Number.isFinite(visStdNum) ? Math.round(visStdNum * 100) : -1;
+    const sichtbarerFp = zeilenFingerprint({
+      lerngruppe_id: lgId,
+      jahrgang: visJg,
+      bezeichnung: visBez,
+      wochenstunden_ch: visStdCh,
+      gilt_in: visGilt,
+    });
+
+    if (!fpExcel || fpExcel !== expectedFp || sichtbarerFp !== expectedFp) {
       zeilen.push({
         lerngruppe_id: lgId,
         jahrgang: lg.jahrgang,
@@ -331,7 +560,31 @@ export async function pruefeFachschaftsExcel(
         bisher_vorschlag_kuerzel: lg.vorschlag?.person_kuerzel ?? null,
         entscheidung_kuerzel: lg.entscheidung?.person_kuerzel ?? null,
         status: "struktur_abweichung",
-        hinweis: "Struktur-Fingerprint weicht ab (Stunden, Halbjahr oder Bezeichnung seit Ausgabe geändert).",
+        hinweis: !fpExcel
+          ? "Struktur-Fingerprint fehlt – Zeile manipuliert oder unvollständig."
+          : sichtbarerFp !== expectedFp
+            ? "Sichtbare Spalten (Jahrgang, Klasse/Kurs, Std. oder Halbjahre) passen nicht zur versteckten Lerngruppen-ID – mögliche unvollständige Sortierung."
+            : "Struktur-Fingerprint weicht ab (Stunden, Halbjahr oder Bezeichnung seit Ausgabe geändert).",
+      });
+      return;
+    }
+
+    // P2-22: Bemerkungslänge bereits beim Einlesen prüfen (statt späterem 400 beim Übernehmen)
+    if (normBem && normBem.length > MAX_BEMERKUNG_ZEICHEN) {
+      zeilen.push({
+        lerngruppe_id: lgId,
+        jahrgang: lg.jahrgang,
+        bezeichnung: lg.bezeichnung,
+        wochenstunden_ch: lg.wochenstunden_ch,
+        gilt_in: lg.gilt_in,
+        eingelesen_kuerzel: normKrz,
+        aufgeloest_person_id: null,
+        bemerkung: normBem,
+        vorbelegung_kuerzel: lg.vorbelegung?.person_kuerzel ?? null,
+        bisher_vorschlag_kuerzel: lg.vorschlag?.person_kuerzel ?? null,
+        entscheidung_kuerzel: lg.entscheidung?.person_kuerzel ?? null,
+        status: "struktur_abweichung",
+        hinweis: `Bemerkung überschreitet ${MAX_BEMERKUNG_ZEICHEN} Zeichen (${normBem.length} Zeichen) – bitte kürzen.`,
       });
       return;
     }
@@ -356,12 +609,23 @@ export async function pruefeFachschaftsExcel(
       return;
     }
 
+    // P1-13: Bemerkung ohne Kürzel konsistent & idempotent gegen bestehenden Vorschlag oder Klärungshinweis prüfen
     const gleichWieBisher =
-      (lg.vorschlag?.person_id ?? null) === (person?.person_id ?? null) &&
-      (lg.vorschlag?.bemerkung ?? null) === normBem;
+      !person && normBem !== null
+        ? lg.vorschlag
+          ? (lg.vorschlag.bemerkung ?? null) === normBem
+          : (konfliktNotizByLg.get(lgId) ?? null) === normBem
+        : (lg.vorschlag?.person_id ?? null) === (person?.person_id ?? null) &&
+          (lg.vorschlag?.bemerkung ?? null) === normBem;
 
     let status: ExcelRuecklaufZeile["status"] = "neu_oder_geaendert";
-    let hinweis = person ? `Vorschlag: ${person.kuerzel}` : "Kein Vorschlag eingetragen";
+    let hinweis = person
+      ? `Vorschlag: ${person.kuerzel}`
+      : normBem
+        ? lg.vorschlag
+          ? `Bemerkung zu bestehendem Vorschlag (${lg.vorschlag.person_kuerzel}) aktualisieren`
+          : "Klärungshinweis ohne Kürzel (wird als Rückfrage hinterlegt)"
+        : "Kein Vorschlag eingetragen";
 
     if (gleichWieBisher) {
       status = "unveraendert";
@@ -394,12 +658,25 @@ export async function pruefeFachschaftsExcel(
     });
   });
 
+  // P2-20: Fehlende/gelöschte Lerngruppen aus dem Rücklauf sichtbar ausweisen
+  const fehlendeLerngruppen: ExcelRuecklaufPruefung["fehlende_lerngruppen"] = [];
+  for (const lg of lgById.values()) {
+    if (!seenLg.has(lg.lerngruppe_id)) {
+      fehlendeLerngruppen.push({
+        lerngruppe_id: lg.lerngruppe_id,
+        jahrgang: lg.jahrgang,
+        bezeichnung: lg.bezeichnung,
+      });
+    }
+  }
+
   return {
     plan_id: paar.plan.plan_id,
     fach_id: f.fach_id,
     fach_kuerzel: f.kuerzel,
     formular_version: formVer,
     zeilen,
+    fehlende_lerngruppen: fehlendeLerngruppen,
     fehler_anzahl: zeilen.filter((z) => z.status === "unbekanntes_kuerzel" || z.status === "struktur_abweichung").length,
     neu_oder_geaendert_anzahl: zeilen.filter(
       (z) =>

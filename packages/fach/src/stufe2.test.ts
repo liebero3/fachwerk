@@ -5,11 +5,14 @@ import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
 import { openFachwerkDb, toCentihours, type ImportPaketV1 } from "@fachwerk/schema";
 import {
+  berechneFachbilanz,
+  berechneFachschaftsVorlageDaten,
   berechneUmbesetzungsVorschau,
   berechneUvFassungsDiff,
   berechneUvWorkspace,
   berechneWeg1Uebergabeliste,
   EBENE_ENTSCHEIDUNG,
+  ermittleWirksameZuteilungen,
   erstelleDeltaVariante,
   erstellePlanungsJahrespaar,
   erstellePlatzhalterPerson,
@@ -23,6 +26,7 @@ import {
   loeschePlatzhalterPerson,
   macheLetzteUvAktionRueckgaengig,
   pruefeFachschaftsExcel,
+  pruefeXlsxZipSicher,
   sammelVorbelegungAusVorgaenger,
   setzeFachschaftsstatus,
   setzeVorbelegung,
@@ -32,6 +36,7 @@ import {
   tauscheLerngruppenZuteilung,
   uebernehmeDeltaVariante,
   uebernehmeFachschaftsVorschlaege,
+  uebernehmeImportPaket,
   uebernehmePlanungZuGueltig,
   vergleicheImportPaketMitUvPlan,
   vergleicheVarianteMitHauptplan,
@@ -630,19 +635,32 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
       expect(abw?.uv_lehrkraft).toBe(neuLk.kuerzel.toUpperCase());
       expect(abw?.svws_lehrkraft).toBe(altLkKrz.toUpperCase());
 
-      // Übergang Planung -> gültig bereinigt temporäre Klärungsnotizen & legt UV-Fassung an!
+      // Übergang Planung -> gültig: verlangt Bestätigung offener Abweichungen (P1-16),
+      // bereinigt temporäre Klärungsnotizen, löst geplante Zeilen ab (P0-1) & legt UV-Fassung ohne Bemerkungen an!
       speichereKonfliktStatus(conn, {
         plan_id: "2027/28-1",
-        konflikt_key: "TEST|KLAERUNG",
+        konflikt_key: "SALDO_TOLERANZ|2027/28-1|P_001",
         status: "in_klaerung",
         notiz: "Wird beim Abschluss gelöscht",
         benutzer_kennung: "test@sl",
       });
+      // Ohne Bestätigung offener Abweichungen -> 409 UEBERGANG_ABWEICHUNGEN_OFFEN (P1-16)
+      expect(() =>
+        uebernehmePlanungZuGueltig(conn, fakePaket, {
+          uv_plan_id: "2027/28-1",
+          backup_dir: path.join(tmp, "backups"),
+          benutzer_kennung: "test@sl",
+          uebungsdaten: true,
+        }),
+      ).toThrow(/bestätigt/i);
+
+      const offeneKeys = rk.eintraege.filter((e) => e.status !== "ok").map((e) => e.schluessel);
       const uebergang = uebernehmePlanungZuGueltig(conn, fakePaket, {
         uv_plan_id: "2027/28-1",
         backup_dir: path.join(tmp, "backups"),
         benutzer_kennung: "test@sl",
         uebungsdaten: true,
+        bestaetige_abweichungen: offeneKeys,
       });
       expect(uebergang.fassung_id).toBeTruthy();
       const nachUebergang = ladePlanAbzugAusDb(conn.db);
@@ -650,9 +668,546 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
       expect(
         (nachUebergang.uv_konflikt_status ?? []).filter((s) => s.plan_id === "2027/28-1"),
       ).toHaveLength(0);
+      // P0-1 Beweis: Im gültigen Plan sind NUR die importierten Zuteilungen wirksam (keine Verdopplung!)
+      const wirksamGueltig = ermittleWirksameZuteilungen(nachUebergang, "2027/28-1");
+      expect(wirksamGueltig).toHaveLength(1);
+      const fachBil = berechneFachbilanz(nachUebergang, "2027/28-1").find(
+        (b) => b.fach_kuerzel === testLg.fach_kuerzel && b.stufe === "Sek I",
+      );
+      expect(fachBil?.ist_ch).toBe(testLg.wochenstunden_ch);
+      // Und das noch geplante 2. HJ behält seine umgehängten Lerngruppen!
+      expect(ermittleWirksameZuteilungen(nachUebergang, "2027/28-2").length).toBeGreaterThan(20);
+      // P1-19: UV-Fassung enthält keine temporären Freitext-Bemerkungen
+      const gespeicherteFassung = (nachUebergang.uv_fassungen ?? []).find(
+        (f) => f.fassung_id === uebergang.fassung_id,
+      );
+      expect(gespeicherteFassung).toBeDefined();
+      const fSnap = JSON.parse(gespeicherteFassung!.abzug_json) as {
+        lerngruppen: Array<{ bemerkung: string | null }>;
+      };
+      expect(fSnap.lerngruppen.every((l) => l.bemerkung === null)).toBe(true);
+      // P2-18: Offene Delta-Variante auf dem gültig gewordenen Plan wurde aufgeräumt
+      expect(nachUebergang.planstaende.some((p) => p.plan_id === "2027/28-1-V1")).toBe(false);
     } finally {
       conn.sqlite.close();
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("Review-Regression P0-2, P1-1, P1-2, P1-3, P2-2, P2-3, P2-4: Atomarität, Sperren & sicheres Undo", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-stufe2-reg1-"));
+    const conn = openFachwerkDb(path.join(tmp, "kern.sqlite"));
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+
+      // P0-2: Übergang Planung -> gültig mit fehlerhaftem Paket (unbekannte SVWS-Lehrkraft) rollt ALLES zurück!
+      speichereKonfliktStatus(conn, {
+        plan_id: "2027/28-1",
+        konflikt_key: "SALDO_TOLERANZ|2027/28-1|P_001",
+        status: "in_klaerung",
+        notiz: "Muss nach Rollback noch da sein",
+        benutzer_kennung: "test@sl",
+      });
+      const defektesPaket: ImportPaketV1 = {
+        format: "fachwerk-import.v1",
+        erzeugt_am: "2027-08-15T08:00:00.000Z",
+        extraktor_version: "0.1.0",
+        schule: { schulnummer: "999001", schulform: "GY", bezeichnung: "Test", svws_revision: 70, is_tainted: false },
+        abschnitt: { svws_abschnitt_id: 20, schuljahr: "2027/28", halbjahr: "2027/28-1", gilt_ab: "2027-08-01", gilt_bis: "2028-01-31" },
+        profil: "klassisch",
+        faecher: [{ svws_id: 1, fach_krz: "CH", statistik_krz: "CH", bezeichnung: "Chemie", faechergruppe: "", sichtbar: true }],
+        personen: [],
+        kapazitaeten: [],
+        qualifikationen: [],
+        jahrgaenge: [],
+        klassenleitungen: [],
+        lerngruppen: [
+          {
+            svws_key: "KV_ERR",
+            fach_statistik_krz: "CH",
+            fach_krz: "CH",
+            stufe: "Sek I",
+            jahrgang: "7",
+            bezeichnung: "7a",
+            kursart: "Klassenverband",
+            wochenstunden_ch: 200,
+            schuelerzahl: 25,
+            gilt_in: "beide",
+            kooperation: "nein",
+            schiene: null,
+            svws_kurzbez: null,
+            klassen_kuerzel: "7a",
+            zuteilungen: [{ svws_lehrer_id: 99999, wochenstunden_ch: 200, deputat_stunden_ch: 200, doppelbesetzung: false }],
+          },
+        ],
+        anrechnungen: [],
+        funktionen: [],
+        summenprobe_quelle: { unterricht_deputat_gesamt_ch: 200, anrechnung_gesamt_ohne_945_ch: 0, je_lehrer_unterricht_ch: { "99999": 200 }, je_lehrer_anrechnung_ch: {} },
+        warnungen: [],
+        paket_sha256: "0".repeat(64),
+      };
+      const rkDefekt = vergleicheImportPaketMitUvPlan(ladePlanAbzugAusDb(conn.db), "2027/28-1", defektesPaket);
+      expect(() =>
+        uebernehmePlanungZuGueltig(conn, defektesPaket, {
+          uv_plan_id: "2027/28-1",
+          backup_dir: path.join(tmp, "backups"),
+          benutzer_kennung: "test@sl",
+          bestaetige_abweichungen: rkDefekt.eintraege.filter((e) => e.status !== "ok").map((e) => e.schluessel),
+        }),
+      ).toThrow(/unbekannte SVWS-Lehrkraft/i);
+
+      const nachRollback = ladePlanAbzugAusDb(conn.db);
+      expect(nachRollback.planstaende.find((p) => p.plan_id === "2027/28-1")?.art).toBe("Planung");
+      expect((nachRollback.uv_konflikt_status ?? []).filter((s) => s.plan_id === "2027/28-1")).toHaveLength(1);
+      expect((nachRollback.uv_fassungen ?? []).filter((f) => f.plan_id === "2027/28-1")).toHaveLength(0);
+
+      // P2-4: Regulärer uebernehmeImportPaket lehnt Planstand im Status Planung ab!
+      expect(() => uebernehmeImportPaket(conn, defektesPaket)).toThrow(/Planung/i);
+
+      // P1-2: Entscheidung setzen -> Fachschafts-Rücklauf einlesen -> Strg+Z erhält den neuen Vorschlag!
+      const wsStart = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-1", "2027-05-15")!;
+      const lgCh = wsStart.lerngruppen.find((l) => l.fach_kuerzel === "CH" && l.ist_klassenverband)!;
+      const lkA = wsStart.lehrkraefte[0]!;
+      const lkB = wsStart.lehrkraefte[1]!;
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgCh.lerngruppe_id,
+        aktion: "setzen",
+        person_id: lkA.person_id,
+        benutzer_kennung: "test@sl",
+      });
+      uebernehmeFachschaftsVorschlaege(conn, {
+        plan_id: "2027/28-1",
+        fach_id: lgCh.fach_id,
+        quelle_formular: "Test-FS",
+        eintraege: [{ lerngruppe_id: lgCh.lerngruppe_id, person_id: lkB.person_id, bemerkung: "FS-Vorschlag neu" }],
+        benutzer_kennung: "test@sl",
+      });
+      macheLetzteUvAktionRueckgaengig(conn, { plan_id: "2027/28-1", benutzer_kennung: "test@sl" });
+      const wsNachUndo = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-1", "2027-05-15")!;
+      const lgNachUndo = wsNachUndo.lerngruppen.find((l) => l.lerngruppe_id === lgCh.lerngruppe_id)!;
+      expect(lgNachUndo.vorschlag?.person_id).toBe(lkB.person_id);
+      expect(lgNachUndo.vorschlag?.bemerkung).toBe("FS-Vorschlag neu");
+
+      // P1-3: Fach CH als entschieden sperren -> Delta-Varianten-Übernahme wird mit FACH_ABGESCHLOSSEN abgelehnt!
+      const { variante_plan_id } = erstelleDeltaVariante(conn, {
+        basis_plan_id: "2027/28-1",
+        bezeichnung: "P1-3 Variante",
+        benutzer_kennung: "test@sl",
+      });
+      speichereVarianteZuteilungDelta(conn, {
+        variante_plan_id,
+        lerngruppe_id: lgCh.lerngruppe_id,
+        person_id: lkA.person_id,
+        ersetzt_person_id: lgNachUndo.wirksam?.person_id ?? null,
+        gilt_ab: "2027-08-01",
+        gilt_bis: "2028-07-31",
+        wochenstunden_ch: lgCh.wochenstunden_ch,
+        deputat_stunden_ch: lgCh.wochenstunden_ch,
+        benutzer_kennung: "test@sl",
+      });
+      setzeFachschaftsstatus(conn, {
+        plan_id: "2027/28-1",
+        fach_id: lgCh.fach_id,
+        status: "entschieden",
+        benutzer_kennung: "test@sl",
+      });
+      expect(() =>
+        uebernehmeDeltaVariante(conn, {
+          variante_plan_id,
+          backup_dir: path.join(tmp, "backups"),
+          benutzer_kennung: "test@sl",
+          bestaetige_basis_aenderung: true,
+        }),
+      ).toThrow(/entschieden/i);
+      setzeFachschaftsstatus(conn, {
+        plan_id: "2027/28-1",
+        fach_id: lgCh.fach_id,
+        status: "eingelesen",
+        benutzer_kennung: "test@sl",
+      });
+
+      // P2-2: Gelöschter Platzhalter im Undo-Verlauf stürzt nicht mit FK-Fehler ab
+      const { person_id: nnId } = erstellePlatzhalterPerson(conn, {
+        plan_id: "2027/28-1",
+        kuerzel: "NNX",
+        bezeichnung: "N. N. Test",
+        umfang_hj1_ch: 1000,
+        umfang_hj2_ch: 1000,
+        fach_ids: [lgCh.fach_id],
+        benutzer_kennung: "test@sl",
+      });
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgCh.lerngruppe_id,
+        aktion: "setzen",
+        person_id: nnId,
+        benutzer_kennung: "test@sl",
+      });
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgCh.lerngruppe_id,
+        aktion: "setzen",
+        person_id: lkA.person_id,
+        benutzer_kennung: "test@sl",
+      });
+      loeschePlatzhalterPerson(conn, { plan_id: "2027/28-1", person_id: nnId, benutzer_kennung: "test@sl" });
+      // Strg+Z darf keine rohe SqliteError werfen sondern überspringt die verwaiste Aktion sauber
+      expect(() =>
+        macheLetzteUvAktionRueckgaengig(conn, { plan_id: "2027/28-1", benutzer_kennung: "test@sl" }),
+      ).not.toThrow(/SQLITE_CONSTRAINT/i);
+
+      // P2-3: Mehr als 30 Undo-Schritte in Serie funktionieren sauber
+      for (let i = 0; i < 32; i++) {
+        speichereUvEntscheidung(conn, {
+          plan_id: "2027/28-1",
+          lerngruppe_id: lgCh.lerngruppe_id,
+          aktion: "setzen",
+          person_id: i % 2 === 0 ? lkA.person_id : lkB.person_id,
+          benutzer_kennung: "test@sl",
+        });
+      }
+      for (let i = 0; i < 32; i++) {
+        const u = macheLetzteUvAktionRueckgaengig(conn, { plan_id: "2027/28-1", benutzer_kennung: "test@sl" });
+        expect(u.wiederhergestellte_lerngruppen).toBe(1);
+      }
+
+      // P1-1: Nach Umstellung des 1. HJ auf gültig darf über 2027/28-2 nicht in das 1. HJ geschrieben werden!
+      conn.sqlite.prepare(`UPDATE planstand SET art = 'gültig' WHERE plan_id = '2027/28-1'`).run();
+      expect(() =>
+        speichereUvEntscheidung(conn, {
+          plan_id: "2027/28-2",
+          lerngruppe_id: lgCh.lerngruppe_id,
+          aktion: "setzen",
+          person_id: lkA.person_id,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          benutzer_kennung: "test@sl",
+        }),
+      ).toThrow(/Planungs-Jahrespaar|gültig|gesperrt/i);
+    } finally {
+      conn.sqlite.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("Review-Regression P1-4, P1-5, P1-6, P1-7, P1-8, P1-14, P1-15, P1-18, P2-9, P2-21: Fachlogik, Aufrücken, Doppelbesetzung, Tausch & Rückkontrolle", () => {
+    const conn = openMusterschuleInMemory();
+    try {
+      const abzug = ladePlanAbzugAusDb(conn.db);
+      const ws = berechneUvWorkspace(abzug, "2027/28-1", "2027-05-15")!;
+
+      // P1-8: Kein einziger negativer Saldo darf als 🔴-Blocker gemeldet werden!
+      const negativeBlocker = ws.konflikte.filter(
+        (k) => k.stufe === "blocker" && k.code === "SALDO_BLOCKER" && k.text.includes("-"),
+      );
+      expect(negativeBlocker).toHaveLength(0);
+
+      // P1-18: Fachschaftsvorlage enthält KEINE Abgangsdaten
+      const fachCh = ws.faecher.find((f) => f.kuerzel === "CH")!;
+      const vorlageDaten = berechneFachschaftsVorlageDaten(abzug, "2027/28-1", fachCh.fach_id);
+      expect(vorlageDaten.qualifizierte_lehrkraefte.every((lk) => lk.abgang_hinweis === null)).toBe(true);
+
+      // P1-4 & P1-5: Doppelbesetzung über Vorschlag verdrängt die Hauptbesetzung NICHT; gleiche Person -> 409!
+      const lgVorsch = ws.lerngruppen.find((l) => l.fach_kuerzel === "CH" && l.vorschlag && !l.entscheidung)!;
+      const hauptId = lgVorsch.wirksam!.person_id;
+      const doppelId = ws.lehrkraefte.find((lk) => lk.person_id !== hauptId)!.person_id;
+      expect(() =>
+        speichereUvEntscheidung(conn, {
+          plan_id: "2027/28-1",
+          lerngruppe_id: lgVorsch.lerngruppe_id,
+          aktion: "doppelbesetzung_setzen",
+          person_id: hauptId,
+          deputat_stunden_ch: 100,
+          benutzer_kennung: "test@sl",
+        }),
+      ).toThrow(/Hauptbesetzung/i);
+
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgVorsch.lerngruppe_id,
+        aktion: "doppelbesetzung_setzen",
+        person_id: doppelId,
+        deputat_stunden_ch: 100,
+        benutzer_kennung: "test@sl",
+      });
+      const wsNachDoppel = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-1", "2027-05-15")!;
+      const lgNachDoppel = wsNachDoppel.lerngruppen.find((l) => l.lerngruppe_id === lgVorsch.lerngruppe_id)!;
+      expect(lgNachDoppel.wirksam?.person_id).toBe(hauptId);
+      expect(lgNachDoppel.doppelbesetzungen.some((d) => d.person_id === doppelId)).toBe(true);
+      expect(
+        wsNachDoppel.konflikte.some(
+          (k) => k.code === "UNBESETZTE_LERNGRUPPE" && k.lerngruppe_id === lgVorsch.lerngruppe_id,
+        ),
+      ).toBe(false);
+
+      // P1-6: 1:1-Tausch im 2. HJ erhält unterjährige Teilung ab 01.02., Deputat (2,5 Std.) und Bemerkung!
+      const chLgs = wsNachDoppel.lerngruppen.filter(
+        (l) => l.fach_kuerzel === "CH" && l.gilt_in === "beide" && l.lerngruppe_id !== lgVorsch.lerngruppe_id,
+      );
+      const lgSplit = chLgs[0]!;
+      const lgTauschB = chLgs[1]!;
+      const pEins = wsNachDoppel.lehrkraefte[0]!;
+      const pZwei = wsNachDoppel.lehrkraefte[1]!;
+      const pDrei = wsNachDoppel.lehrkraefte[2]!;
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgSplit.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pEins.person_id,
+        gilt_ab: "2027-08-01",
+        gilt_bis: "2028-01-31",
+        deputat_stunden_ch: 250,
+        bemerkung: "67,5-Minuten-Takt",
+        benutzer_kennung: "test@sl",
+      });
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-2",
+        lerngruppe_id: lgSplit.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pZwei.person_id,
+        gilt_ab: "2028-02-01",
+        gilt_bis: "2028-07-31",
+        deputat_stunden_ch: 250,
+        bemerkung: "67,5-Minuten-Takt HJ2",
+        benutzer_kennung: "test@sl",
+      });
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgTauschB.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pDrei.person_id,
+        deputat_stunden_ch: 250,
+        bemerkung: "Sonderdeputat B",
+        benutzer_kennung: "test@sl",
+      });
+      tauscheLerngruppenZuteilung(conn, {
+        plan_id: "2027/28-2",
+        lerngruppe_a_id: lgSplit.lerngruppe_id,
+        lerngruppe_b_id: lgTauschB.lerngruppe_id,
+        benutzer_kennung: "test@sl",
+      });
+      const abzugNachTausch = ladePlanAbzugAusDb(conn.db);
+      const splitZuts = abzugNachTausch.zuteilungen
+        .filter((z) => z.lerngruppe_id === lgSplit.lerngruppe_id && z.ebene === EBENE_ENTSCHEIDUNG && !z.doppelbesetzung)
+        .sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab));
+      expect(splitZuts).toHaveLength(2);
+      expect(splitZuts[0]?.person_id).toBe(pEins.person_id); // 1. HJ unberührt!
+      expect(splitZuts[1]?.person_id).toBe(pDrei.person_id); // 2. HJ getauscht!
+      expect(splitZuts[1]?.deputat_stunden_ch).toBe(250);
+      expect(splitZuts[1]?.bemerkung).toBe("67,5-Minuten-Takt HJ2");
+
+      // P1-7: Neues Planungs-Jahrespaar rückt Jahrgänge sauber auf (5a -> 6a, neue 5a ohne vorgaenger_id, 2020/21 abgelehnt)
+      expect(() =>
+        erstellePlanungsJahrespaar(conn, {
+          quell_plan_id: "2027/28-1",
+          ziel_schuljahr: "2020/21",
+          benutzer_kennung: "test@sl",
+        }),
+      ).toThrow(/nach dem Quell-Planstand/i);
+
+      erstellePlanungsJahrespaar(conn, {
+        quell_plan_id: "2027/28-1",
+        ziel_schuljahr: "2028/29",
+        benutzer_kennung: "test@sl",
+      });
+      const abzug28 = ladePlanAbzugAusDb(conn.db);
+      const lgs28 = abzug28.lerngruppen.filter((l) => l.plan_id === "2028/29-1");
+      const neue5a = lgs28.find((l) => l.jahrgang === "5" && l.bezeichnung === "5a");
+      expect(neue5a).toBeDefined();
+      expect(neue5a?.vorgaenger_id).toBeNull();
+      const aufgerueckte6a = lgs28.find((l) => l.jahrgang === "6" && l.bezeichnung === "6a" && l.vorgaenger_id !== null);
+      expect(aufgerueckte6a).toBeDefined();
+      const vorgVon6a = abzug28.lerngruppen.find((l) => l.lerngruppe_id === aufgerueckte6a!.vorgaenger_id);
+      expect(vorgVon6a?.jahrgang).toBe("5");
+
+      // P1-14 & P2-21: Unterjähriger Wechsel ab 01.11. wird im Fassungs-Diff erkannt; fremder Plan -> 400!
+      const fassung = erstelleUvFassung(conn, {
+        plan_id: "2027/28-1",
+        bezeichnung: "Basis für P1-14",
+        backup_dir: "",
+        benutzer_kennung: "test@sl",
+      });
+      expect(() => berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2028/29-1", fassung.fassung_id)).toThrow(
+        /gehört zum Planstand/i,
+      );
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgTauschB.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pZwei.person_id,
+        gilt_ab: "2027-11-01",
+        gilt_bis: "2028-07-31",
+        benutzer_kennung: "test@sl",
+      });
+      const diffWechsel = berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2027/28-1", fassung.fassung_id);
+      expect(diffWechsel.aenderungen.some((a) => a.lerngruppe_id === lgTauschB.lerngruppe_id)).toBe(true);
+
+      // P1-15: Rückkontrolle erkennt abweichende Teilgruppe und zusätzliche Doppelbesetzung im SVWS (kein falsches „ok“)
+      const abzugRk = ladePlanAbzugAusDb(conn.db);
+      const wsRk = berechneUvWorkspace(abzugRk, "2027/28-1", "2027-05-15")!;
+      const ch7a = wsRk.lerngruppen.find((l) => l.fach_kuerzel === "CH" && l.ist_klassenverband && l.wirksam)!;
+      const pktTeilgruppe: ImportPaketV1 = {
+        format: "fachwerk-import.v1",
+        erzeugt_am: "2027-08-15T08:00:00.000Z",
+        extraktor_version: "0.1.0",
+        schule: { schulnummer: "999001", schulform: "GY", bezeichnung: "Test", svws_revision: 70, is_tainted: false },
+        abschnitt: { svws_abschnitt_id: 20, schuljahr: "2027/28", halbjahr: "2027/28-1", gilt_ab: "2027-08-01", gilt_bis: "2028-01-31" },
+        profil: "klassisch",
+        faecher: [{ svws_id: 1, fach_krz: "CH", statistik_krz: "CH", bezeichnung: "Chemie", faechergruppe: "", sichtbar: true }],
+        personen: [
+          { svws_id: 1, gu_id: null, kuerzel: ch7a.wirksam!.person_kuerzel, name: "A", vorname: "A", person_typ: "LEHRKRAFT", amt: null, status: "Lebenszeit", eintritt_schule: null, abgang_vollzogen: null, abgang_grund: null, sichtbar: true },
+          { svws_id: 2, gu_id: null, kuerzel: "QQQ", name: "Q", vorname: "Q", person_typ: "LEHRKRAFT", amt: null, status: "Lebenszeit", eintritt_schule: null, abgang_vollzogen: null, abgang_grund: null, sichtbar: true },
+          { svws_id: 3, gu_id: null, kuerzel: "DBL", name: "D", vorname: "D", person_typ: "LEHRKRAFT", amt: null, status: "Lebenszeit", eintritt_schule: null, abgang_vollzogen: null, abgang_grund: null, sichtbar: true },
+        ],
+        kapazitaeten: [],
+        qualifikationen: [],
+        jahrgaenge: [],
+        klassenleitungen: [],
+        lerngruppen: [
+          {
+            svws_key: "KV_TG_1",
+            fach_statistik_krz: "CH",
+            fach_krz: "CH",
+            stufe: "Sek I",
+            jahrgang: ch7a.jahrgang,
+            bezeichnung: ch7a.klassen_kuerzel || ch7a.bezeichnung,
+            kursart: "Klassenverband",
+            wochenstunden_ch: ch7a.wochenstunden_ch,
+            schuelerzahl: 14,
+            gilt_in: "beide",
+            kooperation: "nein",
+            schiene: null,
+            svws_kurzbez: null,
+            klassen_kuerzel: ch7a.klassen_kuerzel || ch7a.bezeichnung,
+            zuteilungen: [{ svws_lehrer_id: 2, wochenstunden_ch: ch7a.wochenstunden_ch, deputat_stunden_ch: ch7a.wochenstunden_ch, doppelbesetzung: false }],
+          },
+          {
+            svws_key: "KV_TG_2",
+            fach_statistik_krz: "CH",
+            fach_krz: "CH",
+            stufe: "Sek I",
+            jahrgang: ch7a.jahrgang,
+            bezeichnung: ch7a.klassen_kuerzel || ch7a.bezeichnung,
+            kursart: "Klassenverband",
+            wochenstunden_ch: ch7a.wochenstunden_ch,
+            schuelerzahl: 14,
+            gilt_in: "beide",
+            kooperation: "nein",
+            schiene: null,
+            svws_kurzbez: null,
+            klassen_kuerzel: ch7a.klassen_kuerzel || ch7a.bezeichnung,
+            zuteilungen: [
+              { svws_lehrer_id: 1, wochenstunden_ch: ch7a.wochenstunden_ch, deputat_stunden_ch: ch7a.wochenstunden_ch, doppelbesetzung: false },
+              { svws_lehrer_id: 3, wochenstunden_ch: 100, deputat_stunden_ch: 100, doppelbesetzung: true },
+            ],
+          },
+        ],
+        anrechnungen: [],
+        funktionen: [],
+        summenprobe_quelle: { unterricht_deputat_gesamt_ch: ch7a.wochenstunden_ch * 2 + 100, anrechnung_gesamt_ohne_945_ch: 0, je_lehrer_unterricht_ch: {}, je_lehrer_anrechnung_ch: {} },
+        warnungen: [],
+        paket_sha256: "0".repeat(64),
+      };
+      const rkTg = vergleicheImportPaketMitUvPlan(abzugRk, "2027/28-1", pktTeilgruppe);
+      const klKeyPrefix = `KV|${(ch7a.klassen_kuerzel || ch7a.bezeichnung).toUpperCase()}|CH`;
+      const tgEintraege = rkTg.eintraege.filter((e) => e.schluessel.startsWith(klKeyPrefix));
+      expect(tgEintraege.length).toBeGreaterThanOrEqual(2);
+      expect(tgEintraege.some((e) => e.status !== "ok")).toBe(true);
+    } finally {
+      conn.sqlite.close();
+    }
+  });
+
+  it("Review-Regression P1-10, P1-11, P1-12, P1-13, P2-5, P2-19, P2-20, P2-22: Excel-Härtung & CSV-Formelschutz", async () => {
+    const conn = openMusterschuleInMemory();
+    try {
+      // P1-10: ZIP-Bombe (synthetisches ZIP-Central-Directory mit 50 MiB unkomprimiert) wird VOR Entpacken abgewiesen!
+      const fakeName = Buffer.from("xl/worksheets/sheet1.xml");
+      const cdEntry = Buffer.alloc(46 + fakeName.length);
+      cdEntry.writeUInt32LE(0x02014b50, 0);
+      cdEntry.writeUInt32LE(4096, 20); // compSize
+      cdEntry.writeUInt32LE(50 * 1024 * 1024, 24); // uncompSize = 50 MiB!
+      cdEntry.writeUInt16LE(fakeName.length, 28);
+      fakeName.copy(cdEntry, 46);
+      const localHdr = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(1, 8);
+      eocd.writeUInt16LE(1, 10);
+      eocd.writeUInt32LE(cdEntry.length, 12);
+      eocd.writeUInt32LE(localHdr.length, 16);
+      const zipBomb = Buffer.concat([localHdr, cdEntry, eocd]);
+      expect(() => pruefeXlsxZipSicher(zipBomb)).toThrow(/Limit|ZIP/i);
+
+      const abzug = ladePlanAbzugAusDb(conn.db);
+      const ws = berechneUvWorkspace(abzug, "2027/28-1", "2027-05-15")!;
+      const fachCh = ws.faecher.find((f) => f.kuerzel === "CH")!;
+      const lk = ws.lehrkraefte[0]!;
+      const { buffer } = await erzeugeFachschaftsExcel(abzug, "2027/28-1", fachCh.fach_id);
+
+      // P1-11, P1-12, P2-20, P2-22: Manipulierte Zellen prüfen
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buffer as unknown as ArrayBuffer);
+      const sheet = wb.getWorksheet("Fachschaftsvorschlag")!;
+
+      // Zeile 5: Formelzelle in Bemerkung -> struktur_abweichung (kein [object Object]!)
+      sheet.getRow(5).getCell(9).value = { formula: "SUM(1,2)", result: 3 };
+      // Zeile 6: Rich-Text-Kürzel -> sauber aufgelöst!
+      sheet.getRow(6).getCell(8).value = { richText: [{ text: lk.kuerzel.slice(0, 1) }, { text: lk.kuerzel.slice(1) }] };
+      // Zeile 7 & 8: Spalten A-I vertauschen, J/K stehenlassen (simuliert Teil-Sortierung, P1-12!)
+      const r7Vals = [1, 2, 3, 4, 5].map((c) => sheet.getRow(7).getCell(c).value);
+      const r8Vals = [1, 2, 3, 4, 5].map((c) => sheet.getRow(8).getCell(c).value);
+      [1, 2, 3, 4, 5].forEach((c, i) => {
+        sheet.getRow(7).getCell(c).value = r8Vals[i]!;
+        sheet.getRow(8).getCell(c).value = r7Vals[i]!;
+      });
+      // Zeile 9: Fingerprint geleert (P2-20)
+      sheet.getRow(9).getCell(11).value = "";
+      // Zeile 10: Bemerkung > 240 Zeichen (P2-22)
+      sheet.getRow(10).getCell(9).value = "X".repeat(260);
+
+      const manipBuf = Buffer.from(await wb.xlsx.writeBuffer());
+      const pruef = await pruefeFachschaftsExcel(abzug, "2027/28-1", manipBuf, fachCh.fach_id);
+      expect(pruef.zeilen[0]?.status).toBe("struktur_abweichung");
+      expect(pruef.zeilen[0]?.hinweis).toMatch(/Formel/i);
+      expect(pruef.zeilen[1]?.aufgeloest_person_id).toBe(lk.person_id); // Rich Text sauber erkannt!
+      expect(pruef.zeilen[2]?.status).toBe("struktur_abweichung"); // P1-12 Teil-Sortierung erkannt!
+      expect(pruef.zeilen[4]?.status).toBe("struktur_abweichung"); // P2-20 leerer Fingerprint erkannt!
+      expect(pruef.zeilen[5]?.status).toBe("struktur_abweichung"); // P2-22 > 240 Zeichen erkannt!
+
+      // P1-13: Bemerkung ohne Kürzel im Rücklauf löscht bestehenden Vorschlag NICHT und ist idempotent!
+      const lgMitVorsch = ws.lerngruppen.find((l) => l.fach_kuerzel === "CH" && l.vorschlag)!;
+      const altVorschPid = lgMitVorsch.vorschlag!.person_id;
+      const c1 = uebernehmeFachschaftsVorschlaege(conn, {
+        plan_id: "2027/28-1",
+        fach_id: fachCh.fach_id,
+        quelle_formular: "P1-13-Test",
+        eintraege: [{ lerngruppe_id: lgMitVorsch.lerngruppe_id, person_id: null, bemerkung: "Rücksprache Fachkonferenz" }],
+        benutzer_kennung: "test@sl",
+      });
+      expect(c1.neu_oder_geaendert).toBe(1);
+      const wsDanach = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-1", "2027-05-15")!;
+      const lgDanach = wsDanach.lerngruppen.find((l) => l.lerngruppe_id === lgMitVorsch.lerngruppe_id)!;
+      expect(lgDanach.vorschlag?.person_id).toBe(altVorschPid);
+      expect(lgDanach.vorschlag?.bemerkung).toBe("Rücksprache Fachkonferenz");
+      // Zweiter Lauf identisch -> 0 Änderungen!
+      const c2 = uebernehmeFachschaftsVorschlaege(conn, {
+        plan_id: "2027/28-1",
+        fach_id: fachCh.fach_id,
+        quelle_formular: "P1-13-Test",
+        eintraege: [{ lerngruppe_id: lgMitVorsch.lerngruppe_id, person_id: null, bemerkung: "Rücksprache Fachkonferenz" }],
+        benutzer_kennung: "test@sl",
+      });
+      expect(c2.neu_oder_geaendert).toBe(0);
+
+      // P2-5: CSV entschärft auch führende Leerzeichen vor Formelzeichen
+      const ue = berechneWeg1Uebergabeliste(ladePlanAbzugAusDb(conn.db), "2027/28-1");
+      ue.klassenleitungen.push({ klasse: "  =CMD()", person_kuerzel: "TST", person_name: "Test", rolle: "Leitung" });
+      const csvText = erzeugeWeg1UebergabelisteCsv(ue);
+      expect(csvText).toContain("'  =CMD()");
+    } finally {
+      conn.sqlite.close();
     }
   });
 });
