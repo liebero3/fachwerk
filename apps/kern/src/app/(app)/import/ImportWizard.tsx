@@ -438,7 +438,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {abweichungenRk.slice(0, 80).map((e, i) => (
+                        {abweichungenRk.map((e, i) => (
                           <tr key={`${e.schluessel}-${i}`} className="bg-amber-50/40">
                             {modus === "planung_zu_gueltig" && (
                               <td className="px-2.5 py-1.5">

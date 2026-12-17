@@ -1334,7 +1334,9 @@ export function uebernehmeDeltaVariante(
     const lgRec = abzugCheck.lerngruppen.find((l) => l.lerngruppe_id === lgId);
     const aufgRec = lgRec ? abzugCheck.aufgaben.find((a) => a.aufgabe_id === lgRec.aufgabe_id) : undefined;
     if (!aufgRec?.fach_id) return;
-    const planIds = new Set([basisId, ...(partnerId ? [partnerId] : [])]);
+    // R1: Nur Pläne im Status „Planung“ berücksichtigen (ein gültiges Partner-Halbjahr darf die 2.-HJ-Planung nicht sperren)
+    const partnerRec = partnerId ? abzugCheck.planstaende.find((p) => p.plan_id === partnerId) : undefined;
+    const planIds = new Set([basisId, ...(partnerRec && partnerRec.art === "Planung" ? [partnerRec.plan_id] : [])]);
     const gesperrt = (abzugCheck.fachschaftsstatus ?? []).some(
       (fs) => planIds.has(fs.plan_id) && fs.fach_id === aufgRec.fach_id && fs.status === "entschieden",
     );

@@ -270,6 +270,20 @@ export default async function UvDruckPage({
                                 .map((z) => `${z.person_kuerzel} (${z.gilt_ab}–${z.gilt_bis})`)
                                 .join(" → ")
                             : (l.wirksam?.person_kuerzel ?? "unbesetzt")}
+                          {l.doppelbesetzungen.length > 0 && (
+                            <span className="ml-1.5 font-normal text-slate-600">
+                              +{" "}
+                              {l.doppelbesetzungen
+                                .map((d) => {
+                                  const zeit =
+                                    d.gilt_ab > ws.paar_ab || d.gilt_bis < ws.paar_bis
+                                      ? ` ${d.gilt_ab}–${d.gilt_bis}`
+                                      : "";
+                                  return `${d.person_kuerzel}${zeit}`;
+                                })
+                                .join(", ")}
+                            </span>
+                          )}
                         </td>
                       </tr>
                     ))}

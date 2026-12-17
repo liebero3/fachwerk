@@ -314,13 +314,27 @@ export function berechneUvFassungsDiff(
     if (alt.doppel_kuerzel.join(",") !== neu.doppel_kuerzel.join(",")) {
       gr.push(`Doppelbesetzung ${alt.doppel_kuerzel.join("/") || "–"} → ${neu.doppel_kuerzel.join("/") || "–"}`);
     }
-    // P1-14: Unterjährige Zeitscheiben (z. B. Wechsel ab 01.11.) und Deputatsabweichungen vollständig vergleichen
+    // P1-14 & R7 & N9: Unterjährige Zeitscheiben (Haupt- & Doppelbesetzung) und Deputatsabweichungen vollständig vergleichen
     if ((altZSig.get(neu.lerngruppe_id) ?? "") !== (neuZSig.get(neu.lerngruppe_id) ?? "")) {
       const neuScheiben = (neuSnap.zuteilungen ?? [])
-        .filter((z) => z.lerngruppe_id === neu.lerngruppe_id && !z.doppelbesetzung)
-        .map((z) => `${z.person_kuerzel} (${z.gilt_ab}–${z.gilt_bis}, ${(z.deputat_ch / 100).toFixed(1)} Std.)`)
+        .filter((z) => z.lerngruppe_id === neu.lerngruppe_id)
+        .map(
+          (z) =>
+            `${z.doppelbesetzung ? "Doppel " : ""}${z.person_kuerzel} (${z.gilt_ab}–${z.gilt_bis}, ${(z.deputat_ch / 100).toFixed(1)} Std.)`,
+        )
         .join("; ");
-      if (!gr.some((g) => g.startsWith("Lehrkraft") || g.startsWith("Doppelbesetzung")) || neuScheiben.includes("; ")) {
+      const altHauptSig = (altSnap.zuteilungen ?? [])
+        .filter((z) => z.lerngruppe_id === neu.lerngruppe_id && !z.doppelbesetzung)
+        .map((z) => `${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`)
+        .sort()
+        .join(";");
+      const neuHauptSig = (neuSnap.zuteilungen ?? [])
+        .filter((z) => z.lerngruppe_id === neu.lerngruppe_id && !z.doppelbesetzung)
+        .map((z) => `${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`)
+        .sort()
+        .join(";");
+      const hauptGeaendert = altHauptSig !== neuHauptSig;
+      if (hauptGeaendert || !gr.some((g) => g.startsWith("Lehrkraft") || g.startsWith("Doppelbesetzung"))) {
         gr.push(`Zeitscheiben/Deputat geändert: ${neuScheiben || "unbesetzt"}`);
       }
     }
@@ -630,7 +644,30 @@ export function berechneWeg1Uebergabeliste(
     ? ws.lerngruppen.filter((l) => filterIds!.has(l.lerngruppe_id))
     : ws.lerngruppen;
 
-  // 2. Kurse & Kurslehrkräfte (inkl. entfallener Kurse im Delta-Modus, P1-14)
+  const formatDoppelUebergabe = (l: (typeof ws.lerngruppen)[number]) =>
+    l.doppelbesetzungen
+      .map((d) => {
+        const zeit = d.gilt_ab > ws.paar_ab || d.gilt_bis < ws.paar_bis ? `, ${d.gilt_ab}–${d.gilt_bis}` : "";
+        return `${d.person_kuerzel} (${(d.deputat_stunden_ch / 100).toFixed(1)}${zeit})`;
+      })
+      .join(", ");
+
+  const formatHinweisUebergabe = (l: (typeof ws.lerngruppen)[number], inklKoop: boolean) => {
+    const teile: string[] = [];
+    if (l.hat_zeitwechsel) {
+      teile.push(
+        l.zeitscheiben
+          .map((z) => `${z.person_kuerzel} ${z.gilt_ab}–${z.gilt_bis} (${(z.deputat_stunden_ch / 100).toFixed(1)} Std.)`)
+          .join("; "),
+      );
+    } else if (l.wirksam && l.wirksam.deputat_stunden_ch !== l.wochenstunden_ch) {
+      teile.push(`Deputat ${(l.wirksam.deputat_stunden_ch / 100).toFixed(1)} Std.`);
+    }
+    if (inklKoop && l.kooperation !== "nein") teile.push(l.kooperation);
+    return teile.join(" · ");
+  };
+
+  // 2. Kurse & Kurslehrkräfte (inkl. entfallener Kurse im Delta-Modus, P1-14, R7, N9)
   const kurse = [
     ...zielLgs
       .filter((l) => !l.ist_klassenverband || l.stufe === "Sek II")
@@ -645,14 +682,8 @@ export function berechneWeg1Uebergabeliste(
         schiene: l.schiene ?? "",
         lehrkraft_kuerzel: l.wirksam?.person_kuerzel ?? "UNBESETZT",
         lehrkraft_name: l.wirksam?.person_name ?? "",
-        doppelbesetzung: l.doppelbesetzungen
-          .map((d) => `${d.person_kuerzel} (${(d.deputat_stunden_ch / 100).toFixed(1)})`)
-          .join(", "),
-        hinweis: l.hat_zeitwechsel
-          ? l.zeitscheiben.map((z) => `${z.person_kuerzel} ${z.gilt_ab}–${z.gilt_bis}`).join("; ")
-          : l.kooperation !== "nein"
-            ? l.kooperation
-            : "",
+        doppelbesetzung: formatDoppelUebergabe(l),
+        hinweis: formatHinweisUebergabe(l, true),
       })),
     ...entfernteLgEintraege
       .filter((l) => !l.ist_klassenverband || /^(EF|Q1|Q2)$/i.test(l.jahrgang))
@@ -690,12 +721,8 @@ export function berechneWeg1Uebergabeliste(
         gilt_in: l.gilt_in,
         lehrkraft_kuerzel: l.wirksam?.person_kuerzel ?? "UNBESETZT",
         lehrkraft_name: l.wirksam?.person_name ?? "",
-        doppelbesetzung: l.doppelbesetzungen
-          .map((d) => `${d.person_kuerzel} (${(d.deputat_stunden_ch / 100).toFixed(1)})`)
-          .join(", "),
-        hinweis: l.hat_zeitwechsel
-          ? l.zeitscheiben.map((z) => `${z.person_kuerzel} ${z.gilt_ab}–${z.gilt_bis}`).join("; ")
-          : "",
+        doppelbesetzung: formatDoppelUebergabe(l),
+        hinweis: formatHinweisUebergabe(l, false),
       })),
     ...entfernteLgEintraege
       .filter((l) => l.ist_klassenverband && !/^(EF|Q1|Q2)$/i.test(l.jahrgang))
@@ -1332,9 +1359,19 @@ export function uebernehmePlanungZuGueltig(
   const fassungBez = `Stand vor Übergang Planung → gültig (${paket.abschnitt.halbjahr})`;
   const snapshot = erstelleUvSnapshot(abzugVor, paar.plan.plan_id, fassungBez, jetzt);
 
-  // P0-2: Gesamter Übergang atomar in EINER BEGIN-IMMEDIATE-Transaktion!
+  // P0-2 & N11: Gesamter Übergang atomar in EINER BEGIN-IMMEDIATE-Transaktion (inkl. Live-Statusprüfung gegen Doppelklick!)
   return withImmediateTransaction(conn.sqlite, () => {
     const planId = paar.plan.plan_id;
+    const livePlan = conn.sqlite
+      .prepare(`SELECT art FROM planstand WHERE plan_id = ?`)
+      .get(planId) as { art: string } | undefined;
+    if (!livePlan || livePlan.art !== "Planung") {
+      throw new Fachfehler(
+        `Planstand ${planId} ist bereits im Status „${livePlan?.art ?? "unbekannt"}“ – Übergang abgebrochen.`,
+        409,
+        "PLANSTAND_BEREITS_GUELTIG",
+      );
+    }
     const partner = paar.partner;
     const partnerNochPlanung = partner !== null && partner.art === "Planung";
 
@@ -1508,16 +1545,21 @@ export function uebernehmePlanungZuGueltig(
       conn.sqlite.prepare(`DELETE FROM planstand WHERE plan_id = ?`).run(v.plan_id);
     }
 
-    // 3. Planstand auf 'gültig' umstellen & temporäre Klärungsnotizen bereinigen (P1-19)
+    // 3. Planstand auf 'gültig' umstellen, Partner-Version ggf. erhöhen (N11) & temporäre Klärungsnotizen bereinigen (P1-19)
     conn.db
       .update(planstand)
       .set({ art: "gültig", stand: paket.erzeugt_am.slice(0, 10) })
       .where(eq(planstand.plan_id, planId))
       .run();
+    if (partnerNochPlanung && partner && umgehaengtePartnerLerngruppen > 0) {
+      conn.sqlite
+        .prepare(`UPDATE planstand SET version = version + 1, stand = ? WHERE plan_id = ?`)
+        .run(paket.erzeugt_am.slice(0, 10), partner.plan_id);
+    }
     conn.db.delete(uv_konflikt_status).where(eq(uv_konflikt_status.plan_id, planId)).run();
 
     // Wenn kein Partner-Halbjahr mehr in Planung ist (Planjahr vollständig abgeschlossen):
-    // restliche Notizen, Bemerkungen und etwaige Alt-Bemerkungen in UV-Fassungen des Paars löschen (P1-19)
+    // restliche Notizen, Bemerkungen, UV-Fassungen UND Freitexte in Undo-Snapshots des Änderungsprotokolls löschen (P1-19 & R9)
     if (!partnerNochPlanung) {
       const paarIds = partner ? [planId, partner.plan_id] : [planId];
       for (const pid of paarIds) {
@@ -1548,6 +1590,37 @@ export function uebernehmePlanungZuGueltig(
             }
           } catch {
             // Ungültiges JSON nicht anfassen
+          }
+        }
+        // R9: Freitext-Bemerkungen aus Undo-Snapshots im aenderungsprotokoll dieses Planjahrs bereinigen
+        const protRows = conn.sqlite
+          .prepare(
+            `SELECT log_id, alt_wert_json FROM aenderungsprotokoll
+             WHERE aktion IN ('uv_entscheidung', 'uv_tausch', 'uv_vorbelegung', 'uv_zurueck_auf_vorschlag')
+               AND alt_wert_json IS NOT NULL
+               AND json_extract(neu_wert_json, '$.plan_id') = ?`,
+          )
+          .all(pid) as Array<{ log_id: string; alt_wert_json: string }>;
+        for (const pr of protRows) {
+          try {
+            const snap = JSON.parse(pr.alt_wert_json) as Record<string, Array<{ bemerkung?: string | null }>>;
+            let changed = false;
+            for (const arr of Object.values(snap)) {
+              if (!Array.isArray(arr)) continue;
+              for (const z of arr) {
+                if (z && typeof z === "object" && z.bemerkung) {
+                  z.bemerkung = null;
+                  changed = true;
+                }
+              }
+            }
+            if (changed) {
+              conn.sqlite
+                .prepare(`UPDATE aenderungsprotokoll SET alt_wert_json = ? WHERE log_id = ?`)
+                .run(JSON.stringify(snap), pr.log_id);
+            }
+          } catch {
+            // Unstrukturiertes JSON nicht anfassen
           }
         }
       }

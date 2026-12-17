@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import type ExcelJSType from "exceljs";
 import { berechneFachschaftsVorlageDaten, type UebergabelisteDaten } from "./stufe2-export.ts";
 import { berechneUvWorkspace, ermittleJahrespaar, holeJahrespaarLerngruppen } from "./stufe2-uv.ts";
@@ -20,12 +21,17 @@ const MAX_XLSX_ROWS = 2500;
 const MAX_BEMERKUNG_ZEICHEN = 240;
 
 /**
- * P1-10: Prüft das ZIP-Zentralverzeichnis einer .xlsx-Datei VOR dem Entpacken durch exceljs
- * gegen ZIP-Bomben, ZIP64, zu viele Einträge und extremes Kompressionsverhältnis.
+ * P1-10 & R2: Strenger, real entpackender ZIP-Bomben-Schutz VOR `exceljs`!
+ * Vertraut KEINEN Größenangaben in ZIP-Headern:
+ * - Verbietet Präfixe vor dem ersten Local File Header und Lücken/versteckte Einträge im Archiv
+ * - Prüft exakte EOCD- und Central-Directory-Konsistenz (kein ZIP64, keine gekürzte Eintragszahl)
+ * - Dekomprimiert jeden Deflate-Eintrag über `zlib.inflateRawSync` mit hartem C++-`maxOutputLength`,
+ *   sodass gefälschte Größenangaben sofort bei Überschreiten des Limits abbrechen (ohne RAM-Spitze).
  */
 export function pruefeXlsxZipSicher(raw: Buffer | Uint8Array): void {
   const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
-  if (buf.byteLength < 22 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+  // Kein Köder-Präfix: Archiv muss direkt mit Local File Header (PK\x03\x04) beginnen
+  if (buf.byteLength < 30 || buf.readUInt32LE(0) !== 0x04034b50) {
     throw new Fachfehler("Die hochgeladene Datei ist keine gültige Excel-Datei (.xlsx).", 400);
   }
 
@@ -34,20 +40,33 @@ export function pruefeXlsxZipSicher(raw: Buffer | Uint8Array): void {
   let eocdPos = -1;
   for (let pos = buf.byteLength - 22; pos >= minPos; pos--) {
     if (buf.readUInt32LE(pos) === 0x06054b50) {
-      eocdPos = pos;
-      break;
+      const commentLen = buf.readUInt16LE(pos + 20);
+      if (pos + 22 + commentLen === buf.byteLength) {
+        eocdPos = pos;
+        break;
+      }
     }
   }
   if (eocdPos < 0) {
     throw new Fachfehler("Ungültige ZIP-Struktur in der Excel-Datei.", 400);
   }
 
+  const diskNum = buf.readUInt16LE(eocdPos + 4);
+  const cdDisk = buf.readUInt16LE(eocdPos + 6);
+  const diskEntries = buf.readUInt16LE(eocdPos + 8);
   const totalEntries = buf.readUInt16LE(eocdPos + 10);
   const cdSize = buf.readUInt32LE(eocdPos + 12);
   const cdOffset = buf.readUInt32LE(eocdPos + 16);
 
-  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
-    throw new Fachfehler("ZIP64-Archive sind für Fachschaftsvorlagen nicht zulässig.", 413, "XLSX_ZIP_BOMBE");
+  if (
+    diskNum !== 0 ||
+    cdDisk !== 0 ||
+    diskEntries !== totalEntries ||
+    totalEntries === 0xffff ||
+    cdSize === 0xffffffff ||
+    cdOffset === 0xffffffff
+  ) {
+    throw new Fachfehler("Mehrteilige oder ZIP64-Archive sind für Fachschaftsvorlagen nicht zulässig.", 413, "XLSX_ZIP_BOMBE");
   }
   if (totalEntries === 0 || totalEntries > MAX_XLSX_ENTRIES) {
     throw new Fachfehler(
@@ -56,25 +75,45 @@ export function pruefeXlsxZipSicher(raw: Buffer | Uint8Array): void {
       "XLSX_ZIP_BOMBE",
     );
   }
-  if (cdOffset + cdSize > eocdPos) {
-    throw new Fachfehler("Beschädigtes ZIP-Zentralverzeichnis in der Excel-Datei.", 400);
+  // Exakter Anschluss von Central Directory an EOCD (verhindert versteckte CD-Einträge / ZIP64-Locator)
+  if (cdOffset + cdSize !== eocdPos) {
+    throw new Fachfehler("Manipuliertes oder beschädigtes ZIP-Zentralverzeichnis in der Excel-Datei.", 413, "XLSX_ZIP_BOMBE");
   }
 
-  let offset = cdOffset;
-  let totalUncompressed = 0;
+  interface CdEntryInfo {
+    name: string;
+    flags: number;
+    method: number;
+    compSize: number;
+    uncompSize: number;
+    localHeaderOffset: number;
+  }
 
-  for (let i = 0; i < totalEntries; i++) {
+  const entries: CdEntryInfo[] = [];
+  let offset = cdOffset;
+  let declaredTotal = 0;
+
+  while (offset < cdOffset + cdSize) {
     if (offset + 46 > cdOffset + cdSize || buf.readUInt32LE(offset) !== 0x02014b50) {
       throw new Fachfehler("Ungültiger Eintrag im ZIP-Zentralverzeichnis.", 400);
     }
+    const flags = buf.readUInt16LE(offset + 8);
+    const method = buf.readUInt16LE(offset + 10);
     const compSize = buf.readUInt32LE(offset + 20);
     const uncompSize = buf.readUInt32LE(offset + 24);
     const nameLen = buf.readUInt16LE(offset + 28);
     const extraLen = buf.readUInt16LE(offset + 30);
     const commentLen = buf.readUInt16LE(offset + 32);
+    const localHeaderOffset = buf.readUInt32LE(offset + 42);
 
-    if (compSize === 0xffffffff || uncompSize === 0xffffffff) {
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
       throw new Fachfehler("ZIP64-Einträge sind für Fachschaftsvorlagen nicht zulässig.", 413, "XLSX_ZIP_BOMBE");
+    }
+    if ((flags & 0x0001) !== 0) {
+      throw new Fachfehler("Verschlüsselte ZIP-Einträge sind nicht zulässig.", 400);
+    }
+    if (method !== 0 && method !== 8) {
+      throw new Fachfehler(`Nicht unterstützte ZIP-Kompressionsmethode (${method}).`, 400);
     }
     if (offset + 46 + nameLen + extraLen + commentLen > cdOffset + cdSize) {
       throw new Fachfehler("Abgeschnittener Eintrag im ZIP-Zentralverzeichnis.", 400);
@@ -84,9 +123,6 @@ export function pruefeXlsxZipSicher(raw: Buffer | Uint8Array): void {
     if (entryName.includes("..") || entryName.startsWith("/") || entryName.startsWith("\\")) {
       throw new Fachfehler("Unzulässiger Dateipfad innerhalb der Excel-Datei.", 400);
     }
-    if (uncompSize === 0 && compSize > 64) {
-      throw new Fachfehler("Verdächtige Größenangabe im ZIP-Zentralverzeichnis (mögliche ZIP-Bombe).", 413, "XLSX_ZIP_BOMBE");
-    }
     if (uncompSize > MAX_XLSX_SINGLE_ENTRY_BYTES) {
       throw new Fachfehler(
         `Einzelner Inhalt der Excel-Datei überschreitet das Limit von ${MAX_XLSX_SINGLE_ENTRY_BYTES / (1024 * 1024)} MiB.`,
@@ -94,22 +130,121 @@ export function pruefeXlsxZipSicher(raw: Buffer | Uint8Array): void {
         "XLSX_ZIP_BOMBE",
       );
     }
-    totalUncompressed += uncompSize;
-    if (totalUncompressed > MAX_XLSX_UNCOMPRESSED_BYTES) {
+    declaredTotal += uncompSize;
+    if (declaredTotal > MAX_XLSX_UNCOMPRESSED_BYTES) {
       throw new Fachfehler(
         `Entpackte Gesamtgröße der Excel-Datei überschreitet das Limit von ${MAX_XLSX_UNCOMPRESSED_BYTES / (1024 * 1024)} MiB.`,
         413,
         "XLSX_ZIP_BOMBE",
       );
     }
-    if (uncompSize > 100_000 && compSize > 0 && uncompSize / compSize > MAX_XLSX_COMPRESSION_RATIO) {
+    entries.push({ name: entryName, flags, method, compSize, uncompSize, localHeaderOffset });
+    if (entries.length > MAX_XLSX_ENTRIES) {
+      throw new Fachfehler("Zu viele Einträge im ZIP-Zentralverzeichnis.", 413, "XLSX_ZIP_BOMBE");
+    }
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+
+  // Exakte Übereinstimmung mit EOCD-Eintragszahl (blockt gekürztes EOCD!)
+  if (entries.length !== totalEntries || offset !== cdOffset + cdSize) {
+    throw new Fachfehler("Inkonsistente Eintragszahl im ZIP-Zentralverzeichnis.", 413, "XLSX_ZIP_BOMBE");
+  }
+
+  // Local File Headers sortiert prüfen (keine Überlappungen, keine versteckten Einträge!) und REAL mit Byte-Limit entpacken!
+  const sortedByLocal = [...entries].sort((a, b) => a.localHeaderOffset - b.localHeaderOffset);
+  let expectedLocalOffset = 0;
+  let realTotalUncompressed = 0;
+
+  for (const e of sortedByLocal) {
+    if (e.localHeaderOffset !== expectedLocalOffset) {
+      throw new Fachfehler(
+        "Unzulässige Lücke oder versteckter Eintrag im Excel-Archiv (ZIP-Strukturprüfung).",
+        413,
+        "XLSX_ZIP_BOMBE",
+      );
+    }
+    if (e.localHeaderOffset + 30 > cdOffset || buf.readUInt32LE(e.localHeaderOffset) !== 0x04034b50) {
+      throw new Fachfehler("Ungültiger Local File Header in der Excel-Datei.", 400);
+    }
+    const lhFlags = buf.readUInt16LE(e.localHeaderOffset + 6);
+    const lhMethod = buf.readUInt16LE(e.localHeaderOffset + 8);
+    const lhNameLen = buf.readUInt16LE(e.localHeaderOffset + 26);
+    const lhExtraLen = buf.readUInt16LE(e.localHeaderOffset + 28);
+    if (lhMethod !== e.method) {
+      throw new Fachfehler("Widersprüchliche Kompressionsmethode im Excel-Archiv.", 400);
+    }
+
+    const dataStart = e.localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+    const dataEnd = dataStart + e.compSize;
+    if (dataEnd > cdOffset) {
+      throw new Fachfehler("Komprimierte Daten überschreiten das Zentralverzeichnis.", 400);
+    }
+
+    // Optionaler Data Descriptor (12 oder 16 Bytes mit Signatur 0x08074b50) nach den Daten, falls Bit 3 gesetzt
+    let nextOffset = dataEnd;
+    if ((e.flags & 0x0008) !== 0 || (lhFlags & 0x0008) !== 0) {
+      if (dataEnd + 16 <= cdOffset && buf.readUInt32LE(dataEnd) === 0x08074b50) {
+        nextOffset = dataEnd + 16;
+      } else if (dataEnd + 12 <= cdOffset) {
+        nextOffset = dataEnd + 12;
+      } else {
+        throw new Fachfehler("Ungültiger Data Descriptor in der Excel-Datei.", 400);
+      }
+    }
+    expectedLocalOffset = nextOffset;
+
+    const remaining = MAX_XLSX_UNCOMPRESSED_BYTES - realTotalUncompressed;
+    const entryLimit = Math.min(MAX_XLSX_SINGLE_ENTRY_BYTES, remaining);
+    const compSlice = buf.subarray(dataStart, dataEnd);
+
+    let realLen: number;
+    if (e.method === 0) {
+      realLen = compSlice.byteLength;
+      if (realLen > entryLimit) {
+        throw new Fachfehler("Entpackte Größe der Excel-Datei überschreitet das Limit.", 413, "XLSX_ZIP_BOMBE");
+      }
+    } else {
+      let inflated: Buffer;
+      try {
+        inflated = zlib.inflateRawSync(compSlice, { maxOutputLength: entryLimit });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code === "ERR_BUFFER_TOO_LARGE") {
+          throw new Fachfehler(
+            `Entpackter Inhalt der Excel-Datei überschreitet das Limit von ${MAX_XLSX_UNCOMPRESSED_BYTES / (1024 * 1024)} MiB (ZIP-Bomben-Schutz).`,
+            413,
+            "XLSX_ZIP_BOMBE",
+          );
+        }
+        throw new Fachfehler("Beschädigter komprimierter Eintrag in der Excel-Datei.", 400);
+      }
+      realLen = inflated.byteLength;
+    }
+
+    // Gefälschte uncompSize-Header sofort erkennen!
+    if (realLen !== e.uncompSize) {
+      throw new Fachfehler(
+        "Unstimmige Größenangabe in der Excel-Datei (möglicher manipulierter ZIP-Header).",
+        413,
+        "XLSX_ZIP_BOMBE",
+      );
+    }
+    if (realLen > 100_000 && e.compSize > 0 && realLen / e.compSize > MAX_XLSX_COMPRESSION_RATIO) {
       throw new Fachfehler(
         "Unplausibel hohes Kompressionsverhältnis in der Excel-Datei (ZIP-Bomben-Schutz).",
         413,
         "XLSX_ZIP_BOMBE",
       );
     }
-    offset += 46 + nameLen + extraLen + commentLen;
+    realTotalUncompressed += realLen;
+  }
+
+  if (expectedLocalOffset !== cdOffset) {
+    throw new Fachfehler(
+      "Versteckte oder nicht indizierte Daten im Excel-Archiv erkannt.",
+      413,
+      "XLSX_ZIP_BOMBE",
+    );
   }
 }
 
@@ -446,7 +581,36 @@ export async function pruefeFachschaftsExcel(
     const fpCell = leseExcelZelleSicher(row.getCell(11));
     const lgId = lgIdCell.ok ? lgIdCell.text.trim() : "";
     const fpExcel = fpCell.ok ? fpCell.text.trim() : "";
-    if (!lgId) return;
+    const krzProbe = leseExcelZelleSicher(row.getCell(8));
+    const bemProbe = leseExcelZelleSicher(row.getCell(9));
+    if (!lgId) {
+      // P2-20: Wenn Kürzel oder Bemerkung eingetragen wurden, aber die versteckte LG_ID fehlt, nicht still verwerfen!
+      const hatEingabe =
+        !krzProbe.ok ||
+        !bemProbe.ok ||
+        krzProbe.text.trim().length > 0 ||
+        bemProbe.text.trim().length > 0;
+      if (hatEingabe) {
+        const visJg = leseExcelZelleSicher(row.getCell(1));
+        const visBez = leseExcelZelleSicher(row.getCell(2));
+        zeilen.push({
+          lerngruppe_id: `ZEILE_${rowNumber}`,
+          jahrgang: visJg.ok ? visJg.text.trim() : "",
+          bezeichnung: visBez.ok ? visBez.text.trim() || `Zeile ${rowNumber}` : `Zeile ${rowNumber}`,
+          wochenstunden_ch: 0,
+          gilt_in: "",
+          eingelesen_kuerzel: krzProbe.ok ? (krzProbe.text.trim().toUpperCase() || null) : null,
+          aufgeloest_person_id: null,
+          bemerkung: bemProbe.ok ? (bemProbe.text.trim() || null) : null,
+          vorbelegung_kuerzel: null,
+          bisher_vorschlag_kuerzel: null,
+          entscheidung_kuerzel: null,
+          status: "struktur_abweichung",
+          hinweis: `Zeile ${rowNumber} enthält Eingaben, aber die versteckte Lerngruppen-ID fehlt.`,
+        });
+      }
+      return;
+    }
 
     const visJgCell = leseExcelZelleSicher(row.getCell(1));
     const visBezCell = leseExcelZelleSicher(row.getCell(2));

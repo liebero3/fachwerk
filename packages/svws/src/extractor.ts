@@ -904,6 +904,27 @@ export async function extrahiereImportPaket(
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
   };
+  // R8: Deterministischer, anonymer 128-Bit-Bloom-Filter (pure JS, node:sqlite + WASM-identisch, ohne Schüler-IDs!)
+  const bloomFilterSchuelerMenge = (klassenId: number, fachId: number, ids: Set<number>): string => {
+    const bytes = new Uint8Array(16);
+    const fnvBit = (seed: number, str: string): number => {
+      let h = seed >>> 0;
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      return h & 127;
+    };
+    const seeds = [0x811c9dc5, 0x9e3779b1, 0x85ebca77];
+    for (const sid of ids) {
+      const token = `${klassenId}:${fachId}:${sid}`;
+      for (const seed of seeds) {
+        const bit = fnvBit(seed, token);
+        bytes[bit >> 3]! |= 1 << (bit & 7);
+      }
+    }
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  };
   const minSchuelerId = (ids: Set<number>): number => {
     let min = Number.MAX_SAFE_INTEGER;
     for (const id of ids) if (id < min) min = id;
@@ -1053,6 +1074,9 @@ export async function extrahiereImportPaket(
       svws_kurzbez: null,
       klassen_kuerzel: klInfo.kuerzel,
       ...(istScheingruppeOhneBedarf ? { scheingruppe_ohne_bedarf: true } : {}),
+      ...(!istScheingruppeOhneBedarf && echteGeschwister.length > 1
+        ? { teilgruppen_bf: bloomFilterSchuelerMenge(grp.klassenId, grp.fachId, grp.schuelerIds) }
+        : {}),
       zuteilungen,
     };
     lerngruppen.push(lgItem);

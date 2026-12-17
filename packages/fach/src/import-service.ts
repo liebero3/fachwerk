@@ -44,6 +44,176 @@ import {
 import { Fachfehler } from "./validierung.ts";
 import type { PlanAbzug } from "./types.ts";
 
+/** R8: Extrahiert Basis-Schlüssel vor `_TG_` für Teilgruppen einer Klasse/Fach/Kursart. */
+function extrahiereTeilgruppenBasis(svwsKey: string): string | null {
+  const m = /^(KV_\d+_\d+_[^_|]+)_TG_/.exec(svwsKey);
+  return m ? m[1]! : null;
+}
+
+function extrahiereBloomFilter(svwsLgId: string | null | undefined): string | null {
+  if (!svwsLgId) return null;
+  const m = /\|BF:([0-9a-f]{32})$/.exec(svwsLgId);
+  return m ? m[1]! : null;
+}
+
+function bloomJaccard(hexA: string, hexB: string): number {
+  let inter = 0;
+  let union = 0;
+  for (let i = 0; i < 32; i += 2) {
+    const a = Number.parseInt(hexA.slice(i, i + 2), 16);
+    const b = Number.parseInt(hexB.slice(i, i + 2), 16);
+    let x = a & b;
+    while (x) {
+      inter += x & 1;
+      x >>>= 1;
+    }
+    let y = a | b;
+    while (y) {
+      union += y & 1;
+      y >>>= 1;
+    }
+  }
+  return union === 0 ? 0 : inter / union;
+}
+
+/**
+ * R8 & P2-15: Ordnet eingehende Teilgruppen derselben Klasse/Fach/Kursart über die größte
+ * Schnittmenge (128-Bit-Bloom-Filter, ohne Schüler-IDs) stabil an bestehende Lerngruppen-IDs.
+ * Bei Gleichstand entscheidet die bisherige Lehrkraft; bleibt ein echter Gleichstand, wird er gemeldet.
+ */
+function loeseTeilgruppenZuordnung(
+  planId: string,
+  eingehend: ImportPaketV1["lerngruppen"],
+  bestehend: Array<{ lerngruppe_id: string; svws_lerngruppe_id: string | null; hauptPersonIds: Set<string> }>,
+  svwsPersonZuPid: Map<number, string>,
+): { lgIdBySvwsKey: Map<string, string>; unklareBasen: string[] } {
+  const lgIdBySvwsKey = new Map<string, string>();
+  const unklareBasen: string[] = [];
+
+  // Bestehende Teilgruppen nach Basis-Präfix gruppieren
+  const altByBasis = new Map<
+    string,
+    Array<{ lerngruppe_id: string; bf: string | null; hauptPersonIds: Set<string> }>
+  >();
+  const prefix = `LG_${planId}_`;
+  for (const b of bestehend) {
+    if (!b.lerngruppe_id.startsWith(prefix)) continue;
+    const rawKey = b.lerngruppe_id.slice(prefix.length);
+    const basis = extrahiereTeilgruppenBasis(rawKey);
+    if (!basis) continue;
+    const arr = altByBasis.get(basis) ?? [];
+    arr.push({
+      lerngruppe_id: b.lerngruppe_id,
+      bf: extrahiereBloomFilter(b.svws_lerngruppe_id),
+      hauptPersonIds: b.hauptPersonIds,
+    });
+    altByBasis.set(basis, arr);
+  }
+
+  // Eingehende Teilgruppen nach Basis-Präfix gruppieren
+  const neuByBasis = new Map<string, ImportPaketV1["lerngruppen"]>();
+  for (const lg of eingehend) {
+    const basis = extrahiereTeilgruppenBasis(lg.svws_key);
+    if (!basis || !lg.teilgruppen_bf) {
+      lgIdBySvwsKey.set(lg.svws_key, `LG_${planId}_${lg.svws_key}`);
+      continue;
+    }
+    const arr = neuByBasis.get(basis) ?? [];
+    arr.push(lg);
+    neuByBasis.set(basis, arr);
+  }
+
+  for (const [basis, neuList] of neuByBasis.entries()) {
+    const altList = altByBasis.get(basis) ?? [];
+    const altMitBf = altList.filter((a) => a.bf !== null);
+    if (altMitBf.length === 0) {
+      for (const lg of neuList) {
+        lgIdBySvwsKey.set(lg.svws_key, `LG_${planId}_${lg.svws_key}`);
+      }
+      continue;
+    }
+
+    // Score-Matrix (Jaccard + Lehrkraft-Tie-Breaker bei Gleichstand)
+    const pairs: Array<{
+      neuIdx: number;
+      altIdx: number;
+      jaccard: number;
+      lehrerMatch: number;
+    }> = [];
+    for (let ni = 0; ni < neuList.length; ni++) {
+      const neu = neuList[ni]!;
+      const neuHauptPids = new Set(
+        neu.zuteilungen
+          .filter((z) => !z.doppelbesetzung)
+          .map((z) => svwsPersonZuPid.get(z.svws_lehrer_id))
+          .filter((x): x is string => Boolean(x)),
+      );
+      for (let ai = 0; ai < altMitBf.length; ai++) {
+        const alt = altMitBf[ai]!;
+        const jaccard = bloomJaccard(neu.teilgruppen_bf!, alt.bf!);
+        let lehrerMatch = 0;
+        for (const pid of neuHauptPids) {
+          if (alt.hauptPersonIds.has(pid)) {
+            lehrerMatch = 1;
+            break;
+          }
+        }
+        pairs.push({ neuIdx: ni, altIdx: ai, jaccard, lehrerMatch });
+      }
+    }
+
+    // Echten Gleichstand erkennen (z. B. identische Schülermenge + Lehrkraftwechsel)
+    for (let ni = 0; ni < neuList.length; ni++) {
+      const cands = pairs
+        .filter((p) => p.neuIdx === ni && p.jaccard > 0)
+        .sort((a, b) => b.jaccard - a.jaccard || b.lehrerMatch - a.lehrerMatch);
+      if (
+        cands.length >= 2 &&
+        Math.abs(cands[0]!.jaccard - cands[1]!.jaccard) < 1e-6 &&
+        cands[0]!.lehrerMatch === cands[1]!.lehrerMatch
+      ) {
+        if (!unklareBasen.includes(basis)) unklareBasen.push(basis);
+      }
+    }
+
+    // Gieriges Maximum-Weight-Matching (bei Gleichstand gewinnt Lehrer-Match, dann bestehende ID)
+    pairs.sort(
+      (a, b) =>
+        b.jaccard - a.jaccard ||
+        b.lehrerMatch - a.lehrerMatch ||
+        altMitBf[a.altIdx]!.lerngruppe_id.localeCompare(altMitBf[b.altIdx]!.lerngruppe_id),
+    );
+    const usedNeu = new Set<number>();
+    const usedAlt = new Set<number>();
+    const usedIds = new Set<string>();
+
+    for (const p of pairs) {
+      if (usedNeu.has(p.neuIdx) || usedAlt.has(p.altIdx)) continue;
+      if (p.jaccard <= 0 && p.lehrerMatch === 0) continue;
+      const zielId = altMitBf[p.altIdx]!.lerngruppe_id;
+      lgIdBySvwsKey.set(neuList[p.neuIdx]!.svws_key, zielId);
+      usedNeu.add(p.neuIdx);
+      usedAlt.add(p.altIdx);
+      usedIds.add(zielId);
+    }
+
+    // Nicht zugeordnete neue Teilgruppen erhalten freie IDs ohne Kollision
+    let nextSlot = 1;
+    for (let ni = 0; ni < neuList.length; ni++) {
+      if (usedNeu.has(ni)) continue;
+      let candId = `LG_${planId}_${neuList[ni]!.svws_key}`;
+      while (usedIds.has(candId) || altList.some((a) => a.lerngruppe_id === candId)) {
+        candId = `LG_${planId}_${basis}_TG_${nextSlot}`;
+        nextSlot += 1;
+      }
+      lgIdBySvwsKey.set(neuList[ni]!.svws_key, candId);
+      usedIds.add(candId);
+    }
+  }
+
+  return { lgIdBySvwsKey, unklareBasen };
+}
+
 /** Bildet Fremdsprachen-Statistikkürzel (z. B. F6, L6, S0, S8, E5) auf das Lehrbefähigungs-Basiskürzel ab. */
 export function basisFremdspracheKuerzel(fachKrz: string): string {
   const norm = fachKrz.trim().toUpperCase();
@@ -200,25 +370,63 @@ export function erstelleImportPruefliste(
     else imSvwsBerichtigen.push(w);
   }
 
-  // I2 & N5 & N6 & P2-16: Geplante Zeilen, fehlende geplante Lerngruppen & Verweise auf entfallene Lerngruppen prüfen
+  // I2 & N5 & N6 & P2-16 & R8: Geplante Zeilen, Teilgruppen-Matching & Verweise auf entfallene Lerngruppen prüfen
   const targetPlanId = paket.abschnitt.halbjahr;
-  const incomingLgIds = new Set(paket.lerngruppen.map((lg) => `LG_${targetPlanId}_${lg.svws_key}`));
   const bestehendePlanLgs = db
     .select({
       id: lerngruppe.lerngruppe_id,
       plan_id: lerngruppe.plan_id,
       bezeichnung: lerngruppe.bezeichnung,
       zeilenart: lerngruppe.zeilenart,
+      svws_lerngruppe_id: lerngruppe.svws_lerngruppe_id,
     })
     .from(lerngruppe)
     .all()
     .filter((l) => l.plan_id === targetPlanId);
   const bestehendePlanLgIds = new Set(bestehendePlanLgs.map((l) => l.id));
   const alleZutsFuerPlan = db
-    .select({ lg: zuteilung.lerngruppe_id, zeilenart: zuteilung.zeilenart })
+    .select({
+      lg: zuteilung.lerngruppe_id,
+      person_id: zuteilung.person_id,
+      doppel: zuteilung.doppelbesetzung,
+      zeilenart: zuteilung.zeilenart,
+    })
     .from(zuteilung)
     .all()
     .filter((z) => bestehendePlanLgIds.has(z.lg));
+
+  const svwsPersonMapPreview = new Map<number, string>();
+  for (const e of db.select().from(person_extern).all()) {
+    if (e.quelle === "SVWS") svwsPersonMapPreview.set(Number(e.extern_id), e.person_id);
+  }
+  const hauptPidsByLgPreview = new Map<string, Set<string>>();
+  for (const z of alleZutsFuerPlan) {
+    if (z.zeilenart === "importiert" && !z.doppel) {
+      const s = hauptPidsByLgPreview.get(z.lg) ?? new Set<string>();
+      s.add(z.person_id);
+      hauptPidsByLgPreview.set(z.lg, s);
+    }
+  }
+  const { lgIdBySvwsKey: previewLgMap, unklareBasen } = loeseTeilgruppenZuordnung(
+    targetPlanId,
+    paket.lerngruppen,
+    bestehendePlanLgs.map((l) => ({
+      lerngruppe_id: l.id,
+      svws_lerngruppe_id: l.svws_lerngruppe_id,
+      hauptPersonIds: hauptPidsByLgPreview.get(l.id) ?? new Set<string>(),
+    })),
+    svwsPersonMapPreview,
+  );
+  if (unklareBasen.length > 0) {
+    zuEntscheiden.push({
+      kategorie: "zu_entscheiden",
+      code: "TEILGRUPPEN_ZUORDNUNG_UNKLAR",
+      text: `Bei ${unklareBasen.length} Teilgruppen-Paar(en) ist die Zuordnung mangels eindeutiger Schülermengen-Schnittmenge und Lehrkraft nicht eindeutig (${unklareBasen.slice(0, 3).join(", ")}) – bitte prüfen.`,
+    });
+  }
+  const incomingLgIds = new Set(
+    paket.lerngruppen.map((lg) => previewLgMap.get(lg.svws_key) ?? `LG_${targetPlanId}_${lg.svws_key}`),
+  );
   const lgsMitGeplantZut = new Set(
     alleZutsFuerPlan.filter((z) => z.zeilenart === "geplant").map((z) => z.lg),
   );
@@ -745,11 +953,39 @@ export function uebernehmeImportPaketInTransaktion(
       }
     }
 
-    // 7. Lerngruppen, Unterrichtsaufgaben, Zuteilungen & Bedarf (I1 Bereinigung + I2 Schutz + E8 Scheingruppen)
+    // 7. Lerngruppen, Unterrichtsaufgaben, Zuteilungen & Bedarf (I1 Bereinigung + I2 Schutz + E8 Scheingruppen + R8 Teilgruppen-Matching)
     const selLgZeilenart = conn.sqlite.prepare(`SELECT zeilenart FROM lerngruppe WHERE lerngruppe_id = ?`);
     const selZutZeilenart = conn.sqlite.prepare(
       `SELECT zeilenart FROM zuteilung WHERE lerngruppe_id = ? AND person_id = ? AND ebene = ? AND gilt_ab = ?`,
     );
+    const bestehendeTgLgs = conn.sqlite
+      .prepare(`SELECT lerngruppe_id, svws_lerngruppe_id FROM lerngruppe WHERE plan_id = ?`)
+      .all(planId) as Array<{ lerngruppe_id: string; svws_lerngruppe_id: string | null }>;
+    const bestehendeTgZuts = conn.sqlite
+      .prepare(
+        `SELECT z.lerngruppe_id, z.person_id
+         FROM zuteilung z
+         JOIN lerngruppe l ON l.lerngruppe_id = z.lerngruppe_id
+         WHERE l.plan_id = ? AND z.zeilenart = 'importiert' AND z.doppelbesetzung = 0`,
+      )
+      .all(planId) as Array<{ lerngruppe_id: string; person_id: string }>;
+    const hauptPidsByLgImp = new Map<string, Set<string>>();
+    for (const row of bestehendeTgZuts) {
+      const s = hauptPidsByLgImp.get(row.lerngruppe_id) ?? new Set<string>();
+      s.add(row.person_id);
+      hauptPidsByLgImp.set(row.lerngruppe_id, s);
+    }
+    const { lgIdBySvwsKey } = loeseTeilgruppenZuordnung(
+      planId,
+      paket.lerngruppen,
+      bestehendeTgLgs.map((l) => ({
+        lerngruppe_id: l.lerngruppe_id,
+        svws_lerngruppe_id: l.svws_lerngruppe_id,
+        hauptPersonIds: hauptPidsByLgImp.get(l.lerngruppe_id) ?? new Set<string>(),
+      })),
+      personIdBySvws,
+    );
+
     const activeLgIds = new Set<string>();
     const activeZutKeys = new Set<string>();
     const bedarfSumme = new Map<string, { std: number; cnt: number }>();
@@ -794,7 +1030,8 @@ export function uebernehmeImportPaketInTransaktion(
         .onConflictDoNothing()
         .run();
 
-      const lgId = `LG_${planId}_${lg.svws_key}`;
+      const lgId = lgIdBySvwsKey.get(lg.svws_key) ?? `LG_${planId}_${lg.svws_key}`;
+      const storedSvwsLgId = lg.teilgruppen_bf ? `${lg.svws_key}|BF:${lg.teilgruppen_bf}` : lg.svws_key;
       activeLgIds.add(lgId);
       const exLg = selLgZeilenart.get(lgId) as { zeilenart: string } | undefined;
       if (exLg?.zeilenart === "geplant") {
@@ -815,7 +1052,7 @@ export function uebernehmeImportPaketInTransaktion(
             kooperation: lg.kooperation,
             schiene: lg.schiene,
             zeilenart: "importiert",
-            svws_lerngruppe_id: lg.svws_key,
+            svws_lerngruppe_id: storedSvwsLgId,
             svws_kurzbez: lg.svws_kurzbez,
             klassen_kuerzel: lg.klassen_kuerzel,
             erfasst_quelle: "SVWS-Extraktor",
@@ -829,6 +1066,7 @@ export function uebernehmeImportPaketInTransaktion(
               wochenstunden_ch: lg.wochenstunden_ch,
               schuelerzahl: lg.schuelerzahl,
               gilt_in: lg.gilt_in,
+              svws_lerngruppe_id: storedSvwsLgId,
               stand,
             },
           })

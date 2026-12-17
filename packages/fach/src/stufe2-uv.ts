@@ -148,6 +148,75 @@ function schneideIntervallAus(
   return rest;
 }
 
+/**
+ * R7: Berechnet alle effektiven Zeitscheiben über [zeitAb, zeitBis] mit Ebenen-Überlagerung je Teilintervall
+ * (Entscheidung > Vorbelegung > Vorschlag), getrennt für Haupt- und Doppelbesetzungen.
+ * Verschmilzt direkt aneinandergrenzende identische Segmente derselben Person/Ebene/Deputat.
+ */
+export function berechneEffektiveZeitscheiben(
+  zuteilungen: ZuteilungRec[],
+  zeitAb: string,
+  zeitBis: string,
+  istDoppel: boolean,
+): ZuteilungRec[] {
+  const cands = zuteilungen.filter(
+    (z) => z.doppelbesetzung === istDoppel && z.gilt_ab <= zeitBis && z.gilt_bis >= zeitAb && z.gilt_ab <= z.gilt_bis,
+  );
+  if (cands.length === 0) return [];
+
+  const punkteSet = new Set<string>();
+  for (const z of cands) {
+    const ab = z.gilt_ab < zeitAb ? zeitAb : z.gilt_ab;
+    const bis = z.gilt_bis > zeitBis ? zeitBis : z.gilt_bis;
+    punkteSet.add(ab);
+    punkteSet.add(addDaysIso(bis, 1));
+  }
+  const punkte = [...punkteSet].sort();
+  const segmente: ZuteilungRec[] = [];
+
+  for (let i = 0; i < punkte.length - 1; i++) {
+    const segAb = punkte[i]!;
+    const segBis = addDaysIso(punkte[i + 1]!, -1);
+    if (segAb > segBis) continue;
+    const aktiv = cands.filter((z) => z.gilt_ab <= segAb && z.gilt_bis >= segBis);
+    if (aktiv.length === 0) continue;
+    const maxPrio = Math.max(...aktiv.map((z) => ebenePrio(z.ebene)));
+    const gewinner = aktiv
+      .filter((z) => ebenePrio(z.ebene) === maxPrio)
+      .sort((a, b) => a.person_id.localeCompare(b.person_id));
+    for (const g of gewinner) {
+      segmente.push({ ...g, gilt_ab: segAb, gilt_bis: segBis });
+    }
+  }
+
+  // Benachbarte identische Zeitscheiben derselben Person wieder sauber zusammenführen
+  segmente.sort(
+    (a, b) =>
+      a.gilt_ab.localeCompare(b.gilt_ab) ||
+      a.person_id.localeCompare(b.person_id),
+  );
+  const merged: ZuteilungRec[] = [];
+  for (const seg of segmente) {
+    const prevIdx = merged.findIndex(
+      (m) =>
+        m.person_id === seg.person_id &&
+        m.ebene === seg.ebene &&
+        m.deputat_stunden_ch === seg.deputat_stunden_ch &&
+        m.doppelbesetzung === seg.doppelbesetzung &&
+        (m.bemerkung ?? null) === (seg.bemerkung ?? null) &&
+        addDaysIso(m.gilt_bis, 1) === seg.gilt_ab,
+    );
+    if (prevIdx >= 0) {
+      merged[prevIdx] = { ...merged[prevIdx]!, gilt_bis: seg.gilt_bis };
+    } else {
+      merged.push(seg);
+    }
+  }
+  return merged.sort(
+    (a, b) => a.gilt_ab.localeCompare(b.gilt_ab) || a.person_id.localeCompare(b.person_id),
+  );
+}
+
 function sortKlassenNamen(a: string, b: string): number {
   const ma = /^0?(\d+)(.*)$/.exec(a.trim());
   const mb = /^0?(\d+)(.*)$/.exec(b.trim());
@@ -929,9 +998,12 @@ export function berechneUvWorkspace(
       saldoBlockerCh: blocker,
     });
 
-  // Fachschaftsstatus-Map (primär auf hj1 bzw. aktivem Plan)
+  // R1: Fachschaftsstatus-Map – Partner nur berücksichtigen, wenn er denselben Status „Planung“ teilt (sonst aktiv allein)
   const fsStatusMap = new Map<string, { status: UvFachStatusZeile["status"]; eingereicht_am: string | null; quelle_formular: string | null }>();
-  const statusPlanPrioritaet = [paar.partner?.plan_id, paar.hj1?.plan_id, paar.plan.plan_id].filter(Boolean) as string[];
+  const statusPlanPrioritaet = [
+    ...(paar.partner && paar.plan.art === "Planung" && paar.partner.art === "Planung" ? [paar.partner.plan_id] : []),
+    paar.plan.plan_id,
+  ];
   for (const pid of statusPlanPrioritaet) {
     for (const fs of abzug.fachschaftsstatus ?? []) {
       if (fs.plan_id === pid) {
@@ -1061,13 +1133,10 @@ export function berechneUvWorkspace(
       ? pruefeUnterrichtsQualifikation(abzug, fallbackWirksam.person_id, f.fach_id, aufg.stufe)
       : null;
 
-    const zeitscheiben = allZ
-      .filter((z) => !z.doppelbesetzung && (!wirksamEbene || z.ebene === wirksamEbene))
-      .sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab))
-      .map(toEbeneEintrag);
-    const doppel = (wirksamDoppelByLg.get(lg.lerngruppe_id) ?? (giltImAktivenHj ? [] : allZ.filter((z) => z.doppelbesetzung))).map(
-      toEbeneEintrag,
-    );
+    // R7: Vollständige effektive Zeitscheiben je Intervall (über das Planjahr bzw. Geltungsbereich) für Haupt- UND Doppelbesetzung!
+    const lgZr = standardZeitraumFuerLerngruppe(lg, paar);
+    const zeitscheiben = berechneEffektiveZeitscheiben(allZ, lgZr.gilt_ab, lgZr.gilt_bis, false).map(toEbeneEintrag);
+    const doppel = berechneEffektiveZeitscheiben(allZ, lgZr.gilt_ab, lgZr.gilt_bis, true).map(toEbeneEintrag);
 
     const lgKonflikte = (konflikteByLg.get(lg.lerngruppe_id) ?? []).filter(
       (k) => k.status !== "geklaert_bleibt_so",
@@ -1501,9 +1570,9 @@ export function berechneUvWorkspace(
     })
     .sort((a, b) => a.fach_kuerzel.localeCompare(b.fach_kuerzel, "de") || a.person_kuerzel.localeCompare(b.person_kuerzel, "de"));
 
-  // UV-Fassungen des Jahrespaars
+  // N7: UV-Fassungen strikt für den aktiven Planstand (verhindert 400 bei vorausgewählter 1.-HJ-Fassung in der 2.-HJ-Sicht)
   const fassungen = (abzug.uv_fassungen ?? [])
-    .filter((vf) => vf.plan_id === paar.plan.plan_id || (paar.partner && vf.plan_id === paar.partner.plan_id))
+    .filter((vf) => vf.plan_id === paar.plan.plan_id)
     .sort((a, b) => b.erstellt_am.localeCompare(a.erstellt_am))
     .map((vf) => {
       let lgCnt = 0;
@@ -1733,7 +1802,11 @@ function erhoehePaarVersion(conn: FachwerkConnection, paar: JahrespaarInfo, stan
 }
 
 function assertFachNichtGesperrt(abzug: PlanAbzug, paar: JahrespaarInfo, fachId: string): void {
-  const ids = new Set([paar.plan.plan_id, ...(paar.partner ? [paar.partner.plan_id] : [])]);
+  // R1: Nur Pläne im Status „Planung“ prüfen – ein bereits gültiges Partner-Halbjahr darf die 2.-HJ-Planung nicht sperren!
+  const ids = new Set([
+    paar.plan.plan_id,
+    ...(paar.partner && paar.partner.art === "Planung" ? [paar.partner.plan_id] : []),
+  ]);
   const gesperrt = (abzug.fachschaftsstatus ?? []).some(
     (fs) => ids.has(fs.plan_id) && fs.fach_id === fachId && fs.status === "entschieden",
   );
@@ -1902,6 +1975,14 @@ export function erstellePlanungsJahrespaar(
       );
     }
     const schritte = startJahr - quellStartJahr;
+    // N4: Nur unmittelbares Folgejahr zulassen, damit keine Lücken-Jahrgänge entstehen
+    if (schritte > 1) {
+      const erwartet = `${quellStartJahr + 1}/${String((quellStartJahr + 2) % 100).padStart(2, "0")}`;
+      throw new Fachfehler(
+        `Planungs-Jahrespaare werden schrittweise für das Folgejahr angelegt (erwartet ${erwartet} statt ${params.ziel_schuljahr}).`,
+        400,
+      );
+    }
     if (abzug.planstaende.some((p) => p.plan_id === hj1Id || p.plan_id === hj2Id)) {
       throw new Fachfehler(`Planungs-Jahrespaar für ${params.ziel_schuljahr} existiert bereits.`, 409);
     }
@@ -2069,16 +2150,32 @@ export function erstellePlanungsJahrespaar(
       }
     }
 
-    // Stundentafel-Lookup für aufrückende Sek-I-Fächer (aufgabe_id|jahrgang -> wochenstunden_ch)
-    const stundentafelMap = new Map<string, number>();
+    // R5: Stundentafel je Zieljahrgang (aktuellstes gueltig_ab, inklusive halbjahre!) aufbauen
+    const normStundentafelGiltIn = (hj: string): string => {
+      const low = hj.trim().toLowerCase();
+      if (low.includes("erste") || low.includes("1")) return "nur 1. HJ";
+      if (low.includes("zweite") || low.includes("2")) return "nur 2. HJ";
+      return "beide";
+    };
+    const stundentafelJeJg = new Map<
+      string,
+      Map<string, { aufgabe_id: string; wochenstunden_ch: number; gilt_in: string }>
+    >();
     for (const st of [...(abzug.stundentafeln ?? [])].sort((a, b) => b.gueltig_ab.localeCompare(a.gueltig_ab))) {
-      const key = `${st.aufgabe_id}|${kanonischerJahrgang(st.jahrgang)}`;
-      if (st.wochenstunden_ch > 0 && !stundentafelMap.has(key)) {
-        stundentafelMap.set(key, st.wochenstunden_ch);
+      const jgK = kanonischerJahrgang(st.jahrgang);
+      const jgMap = stundentafelJeJg.get(jgK) ?? new Map();
+      if (!jgMap.has(st.aufgabe_id)) {
+        jgMap.set(st.aufgabe_id, {
+          aufgabe_id: st.aufgabe_id,
+          wochenstunden_ch: st.wochenstunden_ch,
+          gilt_in: normStundentafelGiltIn(st.halbjahre),
+        });
       }
+      stundentafelJeJg.set(jgK, jgMap);
     }
 
-    // P1-7: Lerngruppen aufrücken (mit vorgaenger_id) + neuen Eingangsjahrgang 5 & EF-Kurse ohne vorgaenger_id anlegen
+    // R5 & P1-7: Sek-I-Klassenverbände strikt nach Stundentafel des Zieljahrgangs + Vorgänger-Zuordnung;
+    // Sek-I-Kurse & Sek-II-Kurse passend aufrücken bzw. neu einsetzende Kurse ohne Vorgänger anlegen!
     const quellPaar = ermittleJahrespaar(abzug, quelle.plan_id);
     const quellLgs = quellPaar ? holeJahrespaarLerngruppen(abzug, quellPaar) : [];
     let lgCount = 0;
@@ -2100,18 +2197,159 @@ export function erstellePlanungsJahrespaar(
       }
     };
 
+    const insertGeplanteLg = (row: {
+      aufgabe_id: string;
+      jahrgang: string;
+      bezeichnung: string;
+      kursart: string;
+      wochenstunden_ch: number;
+      schuelerzahl: number | null;
+      gilt_in: string;
+      kooperation: string;
+      kooperationsschule: string | null;
+      schiene: string | null;
+      vorgaenger_id: string | null;
+      svws_kurzbez: string | null;
+      klassen_kuerzel: string | null;
+    }) => {
+      conn.db
+        .insert(lerngruppe)
+        .values({
+          lerngruppe_id: newId("LG"),
+          plan_id: hj1Id,
+          ...row,
+          zeilenart: "geplant",
+          erfasst_quelle: "Planungs-Vorlage",
+          stand,
+        })
+        .run();
+      addBedarf(row.aufgabe_id, row.wochenstunden_ch, row.gilt_in, row.kooperation);
+      lgCount += 1;
+    };
+
+    const istSek2Jg = (jg: string) => jg === "EF" || jg === "Q1" || jg === "Q2";
+
+    // 1. Sek-I-Klassenverbände nach Zieljahrgang & Stundentafel (wenn Stundentafel für den Jahrgang vorliegt)
+    // Klassenliste je Zieljahrgang aus aufgerückten Quellklassen + neuer Eingangsstufe 5 ermitteln
+    const quellKvByKlAufg = new Map<string, LerngruppeRec>();
+    const quellKlassenJeJg = new Map<string, Map<string, number | null>>();
     for (const qLg of quellLgs) {
       if (qLg.wochenstunden_ch <= 0) continue;
       const altJgK = kanonischerJahrgang(qLg.jahrgang);
-      const aufg = aufgabeById.get(qLg.aufgabe_id);
+      if (istSek2Jg(altJgK) || !istKlassenverbandKursart(qLg.kursart)) continue;
+      const klName = (qLg.klassen_kuerzel || qLg.bezeichnung).trim();
+      const mapJg = quellKlassenJeJg.get(altJgK) ?? new Map<string, number | null>();
+      if (!mapJg.has(klName)) mapJg.set(klName, qLg.schuelerzahl);
+      quellKlassenJeJg.set(altJgK, mapJg);
+      quellKvByKlAufg.set(`${klName}|${qLg.aufgabe_id}`, qLg);
+    }
 
-      // A) Neue Eingangsstufe 5 und neue EF-Kurse als frische Gruppen OHNE vorgaenger_id anlegen
-      if (altJgK === "5" || altJgK === "EF") {
-        conn.db
-          .insert(lerngruppe)
-          .values({
-            lerngruppe_id: newId("LG"),
-            plan_id: hj1Id,
+    const stundentafelAbgedeckteSek1Jgs = new Set<string>();
+    const buchstaben = "abcdefghijklmnopqrstuvwxyz";
+    const sek1Jgs = hatJg10 ? ["5", "6", "7", "8", "9", "10"] : ["5", "6", "7", "8", "9"];
+
+    for (const zielJg of sek1Jgs) {
+      const tafelFuerJg = stundentafelJeJg.get(zielJg);
+      if (!tafelFuerJg || tafelFuerJg.size === 0) continue;
+      const aktiveTafelEintraege = [...tafelFuerJg.values()].filter((e) => e.wochenstunden_ch > 0);
+      if (aktiveTafelEintraege.length === 0) continue;
+
+      stundentafelAbgedeckteSek1Jgs.add(zielJg);
+      const zielKlassen: Array<{ klName: string; vorgKlName: string | null; sus: number | null }> = [];
+
+      if (zielJg === "5") {
+        const jg5Info = neueJgs.get("5");
+        const quell5 = quellKlassenJeJg.get("5");
+        const anzahlZuege = jg5Info?.zuege && jg5Info.zuege > 0 ? jg5Info.zuege : (quell5?.size ?? 0);
+        const susProKl =
+          jg5Info && anzahlZuege > 0 ? Math.round(jg5Info.schuelerzahl / anzahlZuege) : null;
+        for (let idx = 0; idx < anzahlZuege; idx++) {
+          const klName = `5${buchstaben[idx] ?? String(idx + 1)}`;
+          zielKlassen.push({
+            klName,
+            vorgKlName: null, // Neue 5er haben niemals einen Vorgänger!
+            sus: susProKl ?? quell5?.get(klName) ?? null,
+          });
+        }
+      } else {
+        const vorgJg = String(Number.parseInt(zielJg, 10) - 1);
+        const vorgKlassen = quellKlassenJeJg.get(vorgJg);
+        if (vorgKlassen) {
+          for (const [vorgKl, sus] of vorgKlassen.entries()) {
+            zielKlassen.push({
+              klName: rueckeBezeichnungAuf(vorgKl, vorgJg, zielJg),
+              vorgKlName: vorgKl,
+              sus,
+            });
+          }
+        }
+      }
+
+      for (const zk of zielKlassen) {
+        for (const st of aktiveTafelEintraege) {
+          const vorgLg = zk.vorgKlName ? quellKvByKlAufg.get(`${zk.vorgKlName}|${st.aufgabe_id}`) : undefined;
+          insertGeplanteLg({
+            aufgabe_id: st.aufgabe_id,
+            jahrgang: zielJg,
+            bezeichnung: zk.klName,
+            kursart: "Klassenverband",
+            wochenstunden_ch: st.wochenstunden_ch,
+            schuelerzahl: zk.sus,
+            gilt_in: st.gilt_in,
+            kooperation: "nein",
+            kooperationsschule: null,
+            schiene: null,
+            vorgaenger_id: vorgLg?.lerngruppe_id ?? null,
+            svws_kurzbez: null,
+            klassen_kuerzel: zk.klName,
+          });
+        }
+      }
+    }
+
+    // 2. Kursarten-Lookup je Sek-I-Jahrgang im Quellplan (erkennt neu einsetzende Kurse wie 7 F/L, 9 WP-II
+    //    und verhindert das Weiterführen auslaufender Kurse wie 6 Förderkurse in Jg. 7!)
+    const sek1KursSignaturenJeJg = new Map<string, Set<string>>();
+    for (const qLg of quellLgs) {
+      if (qLg.wochenstunden_ch <= 0) continue;
+      const altJgK = kanonischerJahrgang(qLg.jahrgang);
+      if (istSek2Jg(altJgK) || istKlassenverbandKursart(qLg.kursart)) continue;
+      const set = sek1KursSignaturenJeJg.get(altJgK) ?? new Set<string>();
+      set.add(`${qLg.aufgabe_id}|${qLg.kursart}`);
+      sek1KursSignaturenJeJg.set(altJgK, set);
+    }
+
+    for (const qLg of quellLgs) {
+      if (qLg.wochenstunden_ch <= 0) continue;
+      const altJgK = kanonischerJahrgang(qLg.jahrgang);
+      const istKv = istKlassenverbandKursart(qLg.kursart);
+      const altIstSek2 = istSek2Jg(altJgK);
+
+      // A) Neue Eingangsstufe 5 (falls nicht schon über Stundentafel erzeugt) & neue EF-Kurse + neu einsetzende Sek-I-Kurse ohne Vorgänger
+      if (altJgK === "EF") {
+        insertGeplanteLg({
+          aufgabe_id: qLg.aufgabe_id,
+          jahrgang: "EF",
+          bezeichnung: qLg.bezeichnung,
+          kursart: qLg.kursart,
+          wochenstunden_ch: qLg.wochenstunden_ch,
+          schuelerzahl: qLg.schuelerzahl,
+          gilt_in: qLg.gilt_in,
+          kooperation: qLg.kooperation,
+          kooperationsschule: qLg.kooperationsschule ?? null,
+          schiene: qLg.schiene,
+          vorgaenger_id: null,
+          svws_kurzbez: qLg.svws_kurzbez ?? null,
+          klassen_kuerzel: qLg.klassen_kuerzel ?? null,
+        });
+      } else if (!altIstSek2 && !istKv) {
+        // Sek-I-Kurse, die im Vorjahres-Jahrgang `altJgK - 1` NICHT existierten (z. B. Jg 5 Rel/Fö, Jg 7 F/L, Jg 9 WP-II),
+        // setzen in `altJgK` neu ein -> als frische Kurse OHNE vorgaenger_id anlegen!
+        const vorgJgK = altJgK === "5" ? null : String(Number.parseInt(altJgK, 10) - 1);
+        const vorgSigs = vorgJgK ? sek1KursSignaturenJeJg.get(vorgJgK) : undefined;
+        const setztHierNeuEin = !vorgSigs || !vorgSigs.has(`${qLg.aufgabe_id}|${qLg.kursart}`);
+        if (setztHierNeuEin) {
+          insertGeplanteLg({
             aufgabe_id: qLg.aufgabe_id,
             jahrgang: altJgK,
             bezeichnung: qLg.bezeichnung,
@@ -2123,60 +2361,65 @@ export function erstellePlanungsJahrespaar(
             kooperationsschule: qLg.kooperationsschule ?? null,
             schiene: qLg.schiene,
             vorgaenger_id: null,
-            zeilenart: "geplant",
             svws_kurzbez: qLg.svws_kurzbez ?? null,
             klassen_kuerzel: qLg.klassen_kuerzel ?? null,
-            erfasst_quelle: "Planungs-Vorlage",
-            stand,
-          })
-          .run();
-        addBedarf(qLg.aufgabe_id, qLg.wochenstunden_ch, qLg.gilt_in, qLg.kooperation);
-        lgCount += 1;
-      }
-
-      // B) Bestehende Lerngruppen rücken um `schritte` Jahrgänge auf (mit vorgaenger_id auf die bisherige Gruppe!)
-      const neuJg = rueckeJahrgangAuf(qLg.jahrgang, schritte, hatJg10);
-      if (!neuJg) continue; // Abschlussjahrgang Q2 entfällt
-      const altIstSek1 = altJgK !== "EF" && altJgK !== "Q1" && altJgK !== "Q2";
-      const neuIstSek2 = neuJg === "EF" || neuJg === "Q1" || neuJg === "Q2";
-      if (altIstSek1 && neuIstSek2) {
-        // Übergang 10/9 -> EF wechselt vom Klassenverband ins Kurssystem (EF wurde oben frisch angelegt)
-        continue;
-      }
-
-      const neuWstd =
-        !neuIstSek2
-          ? (stundentafelMap.get(`${qLg.aufgabe_id}|${neuJg}`) ?? qLg.wochenstunden_ch)
-          : qLg.wochenstunden_ch;
-      const neuBez = rueckeBezeichnungAuf(qLg.bezeichnung, altJgK, neuJg);
-      const neuKlKrz = qLg.klassen_kuerzel ? rueckeBezeichnungAuf(qLg.klassen_kuerzel, altJgK, neuJg) : null;
-      const neuKurzbez = qLg.svws_kurzbez ? rueckeBezeichnungAuf(qLg.svws_kurzbez, altJgK, neuJg) : null;
-
-      conn.db
-        .insert(lerngruppe)
-        .values({
-          lerngruppe_id: newId("LG"),
-          plan_id: hj1Id,
+          });
+        }
+      } else if (altJgK === "5" && istKv && !stundentafelAbgedeckteSek1Jgs.has("5")) {
+        // Fallback falls keine Stundentafel für Jg. 5 gepflegt ist
+        insertGeplanteLg({
           aufgabe_id: qLg.aufgabe_id,
-          jahrgang: neuJg,
-          bezeichnung: neuBez,
+          jahrgang: "5",
+          bezeichnung: qLg.bezeichnung,
           kursart: qLg.kursart,
-          wochenstunden_ch: neuWstd,
+          wochenstunden_ch: qLg.wochenstunden_ch,
           schuelerzahl: qLg.schuelerzahl,
           gilt_in: qLg.gilt_in,
           kooperation: qLg.kooperation,
           kooperationsschule: qLg.kooperationsschule ?? null,
           schiene: qLg.schiene,
-          vorgaenger_id: qLg.lerngruppe_id,
-          zeilenart: "geplant",
-          svws_kurzbez: neuKurzbez,
-          klassen_kuerzel: neuKlKrz,
-          erfasst_quelle: "Planungs-Vorlage",
-          stand,
-        })
-        .run();
-      addBedarf(qLg.aufgabe_id, neuWstd, qLg.gilt_in, qLg.kooperation);
-      lgCount += 1;
+          vorgaenger_id: null,
+          svws_kurzbez: qLg.svws_kurzbez ?? null,
+          klassen_kuerzel: qLg.klassen_kuerzel ?? null,
+        });
+      }
+
+      // B) Aufrücken um 1 Schuljahr mit vorgaenger_id
+      const neuJg = rueckeJahrgangAuf(qLg.jahrgang, schritte, hatJg10);
+      if (!neuJg) continue; // Abschlussjahrgang Q2 entfällt
+      const neuIstSek2 = istSek2Jg(neuJg);
+      if (!altIstSek2 && neuIstSek2) continue; // 10/9 -> EF wechselt ins Kurssystem
+      if (!neuIstSek2 && istKv && stundentafelAbgedeckteSek1Jgs.has(neuJg)) {
+        // Bereits oben strikt aus Stundentafel für `neuJg` erzeugt!
+        continue;
+      }
+      if (!neuIstSek2 && !istKv) {
+        // Sek-I-Kurs nur weiterführen, wenn dieser Kurs-Typ im Zieljahrgang auch existiert (z. B. Förderkurse enden nach Jg 6)
+        const zielSigs = sek1KursSignaturenJeJg.get(neuJg);
+        if (zielSigs && zielSigs.size > 0 && !zielSigs.has(`${qLg.aufgabe_id}|${qLg.kursart}`)) {
+          continue;
+        }
+      }
+
+      const neuBez = rueckeBezeichnungAuf(qLg.bezeichnung, altJgK, neuJg);
+      const neuKlKrz = qLg.klassen_kuerzel ? rueckeBezeichnungAuf(qLg.klassen_kuerzel, altJgK, neuJg) : null;
+      const neuKurzbez = qLg.svws_kurzbez ? rueckeBezeichnungAuf(qLg.svws_kurzbez, altJgK, neuJg) : null;
+
+      insertGeplanteLg({
+        aufgabe_id: qLg.aufgabe_id,
+        jahrgang: neuJg,
+        bezeichnung: neuBez,
+        kursart: qLg.kursart,
+        wochenstunden_ch: qLg.wochenstunden_ch,
+        schuelerzahl: qLg.schuelerzahl,
+        gilt_in: qLg.gilt_in,
+        kooperation: qLg.kooperation,
+        kooperationsschule: qLg.kooperationsschule ?? null,
+        schiene: qLg.schiene,
+        vorgaenger_id: qLg.lerngruppe_id,
+        svws_kurzbez: neuKurzbez,
+        klassen_kuerzel: neuKlKrz,
+      });
     }
 
     // Unterrichtsbedarf aus den tatsächlich aufgerückten Lerngruppen berechnen; Nicht-Unterrichts-Bedarfe übernehmen
@@ -2258,8 +2501,9 @@ export function erstellePlatzhalterPerson(
     benutzer_kennung: string;
   },
 ): { person_id: string } {
-  const krz = params.kuerzel.trim().toUpperCase();
-  const bez = params.bezeichnung.trim();
+  // N6: Unicode NFC-Normalisierung für eindeutige Platzhalter-Kürzel
+  const krz = params.kuerzel.normalize("NFC").trim().toUpperCase();
+  const bez = params.bezeichnung.normalize("NFC").trim();
   if (krz.length < 2 || krz.length > 12) {
     throw new Fachfehler("Kürzel des Platzhalters muss zwischen 2 und 12 Zeichen lang sein.", 400);
   }
@@ -2271,7 +2515,7 @@ export function erstellePlatzhalterPerson(
 
   return withImmediateTransaction(conn.sqlite, () => {
     const { abzug, paar } = assertPlanungUndPaar(conn, params.plan_id);
-    if (abzug.personen.some((p) => p.kuerzel.toUpperCase() === krz)) {
+    if (abzug.personen.some((p) => p.kuerzel.normalize("NFC").trim().toUpperCase() === krz)) {
       throw new Fachfehler(`Kürzel „${krz}“ ist bereits vergeben.`, 409);
     }
 
@@ -2292,9 +2536,10 @@ export function erstellePlatzhalterPerson(
       })
       .run();
 
+    // R3: Kapazität ausschließlich für Pläne im Status „Planung“ anlegen (niemals in ein bereits gültiges 1. HJ!)
     const targets = [
-      ...(paar.hj1 ? [{ pl: paar.hj1, umfang: params.umfang_hj1_ch }] : []),
-      ...(paar.hj2 ? [{ pl: paar.hj2, umfang: params.umfang_hj2_ch }] : []),
+      ...(paar.hj1 && paar.hj1.art === "Planung" ? [{ pl: paar.hj1, umfang: params.umfang_hj1_ch }] : []),
+      ...(paar.hj2 && paar.hj2.art === "Planung" ? [{ pl: paar.hj2, umfang: params.umfang_hj2_ch }] : []),
     ];
     if (targets.length === 0) {
       targets.push({ pl: paar.plan, umfang: params.umfang_hj1_ch });
@@ -2943,7 +3188,9 @@ export function uebernehmeFachschaftsVorschlaege(
             ),
           )
           .all()[0];
-        if (exHinweis && exHinweis.status === "in_klaerung" && (exHinweis.notiz ?? null) === normBem) {
+        // N1: Wenn die Klärungsnotiz bereits mit demselben Text existiert (auch wenn SL sie inzwischen
+        // auf „geklaert_bleibt_so“ gesetzt hat!), unverändert lassen und Status NICHT zurücksetzen!
+        if (exHinweis && (exHinweis.notiz ?? null) === normBem) {
           unveraendert += 1;
           continue;
         }
@@ -3016,8 +3263,11 @@ export function uebernehmeFachschaftsVorschlaege(
       neuOderGeaendert += 1;
     }
 
-    // Status auf "eingelesen" setzen (solange nicht bereits "entschieden")
-    const targetPlanIds = [paar.plan.plan_id, ...(paar.partner ? [paar.partner.plan_id] : [])];
+    // R1: Status „eingelesen“ nur auf Pläne im Status „Planung“ schreiben!
+    const targetPlanIds = [
+      paar.plan.plan_id,
+      ...(paar.partner && paar.partner.art === "Planung" ? [paar.partner.plan_id] : []),
+    ];
     for (const pid of targetPlanIds) {
       conn.db
         .insert(fachschaftsstatus)
@@ -3155,25 +3405,27 @@ export function speichereUvEntscheidung(
       if (!params.person_id || !abzug.personen.some((p) => p.person_id === params.person_id)) {
         throw new Fachfehler("Gültige Person für Doppelbesetzung erforderlich.", 400);
       }
-      // P1-5: Ablehnen, wenn die Person in diesem Zeitraum bereits Hauptbesetzung derselben Lerngruppe ist!
-      const wirksamAkt = ermittleWirksameZuteilungen(abzug, paar.plan.plan_id).filter(
-        (w) => w.lerngruppe.lerngruppe_id === lg.lerngruppe_id && !w.zuteilung.doppelbesetzung,
+      // P1-5 & N3: Ablehnen, wenn die Person in diesem Zeitraum bereits Hauptbesetzung derselben Lerngruppe ist
+      // (geprüft über ALLE effektiven Zeitscheiben des Jahrespaars, inkl. Partner-Halbjahr und aller Ebenen!)
+      const effektiveHaupt = berechneEffektiveZeitscheiben(
+        alleVorherZeilen.map((z) => ({
+          lerngruppe_id: z.lerngruppe_id,
+          person_id: z.person_id,
+          ebene: z.ebene,
+          gilt_ab: z.gilt_ab,
+          gilt_bis: z.gilt_bis,
+          wochenstunden_ch: z.wochenstunden_ch,
+          deputat_stunden_ch: z.deputat_stunden_ch,
+          doppelbesetzung: z.doppelbesetzung,
+          bemerkung: z.bemerkung,
+        })),
+        paar.paar_ab,
+        paar.paar_bis,
+        false,
       );
-      const istSchonHaupt =
-        wirksamAkt.some(
-          (w) =>
-            w.zuteilung.person_id === params.person_id &&
-            w.zuteilung.gilt_ab <= giltBis &&
-            w.zuteilung.gilt_bis >= giltAb,
-        ) ||
-        alleVorherZeilen.some(
-          (z) =>
-            !z.doppelbesetzung &&
-            z.ebene === EBENE_ENTSCHEIDUNG &&
-            z.person_id === params.person_id &&
-            z.gilt_ab <= giltBis &&
-            z.gilt_bis >= giltAb,
-        );
+      const istSchonHaupt = effektiveHaupt.some(
+        (z) => z.person_id === params.person_id && z.gilt_ab <= giltBis && z.gilt_bis >= giltAb,
+      );
       if (istSchonHaupt) {
         throw new Fachfehler(
           "Diese Person ist bereits als Hauptbesetzung dieser Lerngruppe eingetragen und kann nicht zugleich Doppelbesetzung sein.",
@@ -3183,6 +3435,60 @@ export function speichereUvEntscheidung(
       }
       const depCh = params.deputat_stunden_ch ?? lg.wochenstunden_ch;
       if (depCh <= 0 || depCh > 3000) throw new Fachfehler("Ungültige Stundenzahl für Doppelbesetzung.", 400);
+
+      // N5: Bestehende Doppelbesetzungs-Zeilen derselben Person im Zeitraum split-sicher zuschneiden,
+      // damit niemals zwei überlappende Doppelbesetzungen derselben Person entstehen!
+      const bisherDoppelPerson = alleVorherZeilen.filter(
+        (z) => z.doppelbesetzung && z.ebene === EBENE_ENTSCHEIDUNG && z.person_id === params.person_id,
+      );
+      const restDoppel: Array<typeof zuteilung.$inferInsert> = [];
+      for (const seg of bisherDoppelPerson) {
+        const teile = schneideIntervallAus(
+          {
+            lerngruppe_id: seg.lerngruppe_id,
+            person_id: seg.person_id,
+            ebene: seg.ebene,
+            gilt_ab: seg.gilt_ab,
+            gilt_bis: seg.gilt_bis,
+            wochenstunden_ch: seg.wochenstunden_ch,
+            deputat_stunden_ch: seg.deputat_stunden_ch,
+            doppelbesetzung: true,
+            bemerkung: seg.bemerkung,
+          },
+          giltAb,
+          giltBis,
+        );
+        for (const t of teile) {
+          restDoppel.push({
+            lerngruppe_id: t.lerngruppe_id,
+            person_id: t.person_id,
+            ebene: EBENE_ENTSCHEIDUNG,
+            gilt_ab: t.gilt_ab,
+            gilt_bis: t.gilt_bis,
+            wochenstunden_ch: t.wochenstunden_ch,
+            deputat_stunden_ch: t.deputat_stunden_ch,
+            doppelbesetzung: true,
+            bemerkung: t.bemerkung ?? null,
+            zeilenart: "geplant",
+            erfasst_quelle: "Schulleitung",
+            stand,
+          });
+        }
+      }
+      conn.db
+        .delete(zuteilung)
+        .where(
+          and(
+            eq(zuteilung.lerngruppe_id, lg.lerngruppe_id),
+            eq(zuteilung.person_id, params.person_id),
+            eq(zuteilung.ebene, EBENE_ENTSCHEIDUNG),
+            eq(zuteilung.doppelbesetzung, true),
+          ),
+        )
+        .run();
+      for (const rd of restDoppel) {
+        conn.db.insert(zuteilung).values(rd).run();
+      }
       conn.db
         .insert(zuteilung)
         .values({
@@ -3198,17 +3504,6 @@ export function speichereUvEntscheidung(
           zeilenart: "geplant",
           erfasst_quelle: "Schulleitung",
           stand,
-        })
-        .onConflictDoUpdate({
-          target: [zuteilung.lerngruppe_id, zuteilung.person_id, zuteilung.ebene, zuteilung.gilt_ab],
-          set: {
-            gilt_bis: giltBis,
-            wochenstunden_ch: depCh,
-            deputat_stunden_ch: depCh,
-            doppelbesetzung: true,
-            bemerkung: params.bemerkung?.trim() || null,
-            stand,
-          },
         })
         .run();
     } else {
@@ -3434,7 +3729,8 @@ export function tauscheLerngruppenZuteilung(
       )
       .all();
 
-    // P1-6: 1:1-Tausch erhält bestehende unterjährige Teilungen (schneideIntervallAus), Deputat und Bemerkung!
+    // R4 & P1-6: 1:1-Tausch wirkt IMMER gezielt auf das aktive Halbjahr (paar.plan.gilt_ab..gilt_bis),
+    // friert ggf. den nicht getauschten Jahresabschnitt aus Vorbelegung/Vorschlag ein und erhält Teilung, Deputat & Bemerkung!
     const setNeu = (
       lg: LerngruppeRec,
       aktZ: ZuteilungRec,
@@ -3442,14 +3738,40 @@ export function tauscheLerngruppenZuteilung(
       altEnts: Array<typeof zuteilung.$inferSelect>,
     ) => {
       const stdZr = standardZeitraumFuerLerngruppe(lg, paar);
-      const hatTeilung = altEnts.length > 1 || aktZ.gilt_ab > stdZr.gilt_ab || aktZ.gilt_bis < stdZr.gilt_bis;
-      const cutAb = hatTeilung
-        ? (aktZ.gilt_ab < paar.plan.gilt_ab ? paar.plan.gilt_ab : aktZ.gilt_ab)
-        : stdZr.gilt_ab;
-      const cutBis = hatTeilung
-        ? (aktZ.gilt_bis > paar.plan.gilt_bis ? paar.plan.gilt_bis : aktZ.gilt_bis)
-        : stdZr.gilt_bis;
+      const cutAb = paar.plan.gilt_ab > stdZr.gilt_ab ? paar.plan.gilt_ab : stdZr.gilt_ab;
+      const cutBis = paar.plan.gilt_bis < stdZr.gilt_bis ? paar.plan.gilt_bis : stdZr.gilt_bis;
       assertZeitraumImPaar(cutAb, cutBis, paar, lg);
+
+      // Falls für diese Lerngruppe im anderen Halbjahr noch keine SL-Entscheidung vorlag (nur Vorbelegung/Vorschlag),
+      // die bisher wirksamen Zeitscheiben außerhalb des getauschten Halbjahrs als Basis erhalten!
+      const alleLgZuts = conn.db
+        .select()
+        .from(zuteilung)
+        .where(eq(zuteilung.lerngruppe_id, lg.lerngruppe_id))
+        .all();
+      const effektiveBasis = berechneEffektiveZeitscheiben(
+        alleLgZuts.map((z) => ({
+          lerngruppe_id: z.lerngruppe_id,
+          person_id: z.person_id,
+          ebene: z.ebene,
+          gilt_ab: z.gilt_ab,
+          gilt_bis: z.gilt_bis,
+          wochenstunden_ch: z.wochenstunden_ch,
+          deputat_stunden_ch: z.deputat_stunden_ch,
+          doppelbesetzung: z.doppelbesetzung,
+          bemerkung: z.bemerkung,
+        })),
+        stdZr.gilt_ab,
+        stdZr.gilt_bis,
+        false,
+      );
+      const basisFuerSchnitt =
+        altEnts.length > 0 &&
+        effektiveBasis.every((eb) =>
+          altEnts.some((ae) => ae.gilt_ab <= eb.gilt_ab && ae.gilt_bis >= eb.gilt_bis),
+        )
+          ? altEnts
+          : effektiveBasis;
 
       // P2-2: Prüfen, ob neuPersonId im Tauschzeitraum bereits Doppelbesetzung ist
       const doppelKonflikt = conn.db
@@ -3474,7 +3796,7 @@ export function tauscheLerngruppenZuteilung(
       }
 
       const restSegmente: Array<typeof zuteilung.$inferInsert> = [];
-      for (const seg of altEnts) {
+      for (const seg of basisFuerSchnitt) {
         const teile = schneideIntervallAus(
           {
             lerngruppe_id: seg.lerngruppe_id,
@@ -3633,20 +3955,42 @@ function findeOffeneUndoKandidaten(
   }>;
 }
 
-/** Prüft, ob für das Planjahr eine rückgängig machbare UV-Aktion vorliegt. */
+/** Prüft, ob für das Planjahr eine tatsächlich anwendbare rückgängig machbare UV-Aktion vorliegt (R6). */
 export function hatRueckgaengigeUvAktion(conn: FachwerkConnection, planId: string): boolean {
   const abzug = ladePlanAbzugAusDb(conn.db);
   const paar = ermittleJahrespaar(abzug, planId);
   if (!paar || !paar.ist_planung) return false;
   const personIds = new Set(abzug.personen.map((p) => p.person_id));
+  const lgIdsExist = new Set(abzug.lerngruppen.map((l) => l.lerngruppe_id));
   const kandidaten = findeOffeneUndoKandidaten(conn, paar);
   for (const cand of kandidaten) {
     try {
       const snapshot = JSON.parse(cand.alt_wert_json) as Record<string, Array<{ person_id: string }>>;
+      const meta = JSON.parse(cand.neu_wert_json) as {
+        undo_scope?: UndoScope;
+        nachher_signatur?: string;
+        aktion?: string;
+      };
       const allePersonenDa = Object.values(snapshot)
         .flat()
         .every((z) => personIds.has(z.person_id));
-      if (allePersonenDa) return true;
+      const alleLgsDa = Object.keys(snapshot).every((id) => lgIdsExist.has(id));
+      if (!allePersonenDa || !alleLgsDa) continue;
+      if (typeof meta.nachher_signatur === "string") {
+        const scope: UndoScope = meta.undo_scope ?? {
+          ebene: cand.aktion === "uv_vorbelegung" ? EBENE_VORBELEGUNG : EBENE_ENTSCHEIDUNG,
+          doppelbesetzung:
+            meta.aktion === "doppelbesetzung_setzen" || meta.aktion === "doppelbesetzung_entfernen",
+        };
+        const aktZeilen = abzug.zuteilungen.filter(
+          (z) =>
+            Object.prototype.hasOwnProperty.call(snapshot, z.lerngruppe_id) &&
+            z.ebene === scope.ebene &&
+            z.doppelbesetzung === scope.doppelbesetzung,
+        );
+        if (berechneEbenenSignatur(aktZeilen) !== meta.nachher_signatur) continue;
+      }
+      return true;
     } catch {
       continue;
     }
@@ -3654,7 +3998,7 @@ export function hatRueckgaengigeUvAktion(conn: FachwerkConnection, planId: strin
   return false;
 }
 
-/** Schritt 5: Macht die letzte UV-Handlung im Planjahr atomar rückgängig (`Strg+Z`, P1-2, P2-2, P2-3). */
+/** Schritt 5: Macht die letzte UV-Handlung im Planjahr atomar rückgängig (`Strg+Z`, P1-2, P2-2, P2-3, R6). */
 export function macheLetzteUvAktionRueckgaengig(
   conn: FachwerkConnection,
   params: { plan_id: string; benutzer_kennung: string },
@@ -3662,16 +4006,34 @@ export function macheLetzteUvAktionRueckgaengig(
   const jetzt = new Date().toISOString();
   const stand = jetzt.slice(0, 10);
 
-  return withImmediateTransaction(conn.sqlite, () => {
+  // R6: Ergebnis-Union innerhalb der Transaktion, damit das Markieren verwaister/konfliktbehafteter
+  // Top-Einträge dauerhaft committet wird (kein Rollback in eine endlose 409-Sackgasse!)
+  const ergebnis = withImmediateTransaction(conn.sqlite, () => {
     const { abzug, paar } = assertPlanungUndPaar(conn, params.plan_id);
     const kandidaten = findeOffeneUndoKandidaten(conn, paar);
     if (kandidaten.length === 0) {
-      throw new Fachfehler("Keine rückgängig machbare UV-Handlung in diesem Planjahr vorhanden.", 404);
+      return {
+        ok: false as const,
+        status: 404,
+        code: "UNDO_LEER",
+        message: "Keine rückgängig machbare UV-Handlung in diesem Planjahr vorhanden.",
+      };
     }
 
     const lgById = new Map(abzug.lerngruppen.map((l) => [l.lerngruppe_id, l]));
     const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
     const personIds = new Set(abzug.personen.map((p) => p.person_id));
+
+    const markiereUebersprungen = (cand: (typeof kandidaten)[number], grund: string) => {
+      const m = JSON.parse(cand.neu_wert_json) as Record<string, unknown>;
+      m.rueckgaengig_gemacht = true;
+      m.uebersprungen_grund = grund;
+      conn.db
+        .update(aenderungsprotokoll)
+        .set({ neu_wert_json: JSON.stringify(m) })
+        .where(eq(aenderungsprotokoll.log_id, cand.log_id))
+        .run();
+    };
 
     let gewaehlt: (typeof kandidaten)[number] | null = null;
     for (const cand of kandidaten) {
@@ -3681,16 +4043,7 @@ export function macheLetzteUvAktionRueckgaengig(
         .every((z) => personIds.has(z.person_id));
       const alleLgsDa = Object.keys(snap).every((id) => lgById.has(id));
       if (!allePersonenDa || !alleLgsDa) {
-        // P2-2: Verwaisten Eintrag (z. B. nach gelöschtem Platzhalter) sauber als nicht wiederherstellbar markieren,
-        // damit der Undo-Stapel nicht dauerhaft hängenbleibt!
-        const m = JSON.parse(cand.neu_wert_json) as Record<string, unknown>;
-        m.rueckgaengig_gemacht = true;
-        m.uebersprungen_grund = !allePersonenDa ? "person_geloescht" : "lerngruppe_geloescht";
-        conn.db
-          .update(aenderungsprotokoll)
-          .set({ neu_wert_json: JSON.stringify(m) })
-          .where(eq(aenderungsprotokoll.log_id, cand.log_id))
-          .run();
+        markiereUebersprungen(cand, !allePersonenDa ? "person_geloescht" : "lerngruppe_geloescht");
         continue;
       }
       gewaehlt = cand;
@@ -3698,11 +4051,13 @@ export function macheLetzteUvAktionRueckgaengig(
     }
 
     if (!gewaehlt) {
-      throw new Fachfehler(
-        "Die letzte UV-Handlung bezieht sich auf eine gelöschte Person oder Lerngruppe und kann nicht wiederhergestellt werden.",
-        409,
-        "UNDO_PERSON_GELOESCHT",
-      );
+      return {
+        ok: false as const,
+        status: 409,
+        code: "UNDO_PERSON_GELOESCHT",
+        message:
+          "Die letzte UV-Handlung bezieht sich auf eine gelöschte Person oder Lerngruppe und wurde als nicht wiederherstellbar übersprungen.",
+      };
     }
 
     const snapshot = JSON.parse(gewaehlt.alt_wert_json) as Record<string, Array<typeof zuteilung.$inferInsert>>;
@@ -3714,7 +4069,6 @@ export function macheLetzteUvAktionRueckgaengig(
     };
     const lgIds = Object.keys(snapshot);
 
-    // Scope bestimmen (Fallback für ältere Protokolleinträge ohne undo_scope)
     const scope: UndoScope = meta.undo_scope ?? {
       ebene: gewaehlt.aktion === "uv_vorbelegung" ? EBENE_VORBELEGUNG : EBENE_ENTSCHEIDUNG,
       doppelbesetzung:
@@ -3723,7 +4077,6 @@ export function macheLetzteUvAktionRueckgaengig(
 
     for (const lgId of lgIds) {
       const lg = lgById.get(lgId)!;
-      // P1-1: Auch beim Rückgängigmachen darf niemals ein bereits gültiger Plan verändert werden!
       assertLerngruppeSchreibbar(abzug, lg);
       const aufg = aufgabeById.get(lg.aufgabe_id);
       if (aufg?.fach_id) assertFachNichtGesperrt(abzug, paar, aufg.fach_id);
@@ -3734,7 +4087,8 @@ export function macheLetzteUvAktionRueckgaengig(
       }
     }
 
-    // P1-2: Prüfen, ob sich die betroffene Ebene seit der Handlung anderweitig verändert hat (z. B. Delta-Variante)
+    // P1-2 & R6: Prüfen, ob sich die betroffene Ebene seit der Handlung anderweitig verändert hat (z. B. Delta-Variante).
+    // Falls ja: Eintrag dauerhaft als übersprungen markieren und committen, dann 409 werfen -> ältere Aktionen bleiben erreichbar!
     if (typeof meta.nachher_signatur === "string") {
       const aktuellScopeZeilen: Array<typeof zuteilung.$inferSelect> = [];
       for (const lgId of lgIds) {
@@ -3753,16 +4107,17 @@ export function macheLetzteUvAktionRueckgaengig(
         );
       }
       if (berechneEbenenSignatur(aktuellScopeZeilen) !== meta.nachher_signatur) {
-        throw new Fachfehler(
-          "Rückgängigmachen nicht möglich: Die betroffene Ebene wurde zwischenzeitlich anderweitig verändert (z. B. durch eine Varianten-Übernahme).",
-          409,
-          "UNDO_KONFLIKT",
-        );
+        markiereUebersprungen(gewaehlt, "undo_konflikt");
+        return {
+          ok: false as const,
+          status: 409,
+          code: "UNDO_KONFLIKT",
+          message:
+            "Rückgängigmachen übersprungen: Die betroffene Ebene wurde zwischenzeitlich anderweitig verändert (z. B. durch eine Varianten-Übernahme). Ein weiteres Strg+Z greift auf ältere Handlungen zu.",
+        };
       }
     }
 
-    // P1-2: Nur den geänderten Scope (Ebene + Doppelbesetzung) wiederherstellen!
-    // Spätere Fachschafts-Rückläufe auf `EBENE_VORSCHLAG` bleiben vollständig erhalten.
     for (const [lgId, altZeilen] of Object.entries(snapshot)) {
       conn.db
         .delete(zuteilung)
@@ -3804,11 +4159,21 @@ export function macheLetzteUvAktionRueckgaengig(
       .run();
 
     return {
+      ok: true as const,
       rueckgaengig_log_id: gewaehlt.log_id,
       aktion: gewaehlt.aktion,
       wiederhergestellte_lerngruppen: lgIds.length,
     };
   });
+
+  if (!ergebnis.ok) {
+    throw new Fachfehler(ergebnis.message, ergebnis.status, ergebnis.code);
+  }
+  return {
+    rueckgaengig_log_id: ergebnis.rueckgaengig_log_id,
+    aktion: ergebnis.aktion,
+    wiederhergestellte_lerngruppen: ergebnis.wiederhergestellte_lerngruppen,
+  };
 }
 
 const GUELTIGE_KONFLIKT_PRAEFIXE = [
@@ -3843,11 +4208,12 @@ export function speichereKonfliktStatus(
   const jetzt = new Date().toISOString();
   withImmediateTransaction(conn.sqlite, () => {
     const { abzug, paar } = assertPlanungUndPaar(conn, params.plan_id);
-    // P2-8: konflikt_key-Format und Lerngruppen-Zugehörigkeit zum aktiven Planungs-Jahrespaar prüfen
+    // P2-8: konflikt_key-Format, Zeichen-Whitelist und Lerngruppen-Zugehörigkeit zum aktiven Planungs-Jahrespaar prüfen
     const cleanKey = params.konflikt_key.trim();
     if (
       cleanKey.length === 0 ||
       cleanKey.length > 180 ||
+      !/^[A-Za-z0-9_|.:/-]+$/.test(cleanKey) ||
       !GUELTIGE_KONFLIKT_PRAEFIXE.some((p) => cleanKey.startsWith(p))
     ) {
       throw new Fachfehler("Ungültiger Konfliktschlüssel.", 400);
