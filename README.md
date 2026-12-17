@@ -7,7 +7,7 @@ Fachwerk ist der Plan für ein Werkzeug, das Schulleitungen in Nordrhein-Westfal
 - **Die Unterrichtsverteilung erstellen**, zusammen mit den Fachschaften und mit den Einsatzwünschen der Lehrkräfte.
 - **Das Personal mittel- und langfristig planen**: sehen, wo in zwei, drei oder fünf Jahren Stunden fehlen oder eine Aufgabe verwaist, solange noch Zeit zum Handeln ist.
 
-**Stand der Umsetzung:** Die Konzeptphase ist abgeschlossen; **Stufe 0 (dünner Durchstich & Fundament)** befindet sich im Ausbau und in der Abnahme auf reinen Test- und Musterschuldaten: eigenständiger lokaler SVWS-Extraktor (CLI `node:sqlite` + getrenntes Offline-HTML/WASM-Bundle ohne Netzverbindung + anonymer Diagnosemodus), Drizzle-/SQLite-Datenbank mit versionierten Migrationen, Better Auth mit verpflichtender lokaler TOTP-2FA, Import-Assistent mit Prüfliste und Post-Write-Summenprobe sowie die ersten beiden Sichten (*Kollegiumsliste* und *Fachbilanz Ist*) inklusive Non-Root-Container (`compose.yaml`). Ein Produktiveinsatz mit echten Schuldaten setzt weiterhin die datenschutz- und mitbestimmungsrechtliche Klärung (`ROADMAP.md`, Block D1/D2) voraus.
+**Stand der Umsetzung:** Die Konzeptphase ist abgeschlossen; **Stufe 0 (Durchstich & Fundament)** und **Stufe 1 (1a & 1b)** sind auf reinen Test- und Musterschuldaten umgesetzt und per Pull Request abgenommen: eigenständiger lokaler SVWS-Extraktor (CLI `node:sqlite` + getrenntes Offline-HTML/WASM-Bundle ohne Netzverbindung + anonymer Diagnosemodus), Drizzle-/SQLite-Datenbank mit versionierten Migrationen, Better Auth mit verpflichtender lokaler TOTP-2FA, Import-Assistent mit Prüfliste und Post-Write-Summenprobe, **Lagebild** (Jahreslauf, offene Vorgänge, Fristen, Fachampel), Erststart-Assistent **Stundentafel aus dem Ist ableiten**, **Kollegium & Personenblatt (Kl. 1)** mit Halbjahreswechsel-Erkennung und Druckblatt für die stille Kontrolle, **Fächer & Vorschau** (Fachbilanz, Fachpotenzial, 2–7-Jahres-Vorschau mit Ganzkurs-Korridor & Prognoseszenarien, Grundlagen der Ausschreibung) sowie **Delta-Variantenvergleich** mit atomarer Übernahme über beide Halbjahre und automatischem `VACUUM INTO`-Vorab-Backup. Ein Produktiveinsatz mit echten Schuldaten setzt weiterhin die datenschutz- und mitbestimmungsrechtliche Klärung (`ROADMAP.md`, Block D1/D2) voraus.
 
 ## Warum „Fachwerk“?
 
@@ -50,7 +50,7 @@ Die Schulleitung weiß damit zwei Jahre vorher, was in der Stellenausschreibung 
 | Das gibt es | Das gibt es noch nicht |
 | --- | --- |
 | Den Plan als Text, in einer kurzen und einer ausführlichen Fassung | Einen Probelauf mit echten Daten einer Schule |
-| **Stufe 0 (Durchstich unter EUPL-1.2, in Prüfung):** Monorepo (`packages/{schema,fach,svws}`, `apps/{kern,extraktor}`), Better Auth + verpflichtende TOTP-2FA, eigenständiger SVWS-Extraktor (CLI & separates Offline-HTML/WASM-Bundle), Import-Assistent, *Kollegiumsliste*, *Fachbilanz Ist*, Non-Root-Container (`compose.yaml`) | Stufen 1–4 (Mehrjahresvorschau-UI, Unterrichtsverteilung-UI, Aufgaben/GVP-UI, ausgelagerter OIDC-Eingabeteil) |
+| **Stufe 0 & Stufe 1 (umgesetzt unter EUPL-1.2, reine Testdaten):** Monorepo (`packages/{schema,fach,svws}`, `apps/{kern,extraktor}`), Better Auth + verpflichtende TOTP-2FA, eigenständiger SVWS-Extraktor (CLI & separates Offline-HTML/WASM-Bundle), Import-Assistent, **Lagebild**, **Stundentafel-Ableitung**, **Kollegium & Personenblatt (inkl. Druck)**, **Fächer & 2–7-Jahres-Vorschau** (Ganzkurs-Korridor, Szenarien, Ausschreibungsgrundlagen), **Delta-Variantenvergleich**, Non-Root-Container (`compose.yaml`) & automatisierte E2E-Sicherheitsprüfung (`npm run test:e2e`) | Stufen 2–4 (Unterrichtsverteilung mit Fachschaften, Aufgaben/GVP-Arbeitsraum, ausgelagerter OIDC-Eingabeteil für Lehrkräfte) |
 | Seitenplan, UI/UX-Konzept (`ui-ux-konzept.md`) und frühe Skizzen (`ui-ux-mockups.html`) | Eine Klärung von Datenschutz und Mitbestimmung (D1/D2) |
 | Spezifikation für den rein lesenden SVWS-Import und sichere Exportwege (`svws-import-export.md`) | Gemessene Zahlen zum Aufwand. Bisher ist alles geschätzt |
 | Synthetischer Musterschul-Datensatz (`musterschule/`) und offline-fähiges Datenmodell-SVG (`gesamtwerkzeug-datenmodell.html`) | Praxisprüfung von `GPU002.txt` an einer realen Untis-Installation |
@@ -59,7 +59,7 @@ Die Schulleitung weiß damit zwei Jahre vorher, was in der Stellenausschreibung 
 
 ## Wie das Werkzeug einmal aussehen soll
 
-Auch das ist Plan und noch nicht gebaut.
+Der lokale Kern bis einschließlich Lagebild, Personenblatt, Fachbilanz, Mehrjahresvorschau und Delta-Variantenvergleich liegt bereits als laufende Testversion (Stufen 0 und 1) vor; die Unterrichtsverteilung mit Fachschaften, der GVP-Arbeitsraum und der ausgelagerte Lehrkräfte-Eingabeteil folgen in den Stufen 2 bis 4.
 
 Fachwerk soll eine **geteilte Webanwendung** werden (nach dem Muster des externen Notenmanagers des SVWS): Der **Kern** mit allen Planungs- und Verwaltungsdaten läuft abgeschirmt im **Verwaltungsnetz** der Schule (Schulleitung, Stellvertretung, Sekretariat) und ist aus dem Internet nicht erreichbar. Für das eigene Personenblatt und freiwillige Selbstauskünfte der Lehrkräfte läuft außerhalb ein **schlanker Eingabeteil** mit offener OpenID-Connect-Anmeldung (OIDC, z. B. Keycloak – erweiterbar für weitere Schul-Anmeldungen), der mit dem Kern nur schmale, verschlüsselte Pakete austauscht.
 
@@ -71,18 +71,19 @@ Einschätzungen über Personen, etwa zu Kompetenz oder Engagement, speichert das
 
 ## Wie es weitergeht
 
-Erledigt ist die gesamte Konzeptphase einschließlich Umsetzungsplan (`umsetzungsplan.md`); **Stufe 0 (dünner Durchstich & Fundament)** steht im Entwicklungszweig zur Abnahme. Als Nächstes folgen:
+Erledigt sind die gesamte Konzeptphase einschließlich Umsetzungsplan (`umsetzungsplan.md`) sowie **Stufe 0 (Durchstich & Fundament)** und **Stufe 1 (Lagebild, Basis-Kollegium, Fachbilanz, Mehrjahresvorschau & Delta-Varianten)**. Als Nächstes folgen:
 
-1. Parallel: Klärung **D1** (Datenschutz/Mitbestimmung für Verwaltungsdaten Klasse 1) für Stufen 1–3; später **D2** vor dem Lehrkräfte-Eingabeteil (Stufe 4).
-2. Auf Auftrag: **Stufe 1** (Lagebild, Erststart-Stundentafel aus Ist, Mehrjahresvorschau inkl. Ganzkurs-Korridor & Delta-Varianten) und danach **Stufe 2** (Unterrichtsverteilung mit Fachschaften).
+1. Parallel: Klärung **D1** (Datenschutz/Mitbestimmung für Verwaltungsdaten Klasse 1) für einen ersten Probelauf mit echten Daten; später **D2** vor dem Lehrkräfte-Eingabeteil (Stufe 4).
+2. Auf Auftrag: **Stufe 2** (Unterrichtsverteilung mit Fachschaften, nach Bedienprobe an der Musterschule), danach **Stufe 3** (Aufgabenkatalog, drei synchrone GVP-Ausgaben & Sekretariat) und **Stufe 4** (ausgelagerter OIDC-Eingabeteil).
 
-### Schnellstart (Stufe 0 – reine Testdaten)
+### Schnellstart (Stufe 1 – reine Testdaten)
 
 Voraussetzung: Node.js 22+ (oder Docker für den Container-Betrieb mit `compose.yaml`).
 
 ```sh
 npm install
-npm test                           # prüft Schema, Migrationen, Backup/Restore, 6 Abfragen & SVWS-Extraktor
+npm test                           # prüft Schema, Migrationen, Backup/Restore, 6 Abfragen, Stufe 1a/1b & SVWS-Extraktor
+npm run build && npm run test:e2e  # baut den Standalone-Kern und prüft Auth, 2FA-Grenze, CSRF, Datenschutz & alle Routen live
 FACHWERK_UEBUNGSMODUS=1 npm run dev # startet den Fachwerk-Kern auf http://localhost:3000 (inkl. Übungsmodus)
 npm run extraktor -- diagnose pfad/zur/svws-sicherung.sqlite
 npm -w @fachwerk/extraktor run build # erzeugt eigenständiges Offline-HTML-Bundle unter apps/extraktor/web/
