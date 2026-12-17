@@ -15,6 +15,7 @@ import {
   EBENE_ENTSCHEIDUNG,
   ermittleWirksameZuteilungen,
   erstelleDeltaVariante,
+  erstelleImportPruefliste,
   erstellePlanungsJahrespaar,
   erstellePlatzhalterPerson,
   erstelleUvFassung,
@@ -1414,6 +1415,119 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
       // Z5: Zeitraum der geänderten Doppelbesetzung erscheint auch in der Änderungsliste
       expect(diffLgB!.detail).toContain("2027-11-01");
       expect(diffLgB!.detail).toContain("2028-07-31");
+      // N9: Weg-1-CSV enthält ebenfalls Abschnitt 4 (4_Aenderungsliste) inkl. Detail
+      const weg1Delta = berechneWeg1Uebergabeliste(ladePlanAbzugAusDb(conn.db), "2027/28-1", {
+        seitFassungId: fassVorR7.fassung_id,
+      });
+      const csvDelta = erzeugeWeg1UebergabelisteCsv(weg1Delta);
+      expect(csvDelta).toContain("4_Aenderungsliste;");
+      expect(csvDelta).toContain("2027-11-01");
+      // Z2: Schwaches Bloom-Filter-Rauschen schlägt NICHT die unveränderte Lehrkraft; ohne Lehrkraft-Match -> TEILGRUPPEN_ZUORDNUNG_UNKLAR
+      const z2PlanId = "2026/27-1";
+      const z2Basis = "KV_999_77_PUK";
+      const bfAlt1 = "000000000000000000000000000000ff"; // 8 Bits (0..7)
+      const bfAlt2 = "0000000000000000000000000000ff00"; // 8 Bits (8..15)
+      const bfRauschZu2 = "00000000000000000000000000010100"; // 1 Bit in alt2 (Bit 8), 0 in alt1 -> Jaccard 1/9 = 0.11 < 0.35
+      const bfRauschZu1 = "00000000000000000000000000020001"; // 1 Bit in alt1 (Bit 0), 0 in alt2 -> Jaccard 1/9 = 0.11 < 0.35
+      const lgZ2Id1 = `LG_${z2PlanId}_${z2Basis}_TG_1`;
+      const lgZ2Id2 = `LG_${z2PlanId}_${z2Basis}_TG_2`;
+      conn.sqlite
+        .prepare(
+          `INSERT OR REPLACE INTO person_extern (person_id, quelle, extern_id, gu_id)
+           VALUES (?, 'SVWS', '9001', NULL), (?, 'SVWS', '9002', NULL), (?, 'SVWS', '9003', NULL)`,
+        )
+        .run(pA.person_id, pB.person_id, pC.person_id);
+      conn.sqlite
+        .prepare(
+          `INSERT INTO lerngruppe (lerngruppe_id, plan_id, aufgabe_id, jahrgang, bezeichnung, kursart, wochenstunden_ch, schuelerzahl, gilt_in, kooperation, svws_lerngruppe_id, klassen_kuerzel, zeilenart, erfasst_quelle, stand)
+           VALUES (?, ?, 'A_U_CH_S1', '7', '7z', 'Klassenverband', 200, 3, 'beide', 'nein', ?, '7z', 'importiert', 'SVWS', '2026-09-01')`,
+        )
+        .run(lgZ2Id1, z2PlanId, `${z2Basis}_TG_1|BF:${bfAlt1}`);
+      conn.sqlite
+        .prepare(
+          `INSERT INTO lerngruppe (lerngruppe_id, plan_id, aufgabe_id, jahrgang, bezeichnung, kursart, wochenstunden_ch, schuelerzahl, gilt_in, kooperation, svws_lerngruppe_id, klassen_kuerzel, zeilenart, erfasst_quelle, stand)
+           VALUES (?, ?, 'A_U_CH_S1', '7', '7z', 'Klassenverband', 200, 3, 'beide', 'nein', ?, '7z', 'importiert', 'SVWS', '2026-09-01')`,
+        )
+        .run(lgZ2Id2, z2PlanId, `${z2Basis}_TG_2|BF:${bfAlt2}`);
+      conn.sqlite
+        .prepare(
+          `INSERT INTO zuteilung (lerngruppe_id, person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, doppelbesetzung, zeilenart, erfasst_quelle, stand)
+           VALUES (?, ?, 'SVWS-Ist', '2026-08-01', '2027-01-31', 200, 200, 0, 'importiert', 'SVWS', '2026-09-01')`,
+        )
+        .run(lgZ2Id1, pA.person_id);
+      conn.sqlite
+        .prepare(
+          `INSERT INTO zuteilung (lerngruppe_id, person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, doppelbesetzung, zeilenart, erfasst_quelle, stand)
+           VALUES (?, ?, 'SVWS-Ist', '2026-08-01', '2027-01-31', 200, 200, 0, 'importiert', 'SVWS', '2026-09-01')`,
+        )
+        .run(lgZ2Id2, pB.person_id);
+      const bauZ2Paket = (l1: number, l2: number): ImportPaketV1 => ({
+        format: "fachwerk-import.v1",
+        erzeugt_am: "2026-09-10T08:00:00.000Z",
+        extraktor_version: "0.1.0",
+        schule: { schulnummer: "999001", schulform: "GY", bezeichnung: "Test", svws_revision: 70, is_tainted: false },
+        abschnitt: { svws_abschnitt_id: 1, schuljahr: "2026/27", halbjahr: z2PlanId, gilt_ab: "2026-08-01", gilt_bis: "2027-01-31" },
+        profil: "klassisch",
+        faecher: [{ svws_id: 10, statistik_krz: "CH", fach_krz: "CH", bezeichnung: "Chemie", faechergruppe: "NW", sichtbar: true }],
+        personen: [],
+        kapazitaeten: [],
+        qualifikationen: [],
+        jahrgaenge: [],
+        klassenleitungen: [],
+        lerngruppen: [
+          {
+            svws_key: `${z2Basis}_TG_1`,
+            fach_statistik_krz: "CH",
+            fach_krz: "CH",
+            stufe: "Sek I",
+            jahrgang: "7",
+            bezeichnung: "7z",
+            kursart: "Klassenverband",
+            wochenstunden_ch: 200,
+            schuelerzahl: 3,
+            gilt_in: "beide",
+            kooperation: "nein",
+            schiene: null,
+            svws_kurzbez: null,
+            klassen_kuerzel: "7z",
+            teilgruppen_bf: bfRauschZu2,
+            zuteilungen: [{ svws_lehrer_id: l1, wochenstunden_ch: 200, deputat_stunden_ch: 200, doppelbesetzung: false }],
+          },
+          {
+            svws_key: `${z2Basis}_TG_2`,
+            fach_statistik_krz: "CH",
+            fach_krz: "CH",
+            stufe: "Sek I",
+            jahrgang: "7",
+            bezeichnung: "7z",
+            kursart: "Klassenverband",
+            wochenstunden_ch: 200,
+            schuelerzahl: 3,
+            gilt_in: "beide",
+            kooperation: "nein",
+            schiene: null,
+            svws_kurzbez: null,
+            klassen_kuerzel: "7z",
+            teilgruppen_bf: bfRauschZu1,
+            zuteilungen: [{ svws_lehrer_id: l2, wochenstunden_ch: 200, deputat_stunden_ch: 200, doppelbesetzung: false }],
+          },
+        ],
+        anrechnungen: [],
+        funktionen: [],
+        summenprobe_quelle: { unterricht_deputat_gesamt_ch: 400, anrechnung_gesamt_ohne_945_ch: 0, je_lehrer_unterricht_ch: {}, je_lehrer_anrechnung_ch: {} },
+        warnungen: [],
+        paket_sha256: "0".repeat(64),
+      });
+      // Fall A: Unveränderte Lehrkräfte (9001, 9002) trotz überkreuztem Bloom-Rauschen -> KEIN Kreuztausch, kein UNKLAR!
+      const pruefZ2Stabil = erstelleImportPruefliste(conn.db, bauZ2Paket(9001, 9002));
+      expect(pruefZ2Stabil.zu_entscheiden.some((e) => e.code === "TEILGRUPPEN_ZUORDNUNG_UNKLAR")).toBe(false);
+      // Fall B: Schwaches Bloom-Rauschen + Lehrkraftwechsel -> TEILGRUPPEN_ZUORDNUNG_UNKLAR wird gemeldet!
+      const pruefZ2Unklar = erstelleImportPruefliste(conn.db, bauZ2Paket(9003, 9003));
+      expect(pruefZ2Unklar.zu_entscheiden.some((e) => e.code === "TEILGRUPPEN_ZUORDNUNG_UNKLAR")).toBe(true);
+      // Hilfs-Teilgruppen & person_extern wieder aufräumen
+      conn.sqlite.prepare(`DELETE FROM zuteilung WHERE lerngruppe_id IN (?, ?)`).run(lgZ2Id1, lgZ2Id2);
+      conn.sqlite.prepare(`DELETE FROM lerngruppe WHERE lerngruppe_id IN (?, ?)`).run(lgZ2Id1, lgZ2Id2);
+      conn.sqlite.prepare(`DELETE FROM person_extern WHERE extern_id IN ('9001', '9002', '9003')`).run();
       // Z4: Identische Person auf zwei Ebenen (Entscheidung nur 1. HJ über ganzjährigem Vorschlag) erzeugt keinen Schein-Wechsel!
       const lgZ4 = chPaar[3]!;
       uebernehmeFachschaftsVorschlaege(conn, {

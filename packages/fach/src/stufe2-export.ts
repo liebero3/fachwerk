@@ -859,6 +859,50 @@ export function erzeugeWeg1UebergabelisteCsv(daten: UebergabelisteDaten): string
         .join(";"),
     );
   }
+  // N9: Abschnitt 4 (Änderungsliste) analog zum Excel-Blatt 4 auch in der CSV-Ausgabe mitführen
+  if (daten.delta_seit_fassung) {
+    for (const a of daten.aenderungen_seit_fassung) {
+      lines.push(
+        [
+          "4_Aenderungsliste",
+          a.bezeichnung,
+          a.jahrgang,
+          a.fach_kuerzel,
+          a.typ,
+          (a.wochenstunden_ch / 100).toFixed(2).replace(".", ","),
+          "",
+          "",
+          a.neu_person_kuerzel ?? "–",
+          `Vorher: ${a.alt_person_kuerzel ?? "–"}`,
+          "",
+          a.detail,
+        ]
+          .map(csvCell)
+          .join(";"),
+      );
+    }
+  } else {
+    for (const a of daten.aenderungen_gegenueber_vorschlag) {
+      lines.push(
+        [
+          "4_Aenderungsliste",
+          a.bezeichnung,
+          a.jahrgang,
+          a.fach_kuerzel,
+          "Abweichung",
+          "",
+          "",
+          "",
+          a.entscheidung_kuerzel,
+          `Vorjahr: ${a.vorjahr_kuerzel} / FS: ${a.vorschlag_kuerzel}`,
+          "",
+          a.begruendung,
+        ]
+          .map(csvCell)
+          .join(";"),
+      );
+    }
+  }
   return "\uFEFF" + lines.join("\r\n") + "\r\n";
 }
 
