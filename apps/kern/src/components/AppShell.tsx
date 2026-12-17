@@ -323,6 +323,13 @@ function AppShellHeader({
                         </option>
                       ))}
                     </select>
+                    <Link
+                      href={`/varianten?plan=${encodeURIComponent(effectivePlanId)}${activeVariante ? `&variante=${encodeURIComponent(activeVariante.plan_id)}` : ""}`}
+                      className="rounded border border-purple-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-purple-900 hover:bg-purple-50"
+                      title="Varianten anlegen oder vergleichen"
+                    >
+                      ±
+                    </Link>
                   </div>
                 )}
               </div>
