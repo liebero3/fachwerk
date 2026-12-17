@@ -53,7 +53,7 @@ Die Schulleitung weiß damit zwei Jahre vorher, was in der Stellenausschreibung 
 | Eine Beschreibung, welche Angaben das Werkzeug braucht und wie sie zusammenhängen | Einen Probelauf mit den Daten einer Schule |
 | Seitenplan, UI/UX-Konzept (`ui-ux-konzept.md`) und klickbare Skizzen (`ui-ux-mockups.html`) | Eine Klärung von Datenschutz und Mitbestimmung |
 | Spezifikation für den rein lesenden SVWS-Import und sichere Exportwege (`svws-import-export.md`) | Gemessene Zahlen zum Aufwand. Bisher ist alles geschätzt |
-| Ein durchgerechnetes Beispiel sowie einen vollständigen erfundenen Musterschul-Datensatz (`musterschule/`) | Eine Entscheidung über Code-Lizenz und Freigabe für Stufe 0 (`umsetzungsplan.md`, Abschnitt 8) |
+| Ein durchgerechnetes Beispiel sowie einen vollständigen erfundenen Musterschul-Datensatz (`musterschule/`) | Die ausdrückliche Freigabe zur Programmierung von Stufe 0 (`umsetzungsplan.md`, Abschnitt 8) |
 | Umsetzungsplan für Architektur, Technik, Betrieb und Ausbaustufen (`umsetzungsplan.md`) | |
 | Recherchen zu Rechtsgrundlagen, Terminen im Schuljahr und zur Schulverwaltungssoftware | |
 
@@ -74,7 +74,7 @@ Einschätzungen über Personen, etwa zu Kompetenz oder Engagement, speichert das
 Erledigt sind die gesamte Konzeptphase (4. Fassung samt unabhängigen Kritiken und Praxisabgleich), das UI/UX-Konzept samt Skizzen, die SVWS-Import-/Exportspezifikation, der synthetische Musterschul-Datensatz sowie der Umsetzungsplan (`umsetzungsplan.md`). Als Nächstes folgen:
 
 1. Die **Kurzfassung** (`C1`) wieder straff auf eine Seite kürzen.
-2. Die vier offenen Entscheidungen vor Stufe 0 treffen (Code-Lizenz, Technik-Stack, Betriebsmodell, Freigabe für die Programmierung auf reinen Testdaten).
+2. Auf Auftrag: Start von **Stufe 0** (Schemabeschreibung, lokaler Extraktor, Kern-Grundgerüst auf reinen Testdaten in TypeScript unter EUPL-1.2).
 3. Erst nach Klärung von Datenschutz und Mitbestimmung (`D`): schrittweiser Probelauf mit echten Daten.
 
 Die ausführliche Liste steht in `ROADMAP.md`. Dort steht auch, welche Stellen des Plans noch nicht ausreichend geprüft sind.

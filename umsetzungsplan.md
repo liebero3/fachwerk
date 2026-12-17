@@ -77,23 +77,21 @@ flowchart LR
 
 ---
 
-## 3. Empfohlener Technik-Stack (und Alternative)
+## 3. Festgelegter Technik-Stack: TypeScript Full-Stack
 
-### Empfehlung: Python (FastAPI) + SQLite + serverseitiges HTML / HTMX
+Entscheidung des Auftraggebers (17. Dezember 2026) für den schulnahen Eigenbetrieb (**H2**): Fachwerk wird durchgängig in **TypeScript** umgesetzt. Da die Fachlogik bislang nur als Konzept (und noch nicht als Produktivcode) vorliegt, entsteht kein Portierungsaufwand; lediglich der Musterschul-Generator kann in Stufe 0 wahlweise als Test-Hilfsskript weiterlaufen oder direkt auf TypeScript umgestellt werden.
 
-| Schicht | Empfohlene Technik | Begründung |
+| Schicht | Festgelegte Technik | Begründung |
 | --- | --- | --- |
-| **Sprache & Backend** | **Python 3.12+** mit **FastAPI** + **Pydantic v2** | Eine einzige Sprache für Kern, lokalen SVWS-Extraktor (`sqlite3` in der Standardbibliothek!), Excel/CSV-Formulare (`openpyxl`), GVP-Erzeugung und Musterschul-Generator. Sehr gut lesbar und langfristig wartbar. |
-| **Datenbank** | **SQLite 3** (WAL-Modus, `PRAGMA foreign_keys = ON`, strikte Schema-Migrationen über **Alembic** / SQLAlchemy) | Für 80–250 Lehrkräfte und einige Tausend Datensätze extrem schnell, null Administrationsaufwand, einzelne Datei für konsistente Sicherungen (`sqlite3.Connection.backup()`). Durch SQLAlchemy-Schicht bei Bedarf (z. B. Mehrschul-Betrieb beim Träger) ohne Umbau auf **PostgreSQL** umstellbar. |
-| **Oberfläche** | **Jinja2 + HTMX** + minimales, lokal gebündeltes Vanilla-JS / CSS (ohne CDN) | Schlanke, barrierefreie Standard-HTML-Oberflächen mit sofortiger Live-Aktualisierung (z. B. Salden in der Entscheidungs-Schublade, Filter-Chips, Detail-Schubladen) ohne schwere JS-Build-Ketten oder Abhängigkeits-Drift. |
-| **Druck & PDF (GVP, Übergabeliste)** | **Typst** (lokales Binary, bereits bewährt) oder HTML/CSS `@media print` | Saubere, reproduzierbare PDF-Ausgaben für die drei GVP-Profile und Übergabelisten, 100 % offline. |
-| **Excel-Formulare (Fachschaften)** | **`openpyxl`** (`.xlsx` mit Schreibschutz auf ID-/Vorbelegungsspalten) + CSV-Fallback | Lehrkräfte und Fachschaften können Vorlagen in Excel, LibreOffice Calc oder OnlyOffice ausfüllen; geschützte Metadaten-Spalten sichern idempotenten Rücklauf. |
-| **Lokaler Extraktor** | Dasselbe Python-Paket, wahlweise als Skript (`python3 -m fachwerk_extraktor`) oder als portable Einzeldatei (`PyInstaller` für Windows/Linux) | Funktioniert auch auf Verwaltungs-Arbeitsplätzen ohne Python-Installation. |
-| **Auslieferung** | OCI-Container (**Docker / Podman** mit `compose.yaml`) + optionales Systemd-Paket | Einheitliche, wiederholbare Installation für Schulträger oder schulnahen Linux-Server. |
+| **Sprache & Typisierung** | **TypeScript** durchgängig (Backend, Frontend, Extraktor) + **Zod** / JSON-Schema | Eine einzige Typdefinition von der Datenbank über API und Importpaket bis in die Browser-Oberfläche; sehr hohe Sicherheit gegen Feld- und Status-Abweichungen. |
+| **Web-Framework & UI** | **SvelteKit** oder **Vue 3 + Fastify/Hono** (100 % lokal gebündelt, ohne CDN) | Besonders stark für die interaktive UV-Gesamtmatrix (80 Lehrkräfte × 20 Fächer, Live-Salden, Filter-Chips, Detail-Schubladen) und nah am SVWS-Webclient (Vue 3 / TypeScript). Alle Assets liegen lokal im Bundle (offline-fähig im Verwaltungsnetz). |
+| **Datenbank** | **SQLite 3** (WAL-Modus, `PRAGMA foreign_keys = ON`) mit **Drizzle ORM** und SQL-Migrationen | Für 80–250 Lehrkräfte extrem schnell und wartungsarm im Eigenbetrieb (H2); einzelne Datei für konsistente Sicherungen über die SQLite Backup API. Über Drizzle bei Bedarf später auf **PostgreSQL** übertragbar. |
+| **Lokaler SVWS-Extraktor** | Ebenfalls **TypeScript** mit eingebautem **`node:sqlite`** (Node 22+) bzw. **`bun:sqlite`** (`bun build --compile` als einzelne ausführbare Datei für Windows/Linux) | Nutzt dieselben Zod-Schemas und Validierungsregeln wie der Kern und vermeidet native C++-Build-Probleme (`better-sqlite3`) auf Verwaltungs-Arbeitsplätzen. |
+| **Excel-Formulare (Fachschaften)** | **`exceljs`** (`.xlsx` mit Schreibschutz auf ID- und Vorbelegungsspalten) + CSV-Fallback | Lehrkräfte und Fachschaften füllen Vorlagen in Excel, LibreOffice Calc oder OnlyOffice aus; geschützte Metadaten sichern idempotenten Rücklauf. |
+| **Druck & PDF (GVP, Übergabeliste)** | **Typst** (lokales Binary) oder HTML/CSS `@media print` | Saubere, reproduzierbare PDF-Ausgaben für die drei GVP-Profile und Übergabelisten, 100 % offline. |
+| **Auslieferung (H2)** | OCI-Container (**Docker / Podman** mit `compose.yaml`) + verschlüsseltes Backup-Skript | Einheitliche, wiederholbare Installation auf einem kleinen Linux-Server im Verwaltungsnetz; ab Stufe 4 zweiter schlanker Container für den OIDC-Eingabeteil beim Schul-Hosting. |
 
-### Alternative: TypeScript Full-Stack (SvelteKit / Vue + Drizzle + SQLite)
-
-Sinnvoll, falls die spätere Umsetzung durch ein Team erfolgt, das primär aus der TypeScript-/Web-Welt (z. B. dem Umfeld des SVWS-Webclients mit Vue 3 / TypeScript) stammt. Die Architektur aus Abschnitt 2, die Schemabeschreibung aus Abschnitt 4 und die Ausbaustufen aus Abschnitt 5 gelten für beide Stacks unverändert.
+*Hinweis:* Die Konkretisierung zwischen SvelteKit und Vue 3 (+ Fastify/Hono) erfolgt direkt zum Auftakt von Stufe 0 anhand der Präferenz des umsetzenden Teams.
 
 ---
 
@@ -164,12 +162,14 @@ Jede Stufe liefert ein in sich nutzbares, prüfbares Zwischenergebnis und endet 
 - **Barrierefreiheit (BITV NRW / WCAG 2.1 AA):** Öffentliche Stellen in NRW unterliegen bei Beschäftigten-Webanwendungen den Barrierefreiheitsvorgaben *(genauer Geltungsumfang für schulinterne Werkzeuge vor Produktiveinsatz zu prüfen)*. Von Beginn an einzuplanen: saubere HTML-Landmarks, vollständige Tastaturbedienbarkeit (inkl. Schubladen und Tabellen), Fokusführung, ausreichende Kontraste (≥ 4,5:1) und keine reine Farbcodierung (immer Text/Symbol zusätzlich zur Ampelfarbe).
 - **Sicherheits-Grundschutz:** CSRF-Schutz, strenge Content-Security-Policy (keine externen Skripte/Fonts), serverseitige Validierung jeder Eingabe, verschlüsselte Übertragung (TLS) auch im Verwaltungsnetz, parametrisierte SQL-Abfragen ohne dynamische String-Verkettung.
 
-### 6.2 Betrieb, Sicherung und Hosting-Optionen
+### 6.2 Betrieb, Sicherung und Ziel-Betriebsmodell (H2)
+
+**Festgelegtes Ziel-Betriebsmodell (17. Dezember 2026): H2 – schulnaher Eigenbetrieb** (die Architektur bleibt für **H1 – Schulträger/Rechenzentrum** uneingeschränkt offen).
 
 | Betriebsmodell | Kern (Verwaltungsnetz) | Eingabeteil (ab Stufe 4) | Stärken / Voraussetzungen |
 | --- | --- | --- | --- |
-| **Option H1 – Schulträger / kommunales Rechenzentrum** | VM oder Container im Verwaltungsnetz des Trägers | Container in Schul-DMZ neben bestehendem Keycloak/SSO | Professionelle Datensicherung, Updates und Netzbetreuung; längere Abstimmungswege mit dem Träger. |
-| **Option H2 – Schulnaher Eigenbetrieb** | Kleiner Linux-Server / Mini-PC im Verwaltungsnetz der Schule (Podman/Docker, automatisches verschlüsseltes Backup) | Schlanker Container beim bestehenden Schul-Hosting (neben Keycloak) – oder in Stufen 1–3 noch gar nicht nötig | Schnell erprobbar, volle Kontrolle vor Ort; klare Zuständigkeit für Updates, Backups und Vertretung bei Ausfall der betreuenden Person erforderlich. |
+| **H2 – Schulnaher Eigenbetrieb** *(festgelegtes Ziel)* | Kleiner Linux-Server / Mini-PC im Verwaltungsnetz der Schule (Podman/Docker, automatisches verschlüsseltes Backup) | Schlanker Container beim bestehenden Schul-Hosting (neben Keycloak) – in Stufen 1–3 noch nicht nötig | Schnell erprobbar, volle Kontrolle vor Ort; klare Zuständigkeit für Updates, Backups und Vertretung bei Ausfall der betreuenden Person einplanen. |
+| **H1 – Schulträger / Rechenzentrum** *(Option)* | VM oder Container im Verwaltungsnetz des Trägers | Container in Schul-DMZ neben bestehendem Keycloak/SSO | Zentrale Betriebsführung und Datensicherung durch den Träger; längere Abstimmungswege. |
 
 **Datensicherung (Pflicht in beiden Optionen):**
 - Keine Dateikopie einer laufenden SQLite-Datenbank! Tägliche konsistente Sicherung über die **SQLite Online Backup API** (oder bei PostgreSQL `pg_dump`), anschließend verschlüsselt abgelegt (z. B. `restic` / verschlüsseltes Träger-Backup) mit halbjährlicher Wiederherstellungsprobe.
@@ -177,26 +177,24 @@ Jede Stufe liefert ein in sich nutzbares, prüfbares Zwischenergebnis und endet 
 
 ---
 
-## 7. Lizenzierung von Code und Drittkatalogen
+## 7. Festgelegte Lizenzierung von Code und Drittkatalogen
 
-Bisher gilt im öffentlichen Repository `liebero3/fachwerk` **CC BY 4.0** für die Konzepttexte (`LICENSE`). Für Programmcode ist CC BY 4.0 ungeeignet; vor Beginn von Stufe 0 wird deshalb eine **duale Lizenzstruktur** festgelegt:
+Entscheidung des Auftraggebers (17. Dezember 2026) für eine **duale Lizenzstruktur** im öffentlichen Repository `liebero3/fachwerk`:
 
-1. **Konzept, Texte und Dokumentation (`*.md`, Diagramme):** bleiben unter **CC BY 4.0**.
-2. **Programmcode (Kern, Extraktor, Eingabeteil sowie künftig `musterschule/erzeuge_musterschule.py`):** Entscheidung zwischen zwei bewährten Optionen:
-   - **Option L1 (Empfehlung für öffentliche Schulen/Verwaltung): EUPL-1.2** (*European Union Public Licence*). Offizielle, rechtsverbindliche deutsche Fassung; speziell für europäische Verwaltungen entwickelt; starkes Copyleft auch bei Netzwerk-/SaaS-Betrieb (Verbesserungen von Dienstleistern fließen zurück); ausdrücklich kompatibel mit GPL und Apache-2.0.
-   - **Option L2 (maximal einfach & freizügig): MIT** oder **Apache-2.0**. Minimale Einstiegshürde für beliebige Weiternutzung durch Schulen, Schulträger oder das SVWS-Umfeld (Apache-2.0 zusätzlich mit Patentklausel).
-3. **Mitgelieferte SVWS-ASD-Kataloge (Fächer, Lehrbefähigungen, Anrechnungs-/Mehr-/Minderleistungs-Schlüssel):** Stammen aus dem SVWS-NRW-Projekt und stehen unter **BSD-3-Clause**. Sie werden sauber getrennt in `third_party/svws-kataloge/` samt vollständiger Lizenzdatei und Quellenangabe abgelegt.
+1. **Konzept, Texte und Dokumentation (`*.md`, Diagramme):** bleiben unter **CC BY 4.0** (`LICENSE`).
+2. **Programmcode (Kern, Extraktor, Eingabeteil sowie ab Stufe 0 auch `musterschule/erzeuge_musterschule.py`):** steht unter **EUPL-1.2** (*European Union Public Licence*, offizielle deutsche Fassung, Copyleft auch im Netzbetrieb; die vollständige `LICENSE-CODE`-Datei wird zum Start von Stufe 0 hinterlegt).
+3. **Mitgelieferte SVWS-ASD-Kataloge (Fächer, Lehrbefähigungen, Anrechnungs-/Mehr-/Minderleistungs-Schlüssel):** Stammen aus dem SVWS-NRW-Projekt und stehen dort unter **BSD-3-Clause** (am Quelltext geprüft). BSD-3-Clause lässt sich problemlos in ein EUPL-1.2-Projekt einbinden; die Kataloge werden sauber getrennt in `third_party/svws-kataloge/` samt vollständiger BSD-3-Lizenzdatei und Copyright-Hinweis des Ministeriums abgelegt. *(Hinweis: Ein direktes Übernehmen von EUPL-1.2-Code zurück in das BSD-3-SVWS-Repository wäre wegen des Copylefts nur über eine gesonderte Lizenzierung der Urheber möglich.)*
 
 ---
 
-## 8. Offene Entscheidungen vor der ersten Codezeile (Stufe 0)
+## 8. Stand vor der ersten Codezeile (Stufe 0)
 
-Bevor die Programmierung von Stufe 0 (noch vollständig ohne echte Schuldaten) beginnt, sind vier knappe Festlegungen durch den Auftraggeber erforderlich:
+Die technischen Grundentscheidungen vor Stufe 0 sind damit getroffen:
 
-1. **Code-Lizenz:** **EUPL-1.2** *(Empfehlung)* oder **MIT / Apache-2.0**?
-2. **Technik-Stack:** **Python (FastAPI + SQLite + HTMX)** *(Empfehlung, eine Sprache für Kern, Extraktor, Formulare und Musterschule)* oder **TypeScript-Stack**?
-3. **Ziel-Betriebsmodell (Orientierung):** **H1 (Schulträger/Rechenzentrum)** oder **H2 (schulnaher Eigenbetrieb)** – wichtig u. a. für Paketierung und Betriebsdokumentation.
-4. **Programmierungs-Freigabe für Stufe 0:** Ausdrücklicher Auftrag, Stufe 0 (Schemabeschreibung, lokaler Extraktor, Kern-Grundgerüst und Tests auf Musterschul-/Testdaten, ohne echte Schuldaten) zu starten.
+- [x] **Code-Lizenz:** **EUPL-1.2** (Texte weiterhin CC BY 4.0, SVWS-Kataloge BSD-3-Clause).
+- [x] **Technik-Stack:** **TypeScript Full-Stack** (SQLite + Drizzle + Zod, lokaler Extraktor ebenfalls TypeScript mit eingebautem `node:sqlite`/`bun:sqlite`).
+- [x] **Ziel-Betriebsmodell:** **H2 (schulnaher Eigenbetrieb)**, offen für H1.
+- [ ] **Ausdrückliche Programmierungs-Freigabe für Stufe 0:** Start der Umsetzung auf reinen Testdaten/Musterschule (ohne echte Schuldaten), sobald der Auftraggeber dafür grünes Licht gibt.
 
 Unabhängig von Stufe 0 bleiben für den späteren Echtbetrieb auf der Agenda (`ROADMAP.md`, Block D):
 - Datenschutz- und Mitbestimmungsklärung (Abschnitt 6.4) sowie Ergänzung der Kollegiumsnamen in der lokalen Sperrliste vor jedem Ablegen echter Personaldaten,
