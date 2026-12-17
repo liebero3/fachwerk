@@ -347,10 +347,17 @@ export function AufgabenGvpWorkspace({
         nachfolge_person_id: wechselPersonId,
         ab_datum: wechselDatum,
       },
-      `Unterjähriger Wechsel zum ${wechselDatum} eingetragen.`,
+      undefined,
       selectedAufgabe?.aufgabe_id,
     );
     if (res) {
+      const partnerHinweis =
+        res.partner_nachgezogen === true
+          ? " Partner-Halbjahr wurde automatisch nachgezogen."
+          : ws.plan.partner_plan_id && ws.plan.partner_gilt_ab
+            ? " Hinweis: Partner-Halbjahr wurde nicht automatisch verändert (bitte dort prüfen)."
+            : "";
+      setMsg(`Unterjähriger Wechsel zum ${wechselDatum} eingetragen.${partnerHinweis}`);
       setWechselEinsatzId(null);
       setWechselPersonId("");
       setWechselDatum("");
@@ -666,17 +673,17 @@ export function AufgabenGvpWorkspace({
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {editMode === "edit" && ws.plan.art === "gültig" && selectedAufgabe?.fuehrende_quelle === "SVWS" && (
+                    {editMode === "edit" && selectedAufgabe?.fuehrende_quelle === "SVWS" && (
                       <div className="sm:col-span-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
-                        Diese Aufgabe wird im gültigen Planstand im SVWS geführt. Bezeichnung und Aufgabenart sind
-                        gesperrt; GVP-Bereich, Beschreibung, Fundstelle und Bedarf können im Werkzeug gepflegt werden.
+                        Diese Aufgabe wird im SVWS geführt. Bezeichnung, Aufgabenart und Deaktivierung sind
+                        planübergreifend gesperrt; GVP-Bereich, Beschreibung, Fundstelle und Bedarf können im Werkzeug gepflegt werden.
                       </div>
                     )}
                     <label className="block sm:col-span-2">
                       <span className="font-medium text-slate-700">Bezeichnung *</span>
                       <input
                         required
-                        disabled={editMode === "edit" && ws.plan.art === "gültig" && selectedAufgabe?.fuehrende_quelle === "SVWS"}
+                        disabled={editMode === "edit" && selectedAufgabe?.fuehrende_quelle === "SVWS"}
                         value={fBezeichnung}
                         onChange={(e) => setFBezeichnung(e.target.value)}
                         className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm disabled:bg-slate-100 disabled:text-slate-500"
@@ -711,7 +718,7 @@ export function AufgabenGvpWorkspace({
                     <label className="block">
                       <span className="font-medium text-slate-700">Aufgabenart</span>
                       <select
-                        disabled={editMode === "edit" && ws.plan.art === "gültig" && selectedAufgabe?.fuehrende_quelle === "SVWS"}
+                        disabled={editMode === "edit" && selectedAufgabe?.fuehrende_quelle === "SVWS"}
                         value={fArt}
                         onChange={(e) => setFArt(e.target.value)}
                         className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 disabled:bg-slate-100 disabled:text-slate-500"
@@ -899,7 +906,7 @@ export function AufgabenGvpWorkspace({
                         >
                           Bearbeiten
                         </button>
-                        {!(ws.plan.art === "gültig" && selectedAufgabe.fuehrende_quelle === "SVWS" && selectedAufgabe.aktiv) && (
+                        {!(selectedAufgabe.fuehrende_quelle === "SVWS" && selectedAufgabe.aktiv) && (
                           <button
                             type="button"
                             onClick={() => handleToggleAktiv(selectedAufgabe)}
@@ -1013,7 +1020,11 @@ export function AufgabenGvpWorkspace({
                                       type="button"
                                       onClick={() => {
                                         setWechselEinsatzId(t.einsatz_id);
-                                        setWechselDatum(ws.stichtag > ws.plan.gilt_ab ? ws.stichtag : ws.plan.gilt_bis);
+                                        setWechselDatum(
+                                          ws.stichtag > ws.plan.gilt_ab && ws.stichtag <= ws.plan.gilt_bis
+                                            ? ws.stichtag
+                                            : (ws.plan.partner_gilt_ab ?? ws.plan.gilt_bis),
+                                        );
                                       }}
                                       className="rounded border border-slate-300 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
                                     >

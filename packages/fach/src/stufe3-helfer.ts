@@ -1,3 +1,4 @@
+import type { Centihours } from "@fachwerk/schema";
 import { addDaysIso } from "./validierung.ts";
 import type { EinsatzRec, PersonQualifikationRec, PlanAbzug, PlanstandRec } from "./types.ts";
 
@@ -15,8 +16,17 @@ export function lokalesDatumDe(date = new Date()): string {
   }
 }
 
+/** Anzahl Kalendertage inkl. Start- und Enddatum (UTC-tagesgenau, deterministisch). */
+export function tageInklusiv(vonIso: string, bisIso: string): number {
+  if (vonIso > bisIso) return 0;
+  const a = Date.parse(`${vonIso}T00:00:00Z`);
+  const b = Date.parse(`${bisIso}T00:00:00Z`);
+  if (Number.isNaN(a) || Number.isNaN(b) || b < a) return 0;
+  return Math.floor((b - a) / 86_400_000) + 1;
+}
+
 /**
- * Bestimmt den einheitlichen fachlichen Stichtag für einen Planstand (P1-5):
+ * Bestimmt den fachlichen Stichtag für die aktuelle Zuständigkeitsanzeige eines Planstands:
  * Liegt `heuteIso` im Halbjahr [gilt_ab, gilt_bis], gilt `heuteIso`;
  * für künftige Planstände gilt `gilt_ab`, für vergangene `gilt_bis`.
  */
@@ -26,7 +36,7 @@ export function stichtagFuerPlan(plan: Pick<PlanstandRec, "gilt_ab" | "gilt_bis"
   return heuteIso;
 }
 
-/** Prüft, ob ein Einsatz am gegebenen Stichtag wirksam ist (kein Doppelzählen nach Wechsel ab Datum). */
+/** Prüft, ob ein Einsatz am gegebenen Stichtag wirksam ist. */
 export function istEinsatzWirksamAmStichtag(
   e: Pick<EinsatzRec, "beginnt_am" | "endet_am">,
   stichtagIso: string,
@@ -36,9 +46,112 @@ export function istEinsatzWirksamAmStichtag(
   return true;
 }
 
+/** Prüft, ob ein Einsatz das Halbjahr [gilt_ab, gilt_bis] mindestens an einem Tag berührt (N-4). */
+export function beruehrtHalbjahr(
+  e: Pick<EinsatzRec, "beginnt_am" | "endet_am">,
+  plan: Pick<PlanstandRec, "gilt_ab" | "gilt_bis">,
+): boolean {
+  const effAb = e.beginnt_am && e.beginnt_am > plan.gilt_ab ? e.beginnt_am : plan.gilt_ab;
+  const effBis = e.endet_am && e.endet_am < plan.gilt_bis ? e.endet_am : plan.gilt_bis;
+  return effAb <= effBis;
+}
+
 /**
- * Ermittelt alle zum Stichtag wirksamen Einsätze aktiver Aufgaben eines Planstands.
- * Einheitliche Quelle für Unterrichtssoll, Topf-Bilanz, Belastungsbilanz & GVP (P1-5).
+ * Prüft, ob ein Einsatz im Planstand als wirksamer Träger gezählt und in Ausgabe 2 angezeigt wird (N-4):
+ * - Bei künftigen Plänen (`heuteIso < plan.gilt_ab`): jeder Einsatz, der das Halbjahr berührt
+ *   (ein Einsatz ab Tag 2 oder nach unterjährigem Wechsel fällt damit nicht als N. N. weg).
+ * - Im laufenden Halbjahr (`gilt_ab <= heuteIso <= gilt_bis`): am Stichtag `heuteIso` wirksam,
+ *   sodass bereits abgelöste Vorgänger in Ausgabe 2 nicht mehr erscheinen.
+ * - Bei vergangenen/abgeschlossenen Plänen (`heuteIso > plan.gilt_bis`): zum Halbjahresende wirksam.
+ */
+export function istEinsatzImPlanAktiv(
+  e: Pick<EinsatzRec, "beginnt_am" | "endet_am">,
+  plan: Pick<PlanstandRec, "gilt_ab" | "gilt_bis">,
+  heuteIso: string,
+): boolean {
+  if (!beruehrtHalbjahr(e, plan)) return false;
+  if (heuteIso < plan.gilt_ab) {
+    return true;
+  }
+  const stichtag = stichtagFuerPlan(plan, heuteIso);
+  return istEinsatzWirksamAmStichtag(e, stichtag);
+}
+
+/**
+ * Berechnet den zeitanteiligen Anrechnungsstunden-Anteil eines Einsatzes im Halbjahr [gilt_ab, gilt_bis] (N-4).
+ * - Gilt der Einsatz für das gesamte Halbjahr: exakt `anrechnungsstunden_ch`.
+ * - Gilt er nur teilweise (z. B. nach Wechsel ab Datum oder Start ab Tag 2): anteilig nach Kalendertagen.
+ * - Vollständig deterministisch und kalendertagsunabhängig (nutzt kein Systemdatum).
+ */
+export function berechneAnrechnungsanteilCh(
+  e: Pick<EinsatzRec, "beginnt_am" | "endet_am" | "anrechnungsstunden_ch">,
+  plan: Pick<PlanstandRec, "gilt_ab" | "gilt_bis">,
+): Centihours {
+  if (e.anrechnungsstunden_ch <= 0) return 0;
+  const effAb = e.beginnt_am && e.beginnt_am > plan.gilt_ab ? e.beginnt_am : plan.gilt_ab;
+  const effBis = e.endet_am && e.endet_am < plan.gilt_bis ? e.endet_am : plan.gilt_bis;
+  if (effAb > effBis) return 0;
+  if (effAb <= plan.gilt_ab && effBis >= plan.gilt_bis) {
+    return e.anrechnungsstunden_ch;
+  }
+  const gesamtTage = tageInklusiv(plan.gilt_ab, plan.gilt_bis);
+  const einsatzTage = tageInklusiv(effAb, effBis);
+  if (gesamtTage <= 0 || einsatzTage <= 0) return 0;
+  return Math.round((e.anrechnungsstunden_ch * einsatzTage) / gesamtTage);
+}
+
+export interface WirksamerAufgabenEinsatz {
+  einsatz: EinsatzRec;
+  anrechnung_anteil_ch: Centihours;
+}
+
+/**
+ * Einheitliche, kalendertagsunabhängige Quelle für alle Halbjahres-Anrechnungen (N-3 & N-4):
+ * Berücksichtigt ausschließlich aktive Aufgaben (`aufgabe.aktiv !== false`), deren Einsätze das Halbjahr berühren,
+ * und rechnet unterjährige Zeiträume zeitanteilig nach Tagen (keine Doppelzählung, kein Verlust bei Wechsel).
+ * Wird konsistent genutzt in Unterrichtssoll, Kollegiumsliste, UV-Salden, Topf-Bilanz & Belastungsbilanz.
+ */
+export function ermittleHalbjahresAnrechnungen(
+  abzug: PlanAbzug,
+  zielPlanId: string,
+): WirksamerAufgabenEinsatz[] {
+  const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
+  if (!plan) return [];
+  const aktivAufgabeIds = new Set(
+    abzug.aufgaben.filter((a) => a.aktiv !== false).map((a) => a.aufgabe_id),
+  );
+  const out: WirksamerAufgabenEinsatz[] = [];
+  for (const e of abzug.einsaetze) {
+    if (e.plan_id !== zielPlanId) continue;
+    if (!aktivAufgabeIds.has(e.aufgabe_id)) continue;
+    if (!beruehrtHalbjahr(e, plan)) continue;
+    out.push({
+      einsatz: e,
+      anrechnung_anteil_ch: berechneAnrechnungsanteilCh(e, plan),
+    });
+  }
+  return out;
+}
+
+/** Summiert die zeitanteiligen Halbjahres-Anrechnungsstunden je Person (N-3 & N-4). */
+export function berechneAnrechnungJePersonMap(
+  abzug: PlanAbzug,
+  zielPlanId: string,
+): Map<string, Centihours> {
+  const res = new Map<string, Centihours>();
+  for (const item of ermittleHalbjahresAnrechnungen(abzug, zielPlanId)) {
+    if (item.anrechnung_anteil_ch <= 0) continue;
+    res.set(
+      item.einsatz.person_id,
+      (res.get(item.einsatz.person_id) ?? 0) + item.anrechnung_anteil_ch,
+    );
+  }
+  return res;
+}
+
+/**
+ * Ermittelt alle im Planstand wirksamen Einsätze aktiver Aufgaben (optional am Stichtag `stichtagIso`).
+ * Ohne `stichtagIso` werden deterministisch alle Einsätze zurückgegeben, die das Halbjahr berühren.
  */
 export function ermittleWirksameAufgabenEinsaetze(
   abzug: PlanAbzug,
@@ -46,16 +159,17 @@ export function ermittleWirksameAufgabenEinsaetze(
   stichtagIso?: string,
 ): EinsatzRec[] {
   const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
-  const stichtag = stichtagIso ?? (plan ? stichtagFuerPlan(plan, lokalesDatumDe()) : lokalesDatumDe());
+  if (!plan) return [];
   const aktivAufgabeIds = new Set(
     abzug.aufgaben.filter((a) => a.aktiv !== false).map((a) => a.aufgabe_id),
   );
-  return abzug.einsaetze.filter(
-    (e) =>
-      e.plan_id === zielPlanId &&
-      aktivAufgabeIds.has(e.aufgabe_id) &&
-      istEinsatzWirksamAmStichtag(e, stichtag),
-  );
+  return abzug.einsaetze.filter((e) => {
+    if (e.plan_id !== zielPlanId || !aktivAufgabeIds.has(e.aufgabe_id)) return false;
+    if (stichtagIso) {
+      return istEinsatzImPlanAktiv(e, plan, stichtagIso);
+    }
+    return beruehrtHalbjahr(e, plan);
+  });
 }
 
 /**

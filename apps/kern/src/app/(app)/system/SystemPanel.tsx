@@ -25,6 +25,7 @@ export function SystemPanel({
   showSchulleitungCards = true,
   initialGvpAnrechnungKollegium = false,
   initialKonten = [],
+  currentUserId = "",
 }: {
   initialBackups: BackupItem[];
   twoFactorEnabled: boolean;
@@ -32,6 +33,7 @@ export function SystemPanel({
   showSchulleitungCards?: boolean;
   initialGvpAnrechnungKollegium?: boolean;
   initialKonten?: BenutzerKontoItem[];
+  currentUserId?: string;
 }) {
   const [backups, setBackups] = useState<BackupItem[]>(initialBackups);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
@@ -46,6 +48,8 @@ export function SystemPanel({
   const [neuRole, setNeuRole] = useState<"sekretariat" | "schulleitung">("sekretariat");
   const [kontoMsg, setKontoMsg] = useState<string | null>(null);
   const [kontoErr, setKontoErr] = useState<string | null>(null);
+  const [resetUserId, setResetUserId] = useState<string | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
 
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(initialTwoFactor);
   const [password, setPassword] = useState("");
@@ -164,6 +168,53 @@ export function SystemPanel({
       setNeuEmail("");
       setNeuPassword("");
       setNeuRole("sekretariat");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResetPasswort(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetUserId) return;
+    setBusy(true);
+    setKontoMsg(null);
+    setKontoErr(null);
+    try {
+      const res = await fetch("/api/benutzer", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: resetUserId, newPassword: resetPassword }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setKontoErr(json.error || "Passwort konnte nicht zurückgesetzt werden.");
+        return;
+      }
+      setKontoMsg("Passwort zurückgesetzt und laufende Sitzungen des Kontos abgemeldet.");
+      setResetUserId(null);
+      setResetPassword("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteKonto(konto: BenutzerKontoItem) {
+    setBusy(true);
+    setKontoMsg(null);
+    setKontoErr(null);
+    try {
+      const res = await fetch("/api/benutzer", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: konto.id }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setKontoErr(json.error || "Benutzerkonto konnte nicht entfernt werden.");
+        return;
+      }
+      setKonten((prev) => prev.filter((x) => x.id !== konto.id));
+      setKontoMsg(`Benutzerkonto „${konto.email}“ entfernt.`);
     } finally {
       setBusy(false);
     }
@@ -340,10 +391,55 @@ export function SystemPanel({
                   <span className="text-[11px] text-slate-500">
                     2FA: {k.twoFactorEnabled ? "aktiv" : "offen"}
                   </span>
+                  {k.id !== currentUserId && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setResetUserId(resetUserId === k.id ? null : k.id);
+                          setResetPassword("");
+                        }}
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Passwort zurücksetzen
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleDeleteKonto(k)}
+                        className="rounded border border-red-200 bg-white px-2 py-0.5 text-[11px] font-medium text-red-800 hover:bg-red-50"
+                      >
+                        Entfernen
+                      </button>
+                    </>
+                  )}
                 </div>
               </li>
             ))}
           </ul>
+
+          {resetUserId && (
+            <form onSubmit={handleResetPasswort} className="flex flex-wrap items-end gap-2 rounded border border-blue-200 bg-blue-50/50 p-3 text-xs">
+              <label className="flex-1 min-w-52">
+                <span className="font-medium text-slate-700">Neues Passwort (ab 10 Zeichen, Buchstabe + Zahl/Zeichen)</span>
+                <input
+                  type="password"
+                  required
+                  minLength={10}
+                  value={resetPassword}
+                  onChange={(e) => setResetPassword(e.target.value)}
+                  className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                />
+              </label>
+              <button type="submit" disabled={busy} className="rounded bg-blue-800 px-3 py-1.5 font-semibold text-white">
+                Speichern
+              </button>
+              <button type="button" onClick={() => setResetUserId(null)} className="rounded border border-slate-300 bg-white px-3 py-1.5">
+                Abbrechen
+              </button>
+            </form>
+          )}
 
           <form onSubmit={handleCreateKonto} className="grid gap-2.5 rounded border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-4">
             <label className="block">

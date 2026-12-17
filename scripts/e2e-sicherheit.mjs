@@ -535,6 +535,64 @@ async function main() {
       });
       assert(sekLb.status === 403, "P1-12: Sekretariat kann keine Fach-Lehrbefähigung eintragen (403)");
 
+      // P2-j live: Passwort aus 10 Leerzeichen wird abgelehnt (400)
+      const blankPw = await fetch(`${base}/api/benutzer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({
+          name: "Leerzeichen-Test",
+          email: "blank@e2e.test",
+          password: "          ",
+          role: "sekretariat",
+        }),
+      });
+      assert(blankPw.status === 400, "P2-j: Passwort aus 10 Leerzeichen abgewiesen (400)");
+
+      // P2-k live: Temporäres 2. Sekretariatskonto anlegen, Passwort zurücksetzen (alte Session ungültig) & wieder entfernen
+      const tmpSek = await fetch(`${base}/api/benutzer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({
+          name: "Temp Sekretariat",
+          email: "sek-temp@e2e.test",
+          password: "TempPassword123!",
+          role: "sekretariat",
+        }),
+      });
+      const tmpSekJson = await tmpSek.json();
+      assert(tmpSek.status === 201 && tmpSekJson.konto?.id, "P2-k: Temporäres Sekretariatskonto angelegt (201)");
+
+      const tmpLogin = await fetch(`${base}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ email: "sek-temp@e2e.test", password: "TempPassword123!" }),
+      });
+      const tmpCookies = tmpLogin.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+
+      const resetRes = await fetch(`${base}/api/benutzer`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({ userId: tmpSekJson.konto.id, newPassword: "NeuesPassword456!" }),
+      });
+      assert(resetRes.status === 200, "P2-k: Passwort-Reset via PATCH /api/benutzer -> 200");
+
+      const oldSessAfterReset = await fetch(`${base}/api/sekretariat`, { headers: { Cookie: tmpCookies } });
+      assert(oldSessAfterReset.status === 401, "P2-k: Alte Session nach Passwort-Reset ungültig (401)");
+
+      const delRes = await fetch(`${base}/api/benutzer`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({ userId: tmpSekJson.konto.id }),
+      });
+      assert(delRes.status === 200, "P2-k: Benutzerkonto entfernen via DELETE /api/benutzer -> 200");
+
+      const loginDeleted = await fetch(`${base}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ email: "sek-temp@e2e.test", password: "NeuesPassword456!" }),
+      });
+      assert(loginDeleted.status !== 200, "P2-k: Gelöschtes Konto kann sich nicht mehr anmelden");
+
       // Ungültiges Datum über Sekretariat -> 400
       const badNachweis = await fetch(`${base}/api/sekretariat`, {
         method: "POST",

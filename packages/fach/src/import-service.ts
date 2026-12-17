@@ -1531,10 +1531,23 @@ export function uebernehmeImportPaketInTransaktion(
     ).map((r) => [r.schluessel, r]),
   );
 
+  // P2-2 & P2-a: Stabiler Schlüssel ohne veränderliche Zählzahlen (z. B. „3 gemeinsame Einträge“, „12 Sch.“, „2,5 Std.“),
+  // während echte Kennungen (Jahrgangsstufen wie EF/Q1/Jg. 7, Klassen wie 05a, Kursnamen) erhalten bleiben.
+  const normalisiereWarnungsText = (text: string): string =>
+    text
+      .toLowerCase()
+      .replace(
+        /(?<!jg\.?\s*)(?<!jahrgang\s*)(?<!kl\.?\s*)(?<!klasse\s*)\b\d+(?:[.,]\d+)?\s*(?=(?:gemeinsame\w*|eintr[äa]g\w*|sch\.|sch[üu]ler\w*|sus\b|std\.|stund\w*|person\w*|f[äa]ll\w*|zeil\w*|kurs\w*))/gi,
+        "# ",
+      )
+      .replace(/\(\s*\d+(?:[.,]\d+)?\s*\)/g, "(#)")
+      .replace(/\s+/g, " ")
+      .trim();
+
   for (const w of paket.warnungen) {
     if (w.kategorie !== "im_svws_berichtigen") continue;
-    // P2-2: Text-Hash in Schlüssel einbeziehen, damit gleichnamige Kurse in verschiedenen Jahrgängen nicht kollidieren
-    const textHash = crypto.createHash("sha256").update(w.text, "utf-8").digest("hex").slice(0, 10);
+    const normText = normalisiereWarnungsText(w.text);
+    const textHash = crypto.createHash("sha256").update(normText, "utf-8").digest("hex").slice(0, 10);
     const schluessel = `${w.code}::${w.bezug ?? ""}::${textHash}`;
     aktiveSvwsSchluessel.add(schluessel);
     const prev = existingByKey.get(schluessel);

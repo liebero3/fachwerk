@@ -148,9 +148,26 @@ export function listBenutzerKonten(): BenutzerKontoEintrag[] {
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
+function pruefePasswortRegeln(password: string) {
+  if (password.length < 10 || password.length > 128) {
+    throw new Fachfehler("Das Passwort muss zwischen 10 und 128 Zeichen lang sein.", 400);
+  }
+  if (password.trim().length < 10) {
+    throw new Fachfehler("Das Passwort darf nicht nur aus Leerzeichen bestehen oder an den Rändern leer sein.", 400);
+  }
+  const hatBuchstabe = /[A-Za-zÄÖÜäöüß]/.test(password);
+  const hatZifferOderSonder = /[\d!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?~]/.test(password);
+  if (!hatBuchstabe || !hatZifferOderSonder) {
+    throw new Fachfehler(
+      "Das Passwort muss mindestens einen Buchstaben sowie mindestens eine Ziffer oder ein Sonderzeichen enthalten.",
+      400,
+    );
+  }
+}
+
 /**
  * Legt ein lokales Benutzerkonto (Sekretariat oder weitere Schulleitung) ausschließlich
- * über die authentisierte Schulleitungs-API an (P1-13).
+ * über die authentisierte Schulleitungs-API an (P1-13, P2-j).
  * Die öffentliche Selbstregistrierung über Better Auth bleibt dadurch dauerhaft gesperrt,
  * und die aktive Schulleitungs-Session wird nicht überschrieben.
  */
@@ -169,9 +186,7 @@ export async function createAccountAsSchulleitung(params: {
   if (!email || email.length > 200 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Fachfehler("Bitte eine gültige E-Mail-Adresse angeben.", 400);
   }
-  if (params.password.length < 10 || params.password.length > 128) {
-    throw new Fachfehler("Das Startpasswort muss zwischen 10 und 128 Zeichen lang sein.", 400);
-  }
+  pruefePasswortRegeln(params.password);
 
   const passwordHash = await hashPassword(params.password);
   const conn = getKernConnection();
@@ -238,4 +253,111 @@ export async function createAccountAsSchulleitung(params: {
     twoFactorEnabled: false,
     createdAt: jetztIso,
   };
+}
+
+/** Setzt das Passwort eines lokalen Kontos zurück und beendet dessen laufende Sitzungen (P2-k). */
+export async function resetBenutzerPasswortAsSchulleitung(params: {
+  userId: string;
+  newPassword: string;
+  benutzer_kennung: string;
+}): Promise<{ ok: boolean }> {
+  pruefePasswortRegeln(params.newPassword);
+  const passwordHash = await hashPassword(params.newPassword);
+  const conn = getKernConnection();
+  const now = new Date();
+  const jetztIso = now.toISOString();
+
+  schema.withImmediateTransaction(conn.sqlite, () => {
+    const ziel = conn.sqlite
+      .prepare(`SELECT id, email, role FROM "user" WHERE id = ?`)
+      .get(params.userId) as { id: string; email: string; role: string } | undefined;
+    if (!ziel) {
+      throw new Fachfehler(`Benutzerkonto nicht gefunden: ${params.userId}`, 404);
+    }
+
+    const updated = conn.sqlite
+      .prepare(`UPDATE "account" SET password = ?, updated_at = ? WHERE user_id = ? AND provider_id = 'credential'`)
+      .run(passwordHash, Math.floor(now.getTime() / 1000), params.userId);
+    if (updated.changes === 0) {
+      conn.db
+        .insert(schema.account)
+        .values({
+          id: crypto.randomUUID(),
+          accountId: params.userId,
+          providerId: "credential",
+          userId: params.userId,
+          password: passwordHash,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+    }
+
+    // Alle laufenden Sitzungen dieses Kontos invalidieren
+    conn.sqlite.prepare(`DELETE FROM "session" WHERE user_id = ?`).run(params.userId);
+
+    conn.db
+      .insert(schema.aenderungsprotokoll)
+      .values({
+        log_id: schema.newId("LOG"),
+        zeitpunkt: jetztIso,
+        benutzer_kennung: params.benutzer_kennung,
+        tabelle: "user",
+        datensatz_id: params.userId,
+        aktion: "benutzerkonto_passwort_zurueckgesetzt",
+        alt_wert_json: null,
+        neu_wert_json: JSON.stringify({ email: ziel.email, role: ziel.role }),
+      })
+      .run();
+  });
+
+  return { ok: true };
+}
+
+/** Entfernt ein lokales Benutzerkonto (inkl. aller Sessions); eigenes oder letztes Schulleitungskonto geschützt (P2-k). */
+export function entferneBenutzerKontoAsSchulleitung(params: {
+  userId: string;
+  actorUserId: string;
+  benutzer_kennung: string;
+}): { ok: boolean } {
+  if (params.userId === params.actorUserId) {
+    throw new Fachfehler("Das aktuell angemeldete eigene Benutzerkonto kann nicht gelöscht werden.", 400);
+  }
+  const conn = getKernConnection();
+  const jetztIso = new Date().toISOString();
+
+  schema.withImmediateTransaction(conn.sqlite, () => {
+    const ziel = conn.sqlite
+      .prepare(`SELECT id, email, role FROM "user" WHERE id = ?`)
+      .get(params.userId) as { id: string; email: string; role: string } | undefined;
+    if (!ziel) {
+      throw new Fachfehler(`Benutzerkonto nicht gefunden: ${params.userId}`, 404);
+    }
+    if (ziel.role === "schulleitung") {
+      const cnt = conn.sqlite
+        .prepare(`SELECT COUNT(*) AS c FROM "user" WHERE role = 'schulleitung'`)
+        .get() as { c: number };
+      if (cnt.c <= 1) {
+        throw new Fachfehler("Das letzte Schulleitungskonto kann nicht entfernt werden.", 409);
+      }
+    }
+
+    conn.sqlite.prepare(`DELETE FROM "user" WHERE id = ?`).run(params.userId);
+
+    conn.db
+      .insert(schema.aenderungsprotokoll)
+      .values({
+        log_id: schema.newId("LOG"),
+        zeitpunkt: jetztIso,
+        benutzer_kennung: params.benutzer_kennung,
+        tabelle: "user",
+        datensatz_id: params.userId,
+        aktion: "benutzerkonto_entfernt",
+        alt_wert_json: JSON.stringify({ email: ziel.email, role: ziel.role }),
+        neu_wert_json: null,
+      })
+      .run();
+  });
+
+  return { ok: true };
 }

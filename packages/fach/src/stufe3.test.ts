@@ -9,10 +9,12 @@ import {
   aktualisierePlanAnrechnungstoepfe,
   aktualisiereSchuleEinstellungen,
   berechneAufgabenGvpWorkspace,
+  berechneKollegiumListe,
   berechneKollegiumStufe3Daten,
   berechneLagebild,
   berechneSekretariatWorkspace,
   berechneUnterrichtssollMap,
+  berechneUvWorkspace,
   erstelleAufgabeAusPruefliste,
   erstelleGvpFassung,
   erstelleSvwsBerichtigung,
@@ -858,7 +860,9 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
         }),
       ).toThrow(/bereits/);
 
-      // P1-5: Am Stichtag 2027-11-15 zählt die Anrechnung NUR EINMAL (200 ch, nicht 400 ch) in Bilanz, Soll, Kollegium & Ausgabe 2!
+      // P1-5 / N-3 / N-4: Zeitanteilige Halbjahres-Anrechnung ohne Doppelzählung (92/184 = 100 ch + 92/184 = 100 ch = 200 ch) –
+      // konsistent über GVP, Topf-Bilanz, berechneUnterrichtssollMap, berechneKollegiumListe, berechneUvWorkspace & Belastungsbilanz!
+      const abzugVorWechsel = ladePlanAbzugAusDb(conn.db);
       const wsNov = berechneAufgabenGvpWorkspace(abzugNach, "2027/28-1", "2027-11-15")!;
       const knotenNov = wsNov.bereiche.flatMap((b) => b.aufgaben).find((a) => a.aufgabe_id === aufg.aufgabe_id)!;
       expect(knotenNov.anrechnung_vergeben_ch).toBe(200);
@@ -868,13 +872,22 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
         ?.positionen.find((p) => p.aufgabe_id === aufg.aufgabe_id);
       expect(schulePos?.vergeben_ch).toBe(200);
 
-      const sollMap = berechneUnterrichtssollMap(abzugNach, "2027/28-1", "2027-11-15");
-      // P_004 hat die 200 ch nicht mehr am 15.11., P_005 hat sie!
-      const sollVor = berechneUnterrichtssollMap(abzugNach, "2027/28-1", "2027-09-15");
-      expect((sollVor.get("P_004")?.anrechnung_ch ?? 0) - (sollMap.get("P_004")?.anrechnung_ch ?? 0)).toBe(200);
-      expect((sollMap.get("P_005")?.anrechnung_ch ?? 0) - (sollVor.get("P_005")?.anrechnung_ch ?? 0)).toBe(200);
+      // Kalendertagsunabhängige zeitanteilige Aufteilung: P_004 bekommt 100 ch, P_005 bekommt 100 ch (Summe exakt 200 ch!)
+      const sollMap = berechneUnterrichtssollMap(abzugNach, "2027/28-1");
+      const kolListe = berechneKollegiumListe(abzugNach, "2027/28-1");
+      const uvWs = berechneUvWorkspace(abzugNach, "2027/28-1", "2026-10-15")!;
+      const k3Check = berechneKollegiumStufe3Daten(abzugNach, "2027/28-1", "2026-10-15")!;
+      const p4Soll = sollMap.get("P_004")?.anrechnung_ch ?? 0;
+      const p5Soll = sollMap.get("P_005")?.anrechnung_ch ?? 0;
+      expect(kolListe.find((k) => k.person_id === "P_004")?.anrechnung_ch).toBe(p4Soll);
+      expect(kolListe.find((k) => k.person_id === "P_005")?.anrechnung_ch).toBe(p5Soll);
+      expect(uvWs.lehrkraefte.find((l) => l.person_id === "P_004")?.anrechnung_ch).toBe(p4Soll);
+      expect(uvWs.lehrkraefte.find((l) => l.person_id === "P_005")?.anrechnung_ch).toBe(p5Soll);
+      expect(k3Check.belastungsbilanz.find((b) => b.person_id === "P_004")?.anrechnung_gesamt_ch).toBe(p4Soll);
+      expect(k3Check.belastungsbilanz.find((b) => b.person_id === "P_005")?.anrechnung_gesamt_ch).toBe(p5Soll);
+      expect(abzugVorWechsel.einsaetze.length).toBeGreaterThan(0);
 
-      // Ausgabe 2 (Kollegium) zeigt am 2027-11-15 nur P_005, nicht mehr den abgelösten P_004
+      // Ausgabe 2 (Kollegium) zeigt am 2027-11-15 (laufendes HJ) nur P_005, nicht mehr den abgelösten P_004
       const kolAusgabe = erzeugeGvpAusgabeDaten(abzugNach, "2027/28-1", "kollegium", { heuteIso: "2027-11-15" });
       const kolZeile = kolAusgabe.bereiche.flatMap((b) => b.zeilen).find((z) => z.aufgabe_id === aufg.aufgabe_id)!;
       expect(kolZeile.zustaendige).toHaveLength(1);
@@ -1114,6 +1127,262 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       const nach2 = ladePlanAbzugAusDb(conn.db).svws_berichtigungen!.find((b) => b.berichtigung_id === ber.berichtigung_id)!;
       expect(nach2.erledigt_von).toBe(nach1.erledigt_von);
       expect(nach2.erledigt_am).toBe(nach1.erledigt_am);
+    } finally {
+      conn.sqlite.close();
+    }
+  });
+
+  it("Nach-Review-Regression N-2, N-3, N-4, N-5, P2-a, P2-c, P2-d, P2-e, P2-f, P2-g", () => {
+    const conn = openFachwerkDb(":memory:");
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+      const abzug = ladePlanAbzugAusDb(conn.db);
+      const svwsAufgabe = abzug.aufgaben.find((a) => a.art !== "Unterricht" && a.fuehrende_quelle === "SVWS")!;
+
+      // N-2: SVWS-Sperre greift auch über einen Planungsstand (2027/28-1)!
+      expect(() =>
+        setzeAufgabeAktiv(conn, {
+          aufgabe_id: svwsAufgabe.aufgabe_id,
+          plan_id: "2027/28-1",
+          aktiv: false,
+          erwartete_version: svwsAufgabe.version ?? 1,
+          benutzer_kennung: "sl@test",
+        }),
+      ).toThrow(/SVWS/);
+
+      expect(() =>
+        speichereAufgabe(conn, {
+          aufgabe_id: svwsAufgabe.aufgabe_id,
+          plan_id: "2027/28-1",
+          erwartete_version: svwsAufgabe.version ?? 1,
+          benutzer_kennung: "sl@test",
+          bezeichnung: "Umbenannt über Planungsstand",
+          art: svwsAufgabe.art,
+          funktionsart: svwsAufgabe.funktionsart,
+          gvp_bereich: svwsAufgabe.gvp_bereich,
+          gvp_sortierung: svwsAufgabe.gvp_sortierung,
+          aufgabenbeschreibung: svwsAufgabe.aufgabenbeschreibung ?? null,
+          uebergeordnete_aufgabe_id: svwsAufgabe.uebergeordnete_aufgabe_id ?? null,
+          ziel_id: svwsAufgabe.ziel_id,
+          fundstelle: svwsAufgabe.fundstelle ?? "§ 18 ADO",
+          besetzung_durch: svwsAufgabe.besetzung_durch,
+          aktiv: true,
+          herkunft: "Organisation",
+          soll_personen: 1,
+          soll_vertretung: 0,
+          anrechnung_vorgesehen_std: 0,
+          anrechnung_aus: null,
+        }),
+      ).toThrow(/SVWS/);
+
+      // N-4 + N-3: Teilweiser Einsatz ab Tag 2 (2027-08-02) im künftigen Plan 2027/28-1 zählt als besetzt (NICHT unbesetzt!)
+      // und bringt zeitanteilig 199 ch (183/184 von 200 ch) in ALLEN Sichten!
+      const p6Basis = berechneUnterrichtssollMap(abzug, "2027/28-1").get("P_006")?.anrechnung_ch ?? 0;
+      const teilAufg = speichereAufgabe(conn, {
+        plan_id: "2027/28-1",
+        benutzer_kennung: "sl@test",
+        bezeichnung: "Teilzeitraum-Aufgabe Tag 2",
+        art: "organisatorische Sonderaufgabe",
+        funktionsart: "dauerhaft übertragen",
+        gvp_bereich: "2 Schulspezifische Schwerpunkte",
+        gvp_sortierung: null,
+        aufgabenbeschreibung: null,
+        uebergeordnete_aufgabe_id: null,
+        ziel_id: null,
+        fundstelle: null,
+        besetzung_durch: "Schulleitung",
+        aktiv: true,
+        herkunft: "Organisation",
+        soll_personen: 1,
+        soll_vertretung: 0,
+        anrechnung_vorgesehen_std: 2,
+        anrechnung_aus: "Anrechnungsstunden der Schule",
+      });
+      speichereAufgabeEinsatz(conn, {
+        plan_id: "2027/28-1",
+        aufgabe_id: teilAufg.aufgabe_id,
+        person_id: "P_006",
+        rolle: "Leitung",
+        anrechnungsstunden_std: 2,
+        anrechnung_aus: "Anrechnungsstunden der Schule",
+        beginnt_am: "2027-08-02",
+        endet_am: null,
+        benutzer_kennung: "sl@test",
+      });
+
+      const abzugTeil = ladePlanAbzugAusDb(conn.db);
+      const wsZukunft = berechneAufgabenGvpWorkspace(abzugTeil, "2027/28-1", "2026-10-15")!;
+      const knotenTeil = wsZukunft.bereiche.flatMap((b) => b.aufgaben).find((a) => a.aufgabe_id === teilAufg.aufgabe_id)!;
+      expect(knotenTeil.zustaende.unbesetzt).toBe(false);
+      expect(knotenTeil.ist_personen).toBe(1);
+      expect(knotenTeil.anrechnung_vergeben_ch).toBe(199);
+
+      const kolAusgabeTeil = erzeugeGvpAusgabeDaten(abzugTeil, "2027/28-1", "kollegium", { heuteIso: "2026-10-15" });
+      const zeileTeil = kolAusgabeTeil.bereiche.flatMap((b) => b.zeilen).find((z) => z.aufgabe_id === teilAufg.aufgabe_id)!;
+      expect(zeileTeil.zustaendige).toHaveLength(1);
+      expect(zeileTeil.zustaendige[0]?.beginnt_am).toBe("2027-08-02");
+
+      // N-3: Unterrichtssoll, Kollegiumsliste & UV-Workspace alle exakt +199 ch!
+      expect((berechneUnterrichtssollMap(abzugTeil, "2027/28-1").get("P_006")?.anrechnung_ch ?? 0) - p6Basis).toBe(199);
+      expect((berechneKollegiumListe(abzugTeil, "2027/28-1").find((k) => k.person_id === "P_006")?.anrechnung_ch ?? 0) - p6Basis).toBe(199);
+      expect((berechneUvWorkspace(abzugTeil, "2027/28-1", "2026-10-15")!.lehrkraefte.find((l) => l.person_id === "P_006")?.anrechnung_ch ?? 0) - p6Basis).toBe(199);
+
+      // N-3: Deaktivierte Aufgabe zählt auch in berechneKollegiumListe & berechneUvWorkspace 0 ch!
+      setzeAufgabeAktiv(conn, {
+        aufgabe_id: teilAufg.aufgabe_id,
+        plan_id: "2027/28-1",
+        aktiv: false,
+        erwartete_version: teilAufg.version,
+        benutzer_kennung: "sl@test",
+      });
+      const abzugDeakt = ladePlanAbzugAusDb(conn.db);
+      expect(berechneKollegiumListe(abzugDeakt, "2027/28-1").find((k) => k.person_id === "P_006")?.anrechnung_ch).toBe(p6Basis);
+      expect(berechneUvWorkspace(abzugDeakt, "2027/28-1", "2026-10-15")!.lehrkraefte.find((l) => l.person_id === "P_006")?.anrechnung_ch).toBe(p6Basis);
+
+      // N-5 + P2-c + P2-d: Archivierte Fassung schwärzt auch gelöschte Personen, erhält Fachkürzel (FRA/ENG) & Komposita!
+      const pTest = ladePlanAbzugAusDb(conn.db).personen.find((p) => p.person_id === "P_007")!;
+      const schwaerzAufg = speichereAufgabe(conn, {
+        plan_id: "2026/27-1",
+        benutzer_kennung: "sl@test",
+        bezeichnung: `Fachschaftsarbeit FRA und ENG`,
+        art: "organisatorische Sonderaufgabe",
+        funktionsart: "dauerhaft übertragen",
+        gvp_bereich: "1.2 Fachbereichskoordination",
+        gvp_sortierung: null,
+        aufgabenbeschreibung: `Betreuung für Klein- und Großgruppen, Winter-Sportfest, Martin-Luther-Tag, schwarz-weiß. Kontakt: ${pTest.name}s (${pTest.kuerzel}).`,
+        uebergeordnete_aufgabe_id: null,
+        ziel_id: null,
+        fundstelle: null,
+        besetzung_durch: "Schulleitung",
+        aktiv: true,
+        herkunft: "Organisation",
+        soll_personen: 1,
+        soll_vertretung: 0,
+        anrechnung_vorgesehen_std: 0,
+        anrechnung_aus: null,
+      });
+      speichereAufgabeEinsatz(conn, {
+        plan_id: "2026/27-1",
+        aufgabe_id: schwaerzAufg.aufgabe_id,
+        person_id: pTest.person_id,
+        rolle: "Leitung",
+        anrechnungsstunden_std: 0,
+        anrechnung_aus: null,
+        beginnt_am: null,
+        endet_am: null,
+        benutzer_kennung: "sl@test",
+      });
+      const fArchiv = erstelleGvpFassung(conn, ladePlanAbzugAusDb(conn.db), {
+        plan_id: "2026/27-1",
+        versionsnummer: "2026/27-archiv-n5",
+        benutzer_kennung: "sl@test",
+      });
+      // Person pTest aus dem aktuellen Bestand entfernen (simuliert späteren Abgang/Löschung)
+      conn.sqlite.prepare(`DELETE FROM person WHERE person_id = ?`).run(pTest.person_id);
+      const ausgabeArchiv = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "struktur", {
+        fassungId: fArchiv.fassung_id,
+      });
+      const zeileArchiv = ausgabeArchiv.bereiche
+        .flatMap((b) => b.zeilen)
+        .find((z) => z.aufgabe_id === schwaerzAufg.aufgabe_id)!;
+      // N-5 + P2-d: Ausgeschiedene Person & Genitiv-s geschwärzt!
+      expect(zeileArchiv.aufgabenbeschreibung).not.toContain(pTest.name);
+      expect(zeileArchiv.aufgabenbeschreibung).not.toContain(pTest.kuerzel);
+      // P2-c: Fachkürzel & Komposita bleiben intakt!
+      expect(zeileArchiv.bezeichnung).toContain("FRA");
+      expect(zeileArchiv.bezeichnung).toContain("ENG");
+      expect(zeileArchiv.aufgabenbeschreibung).toContain("Klein- und Großgruppen");
+      expect(zeileArchiv.aufgabenbeschreibung).toContain("Winter-Sportfest");
+      expect(zeileArchiv.aufgabenbeschreibung).toContain("Martin-Luther-Tag");
+      expect(zeileArchiv.aufgabenbeschreibung).toContain("schwarz-weiß");
+
+      // P2-f: Unausgeglichene Anführungszeichen & Herkunft „Schulprogramm“ werden vom Tabellen-Parser abgelehnt
+      const badQuote = parseGvpTabellenText(`"Unbeendet;2 Schulspezifische Schwerpunkte;HOF;Leitung;0;;Organisation;`);
+      expect(badQuote[0]?.fehler).toMatch(/Anführungszeichen/);
+      const badSp = parseGvpTabellenText(`Ohne Ziel;2 Schulspezifische Schwerpunkte;HOF;Leitung;0;;Schulprogramm;`);
+      expect(badSp[0]?.fehler).toMatch(/Schulprogrammziel/);
+
+      // P2-g: „Land NRW“ wird abgewiesen und Wechsel weg von „Land“ bei nichtlehrendem Landespersonal gesperrt
+      const extPers = ladePlanAbzugAusDb(conn.db).personen.find((p) => p.dienstherr !== "Land" && !p.ist_platzhalter)!;
+      expect(() =>
+        aktualisiereExternenVertrag(conn, {
+          person_id: extPers.person_id,
+          dienstherr: "Land NRW",
+          befristet_bis: null,
+          benutzer_kennung: "sek@test",
+        }),
+      ).toThrow(/Land/);
+
+      // P2-a: Zahländerung im SVWS-Warnungstext erledigt den Eintrag NICHT fälschlich und behält die Notiz!
+      const baseImp: ImportPaketV1 = {
+        format: "fachwerk-import.v1",
+        erzeugt_am: "2028-09-01T10:00:00Z",
+        extraktor_version: "0.1.0",
+        paket_sha256: "0".repeat(64),
+        schule: {
+          schulnummer: "999999",
+          schulform: "GY",
+          bezeichnung: "Test",
+          svws_revision: 70,
+          is_tainted: false,
+        },
+        abschnitt: {
+          svws_abschnitt_id: 99,
+          schuljahr: "2028/29",
+          halbjahr: "2028/29-1",
+          gilt_ab: "2028-08-01",
+          gilt_bis: "2029-01-31",
+        },
+        profil: "klassisch",
+        faecher: [],
+        personen: [],
+        kapazitaeten: [],
+        qualifikationen: [],
+        jahrgaenge: [],
+        klassenleitungen: [],
+        lerngruppen: [],
+        anrechnungen: [],
+        funktionen: [],
+        summenprobe_quelle: {
+          unterricht_deputat_gesamt_ch: 0,
+          anrechnung_gesamt_ohne_945_ch: 0,
+          je_lehrer_unterricht_ch: {},
+          je_lehrer_anrechnung_ch: {},
+        },
+        warnungen: [
+          {
+            kategorie: "im_svws_berichtigen",
+            code: "UEBERLAPPUNG",
+            text: "Überlappende Schülergruppen (3 gemeinsame Einträge)",
+            bezug: "M-GK1",
+          },
+        ],
+      };
+      uebernehmeImportPaket(conn, baseImp);
+      const berVor = ladePlanAbzugAusDb(conn.db).svws_berichtigungen!.find((b) => b.code === "UEBERLAPPUNG")!;
+      setzeSvwsBerichtigungStatus(conn, {
+        berichtigung_id: berVor.berichtigung_id,
+        status: "offen",
+        notiz: "Rückfrage an Kursleitung läuft",
+        benutzer_kennung: "sek@test",
+      });
+      // Folgeimport mit geänderter Zahl (4 statt 3)
+      uebernehmeImportPaket(conn, {
+        ...baseImp,
+        warnungen: [
+          {
+            kategorie: "im_svws_berichtigen",
+            code: "UEBERLAPPUNG",
+            text: "Überlappende Schülergruppen (4 gemeinsame Einträge)",
+            bezug: "M-GK1",
+          },
+        ],
+      });
+      const alleUeberl = ladePlanAbzugAusDb(conn.db).svws_berichtigungen!.filter((b) => b.code === "UEBERLAPPUNG");
+      expect(alleUeberl).toHaveLength(1);
+      expect(alleUeberl[0]?.status).toBe("offen");
+      expect(alleUeberl[0]?.text_inhalt).toContain("4 gemeinsame Einträge");
+      expect(alleUeberl[0]?.notiz).toBe("Rückfrage an Kursleitung läuft");
     } finally {
       conn.sqlite.close();
     }

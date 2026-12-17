@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createAccountAsSchulleitung, listBenutzerKonten } from "@/lib/auth";
+import {
+  createAccountAsSchulleitung,
+  entferneBenutzerKontoAsSchulleitung,
+  listBenutzerKonten,
+  resetBenutzerPasswortAsSchulleitung,
+} from "@/lib/auth";
 import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
 import { requireSchulleitungApi } from "@/lib/session";
 
@@ -13,6 +18,15 @@ const createUserSchema = z.object({
   email: z.string().email().max(200),
   password: z.string().min(10).max(128),
   role: z.enum(["sekretariat", "schulleitung"]),
+});
+
+const resetPasswordSchema = z.object({
+  userId: z.string().min(1).max(120),
+  newPassword: z.string().min(10).max(128),
+});
+
+const deleteUserSchema = z.object({
+  userId: z.string().min(1).max(120),
 });
 
 export async function GET() {
@@ -70,5 +84,68 @@ export async function POST(req: Request) {
     );
   } catch (err) {
     return fachErrorResponse(err, "Benutzerkonto konnte nicht angelegt werden.");
+  }
+}
+
+export async function PATCH(req: Request) {
+  const originErr = assertSameOrigin(req);
+  if (originErr) return originErr;
+  const authCheck = await requireSchulleitungApi();
+  if (!authCheck.ok) return authCheck.response;
+
+  const bodyRes = await readLimitedBody(req, MAX_BODY_BYTES);
+  if (!bodyRes.ok) return bodyRes.response;
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
+  } catch {
+    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
+  }
+  const parsed = resetPasswordSchema.safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Benutzer-ID und neues Passwort (ab 10 Zeichen) erforderlich." }, { status: 400 });
+  }
+
+  try {
+    const res = await resetBenutzerPasswortAsSchulleitung({
+      ...parsed.data,
+      benutzer_kennung: authCheck.session.user.email,
+    });
+    return NextResponse.json(res, { headers: { "Cache-Control": "no-store" } });
+  } catch (err) {
+    return fachErrorResponse(err, "Passwort konnte nicht zurückgesetzt werden.");
+  }
+}
+
+export async function DELETE(req: Request) {
+  const originErr = assertSameOrigin(req);
+  if (originErr) return originErr;
+  const authCheck = await requireSchulleitungApi();
+  if (!authCheck.ok) return authCheck.response;
+
+  const bodyRes = await readLimitedBody(req, MAX_BODY_BYTES);
+  if (!bodyRes.ok) return bodyRes.response;
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
+  } catch {
+    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
+  }
+  const parsed = deleteUserSchema.safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Benutzer-ID erforderlich." }, { status: 400 });
+  }
+
+  try {
+    const res = entferneBenutzerKontoAsSchulleitung({
+      userId: parsed.data.userId,
+      actorUserId: authCheck.session.user.id,
+      benutzer_kennung: authCheck.session.user.email,
+    });
+    return NextResponse.json(res, { headers: { "Cache-Control": "no-store" } });
+  } catch (err) {
+    return fachErrorResponse(err, "Benutzerkonto konnte nicht entfernt werden.");
   }
 }

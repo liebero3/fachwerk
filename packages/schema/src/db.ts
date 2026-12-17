@@ -648,7 +648,7 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
   },
   {
     version: 4,
-    name: "004_stufe3_svws_berichtigung_und_gvp_haertung",
+    name: "004_stufe3_svws_berichtigung",
     run: (sqlite) => {
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS "svws_berichtigung" (
@@ -667,21 +667,65 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
         );
         CREATE UNIQUE INDEX IF NOT EXISTS "ux_svws_berichtigung_plan_schluessel"
           ON "svws_berichtigung" ("plan_id", "schluessel");
+      `);
+    },
+  },
+  {
+    version: 5,
+    name: "005_stufe3_gvp_und_berichtigung_haertung",
+    run: (sqlite) => {
+      // P2-1: Partieller Unique-Index für globale Berichtigungen ohne plan_id (vorher ggf. Duplikate bereinigen)
+      sqlite.exec(`
+        DELETE FROM "svws_berichtigung"
+        WHERE "plan_id" IS NULL
+          AND rowid NOT IN (
+            SELECT MIN(rowid) FROM "svws_berichtigung" WHERE "plan_id" IS NULL GROUP BY "schluessel"
+          );
         CREATE UNIQUE INDEX IF NOT EXISTS "ux_svws_berichtigung_null_plan_schluessel"
           ON "svws_berichtigung" ("schluessel")
           WHERE "plan_id" IS NULL;
       `);
 
-      // P1-10 & P2-15: Erstellungszeitstempel, Eindeutigkeit (plan_id, versionsnummer) & Unveränderlichkeits-Trigger auf gvp_fassung
+      // N-1 / P1-10 / P2-15: Erstellungszeitstempel, Duplikatbereinigung, Unique-Index & Unveränderlichkeits-Trigger auf gvp_fassung
+      sqlite.exec(`DROP TRIGGER IF EXISTS "trg_gvp_fassung_abzug_immutable";`);
+
       const gvpCols = sqlite.prepare(`PRAGMA table_info("gvp_fassung")`).all() as Array<{ name: string }>;
       if (!gvpCols.some((c) => c.name === "erstellt_am")) {
         sqlite.exec(`ALTER TABLE "gvp_fassung" ADD COLUMN "erstellt_am" TEXT;`);
-        sqlite.exec(`UPDATE "gvp_fassung" SET "erstellt_am" = "stand" WHERE "erstellt_am" IS NULL;`);
       }
+      sqlite.exec(
+        `UPDATE "gvp_fassung" SET "erstellt_am" = "stand" || 'T00:00:00.000Z' WHERE "erstellt_am" IS NULL;`,
+      );
+
+      // Eventuelle doppelte (plan_id, versionsnummer) vor dem Unique-Index deterministisch umbenennen
+      const fassungen = sqlite
+        .prepare(
+          `SELECT "fassung_id", "plan_id", "versionsnummer" FROM "gvp_fassung"
+           ORDER BY "plan_id", "stand", "erstellt_am", "fassung_id"`,
+        )
+        .all() as Array<{ fassung_id: string; plan_id: string; versionsnummer: string }>;
+      const seenPerPlan = new Map<string, Set<string>>();
+      const updVersion = sqlite.prepare(`UPDATE "gvp_fassung" SET "versionsnummer" = ? WHERE "fassung_id" = ?`);
+      for (const f of fassungen) {
+        const used = seenPerPlan.get(f.plan_id) ?? new Set<string>();
+        seenPerPlan.set(f.plan_id, used);
+        if (!used.has(f.versionsnummer)) {
+          used.add(f.versionsnummer);
+          continue;
+        }
+        let n = 2;
+        let candidate = `${f.versionsnummer}-dup-${n}`;
+        while (used.has(candidate)) {
+          n += 1;
+          candidate = `${f.versionsnummer}-dup-${n}`;
+        }
+        updVersion.run(candidate, f.fassung_id);
+        used.add(candidate);
+      }
+
       sqlite.exec(`
         CREATE UNIQUE INDEX IF NOT EXISTS "ux_gvp_fassung_plan_version"
           ON "gvp_fassung" ("plan_id", "versionsnummer");
-        DROP TRIGGER IF EXISTS "trg_gvp_fassung_abzug_immutable";
         CREATE TRIGGER "trg_gvp_fassung_abzug_immutable"
         BEFORE UPDATE OF "abzug_json", "plan_id", "versionsnummer", "stand", "erstellt_am" ON "gvp_fassung"
         BEGIN

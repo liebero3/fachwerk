@@ -25,6 +25,7 @@ import {
   pruefeUnterrichtsQualifikation,
 } from "./abfragen.ts";
 import { ladePlanAbzugAusDb } from "./import-service.ts";
+import { berechneAnrechnungJePersonMap } from "./stufe3-helfer.ts";
 import {
   addDaysIso,
   Fachfehler,
@@ -1297,12 +1298,8 @@ export function berechneUvWorkspace(
       .filter((v) => v.ruecksprache_bis && v.ruecksprache_bis >= heuteIso)
       .map((v) => v.person_id),
   );
-  const anrAktivMap = new Map<string, Centihours>();
-  for (const e of abzug.einsaetze) {
-    if (e.plan_id === paar.plan.plan_id) {
-      anrAktivMap.set(e.person_id, (anrAktivMap.get(e.person_id) ?? 0) + e.anrechnungsstunden_ch);
-    }
-  }
+  // N-3 / N-4: Einheitliche zeitanteilige Halbjahres-Anrechnung aktiver Aufgaben
+  const anrAktivMap = berechneAnrechnungJePersonMap(abzug, paar.plan.plan_id);
   const kapAktivMap = new Map<string, (typeof abzug.kapazitaeten)[number]>();
   for (const k of abzug.kapazitaeten
     .filter((x) => x.plan_id === paar.plan.plan_id && x.einheit === "Unterrichtsstunden")

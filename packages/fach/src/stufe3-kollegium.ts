@@ -2,11 +2,10 @@ import type { Centihours } from "@fachwerk/schema";
 import { berechneAbgangsvorschau, berechneFachbilanz, berechneKollegiumListe, ermittleWirksameZuteilungen } from "./abfragen.ts";
 import {
   ermittleAktuellsteNachweise,
-  ermittleWirksameAufgabenEinsaetze,
+  ermittleHalbjahresAnrechnungen,
   hatEinsatzNachfolge,
   lokalesDatumDe,
   neutralisiereAbgangGrund,
-  stichtagFuerPlan,
 } from "./stufe3-helfer.ts";
 import type { PlanAbzug, ZuteilungRec } from "./types.ts";
 
@@ -140,7 +139,6 @@ export function berechneKollegiumStufe3Daten(
   const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
   if (!plan) return null;
 
-  const stichtag = stichtagFuerPlan(plan, heuteIso);
   const selbstauskunftAktiv = Boolean(abzug.schule_einstellung?.selbstauskunft_aktiv);
   const kollegium = berechneKollegiumListe(abzug, zielPlanId, zuteilungenOverride);
   const kollegiumById = new Map(kollegium.map((z) => [z.person_id, z]));
@@ -152,13 +150,14 @@ export function berechneKollegiumStufe3Daten(
   const in6Monaten = addMonthsIso(heuteIso, 6);
   const in18Monaten = addMonthsIso(heuteIso, 18);
 
-  // P1-5: Einheitliche Stichtags-Wirksamkeit aktiver Aufgaben (kein Doppelzählen nach Wechsel!)
-  const wirksameEinsaetze = ermittleWirksameAufgabenEinsaetze(abzug, zielPlanId, stichtag);
-  const einsaetzeByPerson = new Map<string, typeof wirksameEinsaetze>();
-  for (const e of wirksameEinsaetze) {
-    const arr = einsaetzeByPerson.get(e.person_id) ?? [];
-    arr.push(e);
-    einsaetzeByPerson.set(e.person_id, arr);
+  // N-3 / N-4: Einheitliche zeitanteilige Halbjahres-Anrechnung aktiver Aufgaben (deterministisch, keine Doppelzählung)
+  const halbjahresEinsaetze = ermittleHalbjahresAnrechnungen(abzug, zielPlanId);
+  const wirksameEinsaetze = halbjahresEinsaetze.map((x) => x.einsatz);
+  const einsaetzeByPerson = new Map<string, typeof halbjahresEinsaetze>();
+  for (const item of halbjahresEinsaetze) {
+    const arr = einsaetzeByPerson.get(item.einsatz.person_id) ?? [];
+    arr.push(item);
+    einsaetzeByPerson.set(item.einsatz.person_id, arr);
   }
 
   // 1. Belastungsbilanz (Hauptentwurf Abschnitt 4)
@@ -171,18 +170,20 @@ export function berechneKollegiumStufe3Daten(
       let anrSchule = 0;
       let anrLeitung = 0;
       let anrZweck = 0;
+      let anrSonst = 0;
       let hatKl = false;
 
       const aufgList = eins
-        .map((e) => {
+        .map(({ einsatz: e, anrechnung_anteil_ch: anrCh }) => {
           const a = aufgabeById.get(e.aufgabe_id);
           if (a?.art === "Klassenleitung") hatKl = true;
-          if (e.anrechnungsstunden_ch > 0) angerechnet += 1;
+          if (anrCh > 0) angerechnet += 1;
           else ohneAnrechnung += 1;
 
-          if (e.anrechnung_aus === "Anrechnungsstunden der Schule") anrSchule += e.anrechnungsstunden_ch;
-          else if (e.anrechnung_aus === "Leitungszeit") anrLeitung += e.anrechnungsstunden_ch;
-          else if (e.anrechnung_aus === "zweckgebunden") anrZweck += e.anrechnungsstunden_ch;
+          if (e.anrechnung_aus === "Anrechnungsstunden der Schule") anrSchule += anrCh;
+          else if (e.anrechnung_aus === "Leitungszeit") anrLeitung += anrCh;
+          else if (e.anrechnung_aus === "zweckgebunden" || e.anrechnung_aus === "zweckgebundene Zuweisung") anrZweck += anrCh;
+          else anrSonst += anrCh;
 
           return {
             aufgabe_id: e.aufgabe_id,
@@ -190,7 +191,7 @@ export function berechneKollegiumStufe3Daten(
             art: a?.art ?? "Sonstiges",
             rolle: e.rolle,
             detail: e.detail,
-            anrechnungsstunden_ch: e.anrechnungsstunden_ch,
+            anrechnungsstunden_ch: anrCh,
             anrechnung_aus: e.anrechnung_aus,
           };
         })
@@ -209,19 +210,7 @@ export function berechneKollegiumStufe3Daten(
         aufgaben_angerechnet: angerechnet,
         aufgaben_ohne_anrechnung: ohneAnrechnung,
         hat_klassenleitung: hatKl,
-        anrechnung_gesamt_ch:
-          anrSchule +
-          anrLeitung +
-          anrZweck +
-          aufgList
-            .filter(
-              (a) =>
-                a.anrechnungsstunden_ch > 0 &&
-                a.anrechnung_aus !== "Anrechnungsstunden der Schule" &&
-                a.anrechnung_aus !== "Leitungszeit" &&
-                a.anrechnung_aus !== "zweckgebunden",
-            )
-            .reduce((s, a) => s + a.anrechnungsstunden_ch, 0),
+        anrechnung_gesamt_ch: anrSchule + anrLeitung + anrZweck + anrSonst,
         anrechnung_schule_ch: anrSchule,
         anrechnung_leitungszeit_ch: anrLeitung,
         anrechnung_zweckgebunden_ch: anrZweck,
@@ -314,7 +303,7 @@ export function berechneKollegiumStufe3Daten(
     } else {
       // Sonder-Qualifikation (z. B. Gefahrstoffe, Strahlenschutz, Beratung, Erste Hilfe, Rettungsfähigkeit)
       const passendeAufgIds = aufgabenJeQual.get(q.qualifikation_id) ?? [];
-      const personAufgIds = new Set((einsaetzeByPerson.get(pq.person_id) ?? []).map((e) => e.aufgabe_id));
+      const personAufgIds = new Set((einsaetzeByPerson.get(pq.person_id) ?? []).map((e) => e.einsatz.aufgabe_id));
       if (passendeAufgIds.some((aid) => personAufgIds.has(aid))) continue;
 
       const kritischePassende = passendeAufgIds
@@ -367,7 +356,7 @@ export function berechneKollegiumStufe3Daten(
     if (eins.length === 0) continue;
 
     const av = berechneAbgangsvorschau(abzug, zielPlanId, kz.person_id);
-    const wirksameIds = new Set(eins.map((e) => e.aufgabe_id));
+    const wirksameIds = new Set(eins.map((e) => e.einsatz.aufgabe_id));
     const aufgabenDetails = av.aufgaben
       .filter((a) => wirksameIds.has(a.aufgabe_id))
       .map((a) => ({

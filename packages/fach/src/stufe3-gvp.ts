@@ -22,9 +22,10 @@ import {
 } from "@fachwerk/schema";
 import { ermittleWirksameZuteilungen } from "./abfragen.ts";
 import {
+  berechneAnrechnungsanteilCh,
   ermittleAktuellsteNachweise,
   hatEinsatzNachfolge,
-  istEinsatzWirksamAmStichtag,
+  istEinsatzImPlanAktiv,
   lokalesDatumDe,
   stichtagFuerPlan,
 } from "./stufe3-helfer.ts";
@@ -470,6 +471,8 @@ export interface GvpTraegerItem {
   rolle: string;
   detail: string;
   anrechnungsstunden_ch: Centihours;
+  /** Zeitanteiliger Anrechnungsstunden-Anteil im Halbjahr [gilt_ab, gilt_bis] (N-4) */
+  anrechnung_anteil_ch: Centihours;
   anrechnung_aus: string | null;
   beginnt_am: string | null;
   endet_am: string | null;
@@ -691,6 +694,7 @@ export interface GvpFassungAbzug {
       rolle: string;
       detail: string;
       anrechnungsstunden_ch: Centihours;
+      anrechnung_anteil_ch?: Centihours;
       anrechnung_aus: string | null;
       beginnt_am: string | null;
       endet_am: string | null;
@@ -718,6 +722,7 @@ export interface AufgabenGvpWorkspaceDaten {
     anrechnungskontingent_ch: Centihours;
     leitungszeit_ch: Centihours;
     partner_plan_id: string | null;
+    partner_gilt_ab: string | null;
   };
   schreibgeschuetzt: boolean;
   stichtag: string;
@@ -777,57 +782,127 @@ function escapeRegex(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function normalisiereUnsichtbareZeichen(text: string): string {
+  return text.replace(/[\u00AD\u200B\u200C\u200D\uFEFF]/g, "");
+}
+
+function erzeugeUmlautVarianten(term: string): string[] {
+  const res = new Set<string>([term]);
+  const ascii = term
+    .replace(/Ä/g, "Ae")
+    .replace(/Ö/g, "Oe")
+    .replace(/Ü/g, "Ue")
+    .replace(/ä/g, "ae")
+    .replace(/ö/g, "oe")
+    .replace(/ü/g, "ue")
+    .replace(/ß/g, "ss");
+  res.add(ascii);
+  return [...res];
+}
+
 interface PersonenTextMuster {
   begriff: string;
   regex: RegExp;
 }
 
 /**
- * Erstellt Wortgrenzen-Muster für alle bekannten Personennamen und Kürzel (P1-6),
- * damit Ausgabe 1 („Aufgabenstruktur ohne Namen“) auch in Freitexten keine Namen oder Kürzel enthält.
+ * Erstellt präzise Wortgrenzen-Muster für Personennamen und Kürzel (P1-6, N-5, P2-c, P2-d):
+ * - Berücksichtigt aktuellen Personalbestand UND historische Träger aus dem Fassungs-Abzug (N-5).
+ * - Nach-/Vornamen werden case-sensitiv (mit großem Anfangsbuchstaben) und außerhalb von Bindestrich-Komposita
+ *   gesucht, damit Alltagswörter („schwarz-weiß“, „Klein- und Großgruppen“, „Martin-Luther-Tag“) erhalten bleiben (P2-c).
+ * - Unterstützt Genitiv-s sowie ae/oe/ue/ss-Varianten und bereinigt unsichtbare Zeichen (P2-d).
+ * - Fachkürzel (z. B. „FRA“, „ENG“) werden nur im Klammer-/Trenn-Kontext geschwärzt, nicht als Fachbezeichnung (P2-c).
  */
-function bauePersonenTextMuster(abzug: PlanAbzug): PersonenTextMuster[] {
+const FACH_UND_GVP_ABKUERZUNGEN = new Set([
+  "DEU", "ENG", "FRA", "MAT", "BIO", "CHE", "PHY", "SPO", "KUN", "MUS", "GES", "SOW",
+  "PHI", "REL", "INF", "LAT", "SPA", "ITA", "RUS", "TUR", "NLD", "POL", "GEO", "ERD",
+  "PAE", "PÄD", "WIR", "TEC", "BNE", "MINT", "GVP", "SVWS", "BASS", "ADO", "OVP",
+  "LGG", "DSB", "RISU", "APO", "GOST", "SEK", "AG", "GK", "LK", "EF", "Q1", "Q2", "WP",
+]);
+
+function bauePersonenTextMuster(abzug: PlanAbzug, snapshot?: GvpFassungAbzug): PersonenTextMuster[] {
   const muster: PersonenTextMuster[] = [];
   const seen = new Set<string>();
+  const fachKuerzel = new Set<string>(FACH_UND_GVP_ABKUERZUNGEN);
+  for (const f of abzug.faecher) {
+    const krz = f.kuerzel.trim().toUpperCase();
+    if (krz.length >= 2) fachKuerzel.add(krz);
+    const prefix3 = f.bezeichnung.trim().slice(0, 3).toUpperCase();
+    if (/^[A-ZÄÖÜ]{3}$/.test(prefix3)) fachKuerzel.add(prefix3);
+  }
 
-  const addCaseInsensitive = (term: string) => {
-    const t = term.trim();
+  const addName = (rawTerm: string, allowHyphenInside: boolean) => {
+    const t = rawTerm.trim();
     if (t.length < 3) return;
-    const key = `i::${t.toLowerCase()}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    muster.push({
-      begriff: t,
-      regex: new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(t)}(?![\\p{L}\\p{N}])`, "giu"),
-    });
+    // Nur großgeschriebene Eigennamen (vermeidet Alltagswörter wie „schwarz-weiß“ oder „klein“)
+    if (!/^\p{Lu}/u.test(t)) return;
+    for (const variant of erzeugeUmlautVarianten(t)) {
+      const key = `n::${variant}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      // Bindestrich-Komposita (z. B. „Martin-Luther-Tag“, „Winter-Sportfest“, „Klein- und Großgruppen“) schützen,
+      // während volle Doppelnamen aus dem Personenbestand (allowHyphenInside=true) dennoch getroffen werden.
+      const boundPre = allowHyphenInside ? `(?<![\\p{L}\\p{N}])` : `(?<![\\p{L}\\p{N}-])`;
+      const boundPost = allowHyphenInside ? `(?![\\p{L}\\p{N}])` : `(?![\\p{L}\\p{N}-])`;
+      muster.push({
+        begriff: variant,
+        regex: new RegExp(`${boundPre}${escapeRegex(variant)}(?:s)?${boundPost}`, "gu"),
+      });
+    }
   };
 
   const addKuerzel = (krz: string) => {
     const t = krz.trim();
     if (t.length < 2) return;
     const upper = t.toUpperCase();
+    const istFachKuerzel = fachKuerzel.has(upper);
     for (const variant of new Set([t, upper])) {
-      const key = `s::${variant}`;
+      const key = `k::${istFachKuerzel ? "fk" : "all"}::${variant}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      muster.push({
-        begriff: t,
-        regex: new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(variant)}(?![\\p{L}\\p{N}])`, "gu"),
-      });
+      if (istFachKuerzel) {
+        // P2-c: Kollision mit Fachkürzel („FRA“, „ENG“) -> nur im Personen-Klammer-/Schrägstrich-Kontext schwärzen
+        muster.push({
+          begriff: t,
+          regex: new RegExp(`(?<=[(/\\[]\\s*)${escapeRegex(variant)}(?=\\s*[)/\\],;])`, "gu"),
+        });
+      } else {
+        muster.push({
+          begriff: t,
+          regex: new RegExp(`(?<![\\p{L}\\p{N}-])${escapeRegex(variant)}(?![\\p{L}\\p{N}-])`, "gu"),
+        });
+      }
     }
+  };
+
+  const verarbeitePerson = (name: string, vorname: string, kuerzel: string) => {
+    addName(name, name.includes("-"));
+    if (name.includes(" ") || name.includes("-")) {
+      for (const teil of name.split(/[\s-]+/)) {
+        if (teil.trim().length >= 3) addName(teil, false);
+      }
+    }
+    addName(vorname, vorname.includes("-"));
+    if (vorname.includes(" ") || vorname.includes("-")) {
+      for (const teil of vorname.split(/[\s-]+/)) {
+        if (teil.trim().length >= 3) addName(teil, false);
+      }
+    }
+    addKuerzel(kuerzel);
   };
 
   for (const p of abzug.personen) {
     if (p.ist_platzhalter) continue;
-    addCaseInsensitive(p.name);
-    for (const teil of p.name.split(/[\s-]+/)) {
-      if (teil.trim().length >= 3) addCaseInsensitive(teil);
+    verarbeitePerson(p.name, p.vorname, p.kuerzel);
+  }
+
+  // N-5: Auch Träger aus archivierten Fassungen berücksichtigen (ausgeschiedene Personen!)
+  if (snapshot) {
+    for (const a of snapshot.aufgaben) {
+      for (const t of a.traeger) {
+        verarbeitePerson(t.name, t.vorname, t.kuerzel);
+      }
     }
-    addCaseInsensitive(p.vorname);
-    for (const teil of p.vorname.split(/[\s-]+/)) {
-      if (teil.trim().length >= 3) addCaseInsensitive(teil);
-    }
-    addKuerzel(p.kuerzel);
   }
 
   // Längere Begriffe zuerst, damit „Müller-Schmitz“ vor „Müller“ ersetzt wird
@@ -839,10 +914,11 @@ function findePersonenNennungenImText(
   muster: PersonenTextMuster[],
 ): string[] {
   if (!text) return [];
+  const norm = normalisiereUnsichtbareZeichen(text);
   const treffer = new Set<string>();
   for (const m of muster) {
     m.regex.lastIndex = 0;
-    if (m.regex.test(text)) {
+    if (m.regex.test(norm)) {
       treffer.add(m.begriff);
     }
   }
@@ -854,7 +930,7 @@ function bereinigeTextFuerStrukturAusgabe(
   muster: PersonenTextMuster[],
 ): string | null {
   if (text === null || text === undefined) return null;
-  let out = text;
+  let out = normalisiereUnsichtbareZeichen(text);
   for (const m of muster) {
     m.regex.lastIndex = 0;
     out = out.replace(m.regex, "[geschwärzt]");
@@ -962,7 +1038,7 @@ export function berechneAufgabenGvpWorkspace(
       const parent = aufgabeById.get(curId);
       if (!parent) break;
       const parentEinsaetze = (einsaetzeByAufgabe.get(parent.aufgabe_id) ?? []).filter((e) =>
-        istEinsatzWirksamAmStichtag(e, stichtag),
+        istEinsatzImPlanAktiv(e, plan, heuteIso),
       );
       if (parentEinsaetze.length > 0) {
         const kuerzel = [
@@ -1015,10 +1091,11 @@ export function berechneAufgabenGvpWorkspace(
           rolle: e.rolle,
           detail: e.detail,
           anrechnungsstunden_ch: e.anrechnungsstunden_ch,
+          anrechnung_anteil_ch: berechneAnrechnungsanteilCh(e, plan),
           anrechnung_aus: e.anrechnung_aus,
           beginnt_am: e.beginnt_am,
           endet_am: e.endet_am,
-          wirksam_am_stichtag: istEinsatzWirksamAmStichtag(e, stichtag),
+          wirksam_am_stichtag: istEinsatzImPlanAktiv(e, plan, heuteIso),
           abgang_voraussichtlich: p?.abgang_voraussichtlich ?? null,
           abgang_sicherheit: p?.abgang_sicherheit ?? null,
           befristet_bis: p?.befristet_bis ?? null,
@@ -1150,7 +1227,8 @@ export function berechneAufgabenGvpWorkspace(
       }
     }
 
-    const anrVergeben = wirksameTraeger.reduce((s, t) => s + t.anrechnungsstunden_ch, 0);
+    // N-4: Zeitanteiliger Halbjahres-Anrechnungsumfang über alle das Halbjahr berührenden Einsätze (kalendertagsunabhängig)
+    const anrVergeben = traeger.reduce((s, t) => s + t.anrechnung_anteil_ch, 0);
     const parent = a.uebergeordnete_aufgabe_id ? aufgabeById.get(a.uebergeordnete_aufgabe_id) : undefined;
 
     knotenAlle.push({
@@ -1322,7 +1400,7 @@ export function berechneAufgabenGvpWorkspace(
       bucket.set(k.aufgabe_id, entry);
     }
     for (const t of k.traeger) {
-      if (!t.wirksam_am_stichtag || t.anrechnungsstunden_ch <= 0) continue;
+      if (t.anrechnung_anteil_ch <= 0) continue;
       const tk = normTopf(t.anrechnung_aus ?? k.anrechnung_aus);
       const bucket = topfBuckets.get(tk)!;
       const entry = bucket.get(k.aufgabe_id) ?? {
@@ -1333,7 +1411,7 @@ export function berechneAufgabenGvpWorkspace(
         vergeben_ch: 0,
         traeger_kuerzel: new Set<string>(),
       };
-      entry.vergeben_ch += t.anrechnungsstunden_ch;
+      entry.vergeben_ch += t.anrechnung_anteil_ch;
       entry.traeger_kuerzel.add(t.kuerzel);
       bucket.set(k.aufgabe_id, entry);
     }
@@ -1486,10 +1564,10 @@ export function berechneAufgabenGvpWorkspace(
   }
   fristen.sort((a, b) => a.datum.localeCompare(b.datum) || a.titel.localeCompare(b.titel, "de"));
 
-  // Rechtliche Prüfliste abgleichen
+  // Rechtliche Prüfliste abgleichen (P2-e: nur Bezeichnung + Fundstelle prüfen, nicht langen Beschreibungstext wie „Beratung der Schulleitung“)
   const pruefliste: RechtlichePrueflisteStatus[] = RECHTLICHE_PRUEFLISTE.map((eintrag) => {
     const treffer = aktiveKnoten.filter((k) => {
-      const hay = `${k.bezeichnung} ${k.fundstelle ?? ""} ${k.art} ${k.aufgabenbeschreibung ?? ""}`.toLowerCase();
+      const hay = `${k.bezeichnung} ${k.fundstelle ?? ""}`.toLowerCase();
       return eintrag.suchmuster.some((m) => hay.includes(m.toLowerCase()));
     });
     const status: RechtlichePrueflisteStatus["status"] =
@@ -1560,18 +1638,17 @@ export function berechneAufgabenGvpWorkspace(
           .join(", ")}.`,
       });
     }
-    // P1-6: Personenbezogene Freitexte für Ausgabe 1 warnen (werden in Ausgabe 1 zusätzlich automatisch geschwärzt)
-    const freitextTreffer = findePersonenNennungenImText(
-      [k.bezeichnung, k.aufgabenbeschreibung, k.fundstelle].filter(Boolean).join(" "),
-      personenMuster,
-    );
+    // P1-6 / P2-c: Personenbezogene Freitexte für Ausgabe 1 inkl. Schwärzungs-Vorschau melden
+    const rawFreitext = [k.bezeichnung, k.aufgabenbeschreibung, k.fundstelle].filter(Boolean).join(" · ");
+    const freitextTreffer = findePersonenNennungenImText(rawFreitext, personenMuster);
     if (freitextTreffer.length > 0) {
+      const vorschau = bereinigeTextFuerStrukturAusgabe(k.bezeichnung, personenMuster) ?? k.bezeichnung;
       vorabPruefung.push({
         code: "PERSONENDATEN_IN_FREITEXT",
         schwere: "warnung",
         aufgabe_id: k.aufgabe_id,
         titel: `Name oder Kürzel im Freitext: ${k.bezeichnung}`,
-        detail: `In Bezeichnung/Beschreibung/Fundstelle wurden mögliche Personendaten gefunden (${freitextTreffer.slice(0, 4).join(", ")}). Ausgabe 1 schwärzt diese automatisch; bitte für sauberen Struktur-GVP sachlich formulieren.`,
+        detail: `Gefunden: ${freitextTreffer.slice(0, 4).join(", ")}. Vorschau Ausgabe 1: „${vorschau}“. Bitte für sauberen Struktur-GVP sachlich formulieren.`,
       });
     }
   }
@@ -1636,6 +1713,10 @@ export function berechneAufgabenGvpWorkspace(
     })
     .reverse();
 
+  const partnerPlanObj = plan.partner_plan_id
+    ? (abzug.planstaende.find((p) => p.plan_id === plan.partner_plan_id) ?? null)
+    : null;
+
   return {
     plan: {
       plan_id: plan.plan_id,
@@ -1646,6 +1727,7 @@ export function berechneAufgabenGvpWorkspace(
       anrechnungskontingent_ch: plan.anrechnungskontingent_ch,
       leitungszeit_ch: plan.leitungszeit_ch,
       partner_plan_id: plan.partner_plan_id,
+      partner_gilt_ab: partnerPlanObj && partnerPlanObj.gilt_ab > plan.gilt_bis ? partnerPlanObj.gilt_ab : null,
     },
     schreibgeschuetzt: plan.art === "abgeschlossen" || plan.art === "Variante",
     stichtag,
@@ -1840,6 +1922,7 @@ export function baueGvpFassungAbzug(
         rolle: t.rolle,
         detail: t.detail,
         anrechnungsstunden_ch: t.anrechnungsstunden_ch,
+        anrechnung_anteil_ch: t.anrechnung_anteil_ch,
         anrechnung_aus: t.anrechnung_aus,
         beginnt_am: t.beginnt_am,
         endet_am: t.endet_am,
@@ -1930,7 +2013,6 @@ export function erzeugeGvpAusgabeDaten(
   },
 ): GvpAusgabeDaten {
   const heuteIso = options?.heuteIso ?? lokalesDatumDe();
-  const personenMuster = profil === "struktur" ? bauePersonenTextMuster(abzug) : [];
   let snapshot: GvpFassungAbzug;
   let nachweise: GvpAusgabeDaten["nachweise"] = null;
 
@@ -1978,6 +2060,9 @@ export function erzeugeGvpAusgabeDaten(
     }
     snapshot = baueGvpFassungAbzug(abzug, planId, "Arbeitsstand", heuteIso);
   }
+
+  // N-5: Schwärzungsmuster aus aktuellem Personalbestand UND historischen Trägern der Fassung bilden!
+  const personenMuster = profil === "struktur" ? bauePersonenTextMuster(abzug, snapshot) : [];
 
   const istEntwurf = snapshot.plan_art === "Planung";
   const wasserzeichen = [
@@ -2065,7 +2150,7 @@ export function erzeugeGvpAusgabeDaten(
           }
 
           if (profil === "kollegium") {
-            // P1-5: Ausgabe 2 zeigt nur am Stichtag wirksame Zuständigkeiten (keine abgelösten Vorgänger doppelt)
+            // P1-5 / N-4: Wirksame Zuständigkeiten mit zeitanteiliger Anrechnung (bei Teilzeitraum Zeitraum sichtbar)
             return {
               aufgabe_id: a.aufgabe_id,
               bezeichnung: a.bezeichnung,
@@ -2079,8 +2164,9 @@ export function erzeugeGvpAusgabeDaten(
                 vorname: t.vorname,
                 rolle: t.rolle,
                 detail: t.detail,
+                ...(t.beginnt_am ? { beginnt_am: t.beginnt_am } : {}),
                 ...(anrechnungAngezeigt
-                  ? { anrechnungsstunden_ch: t.anrechnungsstunden_ch }
+                  ? { anrechnungsstunden_ch: t.anrechnung_anteil_ch ?? t.anrechnungsstunden_ch }
                   : {}),
               })),
               fundstelle: null,
@@ -2113,7 +2199,7 @@ export function erzeugeGvpAusgabeDaten(
               vorname: t.vorname,
               rolle: t.rolle,
               detail: t.detail,
-              anrechnungsstunden_ch: t.anrechnungsstunden_ch,
+              anrechnungsstunden_ch: t.anrechnung_anteil_ch ?? t.anrechnungsstunden_ch,
               anrechnung_aus: t.anrechnung_aus,
               beginnt_am: t.beginnt_am,
               endet_am: t.endet_am,
@@ -2136,11 +2222,12 @@ export function erzeugeGvpAusgabeDaten(
     let zweck = 0;
     for (const a of snapshot.aufgaben) {
       for (const t of a.traeger) {
-        if (t.wirksam_am_stichtag === false) continue;
+        const anteil = t.anrechnung_anteil_ch ?? (t.wirksam_am_stichtag === false ? 0 : t.anrechnungsstunden_ch);
+        if (anteil <= 0) continue;
         const topf = t.anrechnung_aus ?? a.anrechnung_aus;
-        if (topf === "Anrechnungsstunden der Schule") schule += t.anrechnungsstunden_ch;
-        else if (topf === "Leitungszeit") leitung += t.anrechnungsstunden_ch;
-        else if (topf === "zweckgebunden" || topf === "zweckgebundene Zuweisung") zweck += t.anrechnungsstunden_ch;
+        if (topf === "Anrechnungsstunden der Schule") schule += anteil;
+        else if (topf === "Leitungszeit") leitung += anteil;
+        else if (topf === "zweckgebunden" || topf === "zweckgebundene Zuweisung") zweck += anteil;
       }
     }
     toepfeZusammenfassung = {
@@ -2499,11 +2586,15 @@ export function speichereAufgabe(
           "VERSION_KONFLIKT",
         );
       }
-      // P1-3: SVWS-geführte Aufgaben im gültigen Plan dürfen nicht umbenannt, umklassifiziert oder deaktiviert werden
-      if (plan.art === "gültig" && alt.fuehrende_quelle === "SVWS") {
-        if (bezeichnung !== alt.bezeichnung || input.art !== alt.art || (alt.aktiv && !input.aktiv)) {
+      // P1-3 / N-2: SVWS-geführte Aufgaben gelten planübergreifend – sobald ein gültiger Planstand existiert,
+      // dürfen Bezeichnung, Art und Deaktivierung über KEINEN Planstand (auch keinen Planungsstand!) geändert werden.
+      if (alt.fuehrende_quelle === "SVWS") {
+        const hatGueltigenPlan =
+          plan.art === "gültig" ||
+          conn.sqlite.prepare(`SELECT 1 FROM planstand WHERE art = 'gültig' LIMIT 1`).get() !== undefined;
+        if (hatGueltigenPlan && (bezeichnung !== alt.bezeichnung || input.art !== alt.art || (alt.aktiv && !input.aktiv))) {
           throw new Fachfehler(
-            `„${alt.bezeichnung}“ wird im gültigen Planstand im SVWS geführt. Bezeichnung, Art und Aktiv-Status können nur im SVWS oder im Planungsstand geändert werden.`,
+            `„${alt.bezeichnung}“ wird im SVWS geführt (gültiger Planstand aktiv). Bezeichnung, Art und Aktiv-Status können nur im SVWS geändert werden.`,
             409,
             "SVWS_GEFUEHRT_GESPERRT",
           );
@@ -2703,12 +2794,18 @@ export function setzeAufgabeAktiv(
         "VERSION_KONFLIKT",
       );
     }
-    if (plan.art === "gültig" && alt.fuehrende_quelle === "SVWS" && !params.aktiv) {
-      throw new Fachfehler(
-        `„${alt.bezeichnung}“ wird im gültigen Planstand im SVWS geführt und kann hier nicht deaktiviert werden.`,
-        409,
-        "SVWS_GEFUEHRT_GESPERRT",
-      );
+    // N-2: Planübergreifende SVWS-Sperre (aufgabe.aktiv gilt für alle Pläne inkl. des gültigen Plans!)
+    if (alt.fuehrende_quelle === "SVWS" && !params.aktiv) {
+      const hatGueltigenPlan =
+        plan.art === "gültig" ||
+        conn.sqlite.prepare(`SELECT 1 FROM planstand WHERE art = 'gültig' LIMIT 1`).get() !== undefined;
+      if (hatGueltigenPlan) {
+        throw new Fachfehler(
+          `„${alt.bezeichnung}“ wird im SVWS geführt (gültiger Planstand aktiv) und kann hier nicht deaktiviert werden.`,
+          409,
+          "SVWS_GEFUEHRT_GESPERRT",
+        );
+      }
     }
 
     const nextVersion = alt.version + 1;
@@ -3562,14 +3659,14 @@ export function erstelleAufgabeAusPruefliste(
   if (!eintrag) {
     throw new Fachfehler(`Unbekannter Prüflisten-Schlüssel: ${params.schluessel}`, 404);
   }
-  // P2-7: Prüfen, ob bereits eine passende aktive Aufgabe existiert (Duplikatschutz)
+  // P2-7 / P2-e: Prüfen, ob bereits eine passende aktive Aufgabe existiert (nur Bezeichnung & Fundstelle, nicht Beschreibungstext!)
   const vorhandene = conn.db
     .select()
     .from(aufgabe)
     .all()
     .filter((a) => a.art !== "Unterricht" && a.aktiv);
   const bereitsVorhanden = vorhandene.find((a) => {
-    const hay = `${a.bezeichnung} ${a.fundstelle ?? ""} ${a.art} ${a.aufgabenbeschreibung ?? ""}`.toLowerCase();
+    const hay = `${a.bezeichnung} ${a.fundstelle ?? ""}`.toLowerCase();
     return eintrag.suchmuster.some((m) => hay.includes(m.toLowerCase()));
   });
   if (bereitsVorhanden) {
@@ -3615,8 +3712,8 @@ export interface GvpTabellenZeileGeparst {
   fehler: string | null;
 }
 
-/** Parst eine einzelne CSV/TSV-Zeile mit Unterstützung für Anführungszeichen und ""-Escaping (P2-9). */
-function parseTrennZeile(line: string, sep: string): string[] {
+/** Parst eine einzelne CSV/TSV-Zeile mit Unterstützung für Anführungszeichen, ""-Escaping & Fehlererkennung (P2-9, P2-f). */
+function parseTrennZeile(line: string, sep: string): { cols: string[]; unclosedQuote: boolean } {
   const cols: string[] = [];
   let cur = "";
   let inQuotes = false;
@@ -3643,7 +3740,7 @@ function parseTrennZeile(line: string, sep: string): string[] {
     }
   }
   cols.push(cur.trim());
-  return cols;
+  return { cols, unclosedQuote: inQuotes };
 }
 
 /**
@@ -3664,7 +3761,7 @@ export function parseGvpTabellenText(rawText: string): GvpTabellenZeileGeparst[]
   const out: GvpTabellenZeileGeparst[] = [];
   lines.forEach((line, idx) => {
     const sep = line.includes("\t") ? "\t" : ";";
-    const cols = parseTrennZeile(line, sep);
+    const { cols, unclosedQuote } = parseTrennZeile(line, sep);
     // Kopfzeile überspringen
     if (idx === 0 && cols[0]?.toLowerCase() === "bezeichnung") return;
 
@@ -3689,7 +3786,8 @@ export function parseGvpTabellenText(rawText: string): GvpTabellenZeileGeparst[]
     const fundstelle = cols[7] || null;
 
     let fehler: string | null = null;
-    if (!bezeichnung) fehler = "Bezeichnung fehlt.";
+    if (unclosedQuote) fehler = "Unausgeglichene Anführungszeichen in dieser Zeile.";
+    else if (!bezeichnung) fehler = "Bezeichnung fehlt.";
     else if (bezeichnung.length > 200) fehler = "Bezeichnung darf höchstens 200 Zeichen haben.";
     else if (!GVP_BEREICHE.includes(bereich as (typeof GVP_BEREICHE)[number]))
       fehler = `Unbekannter GVP-Bereich: „${bereich}“.`;
@@ -3698,6 +3796,8 @@ export function parseGvpTabellenText(rawText: string): GvpTabellenZeileGeparst[]
     else if (topf && !ERLAUBTE_ANRECHNUNG_TOEPFE.has(topf)) fehler = `Unbekannter Anrechnungstopf: „${topf}“.`;
     else if (!HERKUNFT_ARTEN.includes(herkunft as (typeof HERKUNFT_ARTEN)[number]))
       fehler = `Unbekannte Herkunft: „${herkunft}“.`;
+    else if (herkunft === "Schulprogramm")
+      fehler = "Herkunft „Schulprogramm“ erfordert ein Schulprogrammziel – bitte direkt im Aufgabenblatt anlegen.";
     else if (herkunft === "Rechtspflicht" && !fundstelle) fehler = "Bei Rechtspflicht fehlt die Fundstelle.";
 
     out.push({

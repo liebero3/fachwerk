@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import {
   aufgabe,
@@ -9,12 +10,14 @@ import {
   fach,
   fromCentihours,
   getSchemaVersion,
+  gvp_fassung,
   hasSqliteMagicBytes,
   lerngruppe,
   openFachwerkDb,
   person,
   planstand,
   restoreVerifiedBackup,
+  SCHEMA_MIGRATIONS,
   toCentihours,
   withImmediateTransaction,
   zuteilung,
@@ -186,6 +189,67 @@ describe("@fachwerk/schema", () => {
       expect(rows).toEqual([{ person_id: "P1", unterrichtsstunden_ch: 300 }]);
     } finally {
       conn.sqlite.close();
+    }
+  });
+
+  it("N-1: migriert eine alte v4-Datenbank ohne erstellt_am und mit doppelten GVP-Versionsnummern sauber nach v5", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-mig-v4-v5-"));
+    const dbPath = path.join(tmpDir, "alt-v4.sqlite");
+    const raw = new Database(dbPath);
+    try {
+      raw.pragma("foreign_keys = ON");
+      // Migrationen 1..4 ausführen, aber gvp_fassung wie in Alt-v4 (ohne erstellt_am, ohne Unique-Index, ohne Trigger) aufsetzen
+      for (const mig of SCHEMA_MIGRATIONS.filter((m) => m.version <= 4)) {
+        if (mig.run) mig.run(raw);
+        else if (mig.sql) raw.exec(mig.sql);
+      }
+      raw.exec(`
+        DROP TABLE IF EXISTS "gvp_fassung";
+        CREATE TABLE "gvp_fassung" (
+          "fassung_id" TEXT PRIMARY KEY NOT NULL,
+          "plan_id" TEXT NOT NULL REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+          "versionsnummer" TEXT NOT NULL,
+          "stand" TEXT NOT NULL,
+          "abzug_json" TEXT NOT NULL,
+          "geprueft_am" TEXT,
+          "benehmen_am" TEXT,
+          "genehmigung_am" TEXT,
+          "aktenzeichen" TEXT,
+          "bemerkung" TEXT
+        );
+      `);
+      raw
+        .prepare(
+          `INSERT INTO planstand (plan_id, halbjahr, gilt_ab, gilt_bis, art, bezeichnung, erfasst_quelle, stand)
+           VALUES ('2026/27-1', '2026/27-1', '2026-08-01', '2027-01-31', 'gültig', 'Test', 'Test', '2026-08-01')`,
+        )
+        .run();
+      raw
+        .prepare(
+          `INSERT INTO gvp_fassung (fassung_id, plan_id, versionsnummer, stand, abzug_json)
+           VALUES ('GVP_1', '2026/27-1', '2026/27-v1', '2026-09-01', '{}'),
+                  ('GVP_2', '2026/27-1', '2026/27-v1', '2026-09-02', '{}')`,
+        )
+        .run();
+      raw.pragma("user_version = 4");
+    } finally {
+      raw.close();
+    }
+
+    const migrated = openFachwerkDb(dbPath);
+    try {
+      expect(getSchemaVersion(migrated.sqlite)).toBe(5);
+      const rows = migrated.db.select().from(gvp_fassung).all();
+      expect(rows).toHaveLength(2);
+      expect(rows.every((r) => typeof r.erstellt_am === "string" && r.erstellt_am.length >= 10)).toBe(true);
+      const versions = rows.map((r) => r.versionsnummer).sort();
+      expect(versions).toEqual(["2026/27-v1", "2026/27-v1-dup-2"]);
+      expect(() =>
+        migrated.sqlite.prepare(`UPDATE gvp_fassung SET abzug_json = '{"x":1}' WHERE fassung_id = 'GVP_1'`).run(),
+      ).toThrow(/unveraenderlich/);
+    } finally {
+      migrated.sqlite.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
