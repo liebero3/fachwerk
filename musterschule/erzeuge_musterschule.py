@@ -3,10 +3,10 @@
 Synthetischer Musterschul-Datensatz für Fachwerk (Roadmap B4).
 
 Erzeugt deterministisch (Seed 42) eine vollständig erfundene, aber realitätsnahe
-NRW-Gymnasialschule („Muster-Gymnasium Nordrhein“, 4->5-zügig in Jg. 5–6,
+NRW-Gymnasialschule („Muster-Gymnasium Weststadt“, 4->5-zügig in Jg. 5–6,
 78 Lehrkräfte + 6 nichtlehrende Beschäftigte) über alle 22 Tabellen des
-Datenmodells (4. Fassung) und führt automatische Plausibilitäts-, Summen- und
-Lückenproben aus.
+Datenmodells (4. Fassung nach Review vor B5) und führt generische Integritäts-,
+Summen-, Wertebereichs- und Lückenproben aus.
 
 Verwendung:
     python3 erzeuge_musterschule.py                 # erzeugt musterschule.json
@@ -40,6 +40,8 @@ def build_dataset() -> dict:
         {
             "plan_id": "2026/27-1",
             "halbjahr": "2026/27-1",
+            "gilt_ab": "2026-08-01",
+            "gilt_bis": "2027-01-31",
             "art": "gültig",
             "basis_plan_id": None,
             "partner_plan_id": None,
@@ -48,15 +50,17 @@ def build_dataset() -> dict:
             "leitungszeit_std": 28.0,
             "stellen_soll_std": 1560.0,
             "svws_planungsabschnitt_id": None,
-            **meta("SVWS-SQLite"),
+            **meta("SVWS-Extraktor"),
         },
         {
             "plan_id": "2027/28-1",
             "halbjahr": "2027/28-1",
+            "gilt_ab": "2027-08-01",
+            "gilt_bis": "2028-01-31",
             "art": "Planung",
             "basis_plan_id": None,
             "partner_plan_id": "2027/28-2",
-            "bezeichnung": "Unterrichtsverteilung 2027/28 (1. Halbjahr)",
+            "bezeichnung": "Unterrichtsverteilung 2027/28 (1. Halbjahr, führendes Jahrespaar)",
             "anrechnungskontingent_std": 64.0,
             "leitungszeit_std": 28.0,
             "stellen_soll_std": 1595.0,
@@ -66,10 +70,27 @@ def build_dataset() -> dict:
         {
             "plan_id": "2027/28-2",
             "halbjahr": "2027/28-2",
+            "gilt_ab": "2028-02-01",
+            "gilt_bis": "2028-07-31",
             "art": "Planung",
             "basis_plan_id": None,
             "partner_plan_id": "2027/28-1",
-            "bezeichnung": "Unterrichtsverteilung 2027/28 (2. Halbjahr, Epochen-Partner)",
+            "bezeichnung": "Unterrichtsverteilung 2027/28 (2. Halbjahr, Partner im Jahrespaar)",
+            "anrechnungskontingent_std": 64.0,
+            "leitungszeit_std": 28.0,
+            "stellen_soll_std": 1595.0,
+            "svws_planungsabschnitt_id": None,
+            **meta("Schulleitung"),
+        },
+        {
+            "plan_id": "2027/28-1-V1",
+            "halbjahr": "2027/28-1",
+            "gilt_ab": "2027-08-01",
+            "gilt_bis": "2028-01-31",
+            "art": "Variante",
+            "basis_plan_id": "2027/28-1",
+            "partner_plan_id": None,
+            "bezeichnung": "Variante V1: Entlastung HOF im Mathe-LK Q1 (Konfliktlösung)",
             "anrechnungskontingent_std": 64.0,
             "leitungszeit_std": 28.0,
             "stellen_soll_std": 1595.0,
@@ -630,13 +651,16 @@ def build_dataset() -> dict:
             "abgang_sicherheit": "feststehend" if befr else None,
             **meta("Werkzeug"),
         })
-        for p_id, g_ab, g_bis in [("2026/27-1", "2026-08-01", "2027-01-31"), ("2027/28-1", "2027-08-01", "2028-01-31")]:
+        for p_id, g_ab, g_bis in [("2026/27-1", "2026-08-01", "2027-01-31"), ("2027/28-1", "2027-08-01", "2028-01-31"), ("2027/28-2", "2028-02-01", "2028-07-31")]:
+            if befr and befr < g_ab:
+                continue
+            z_art = "importiert" if (p_id == "2026/27-1" and dh == "Land") else "geplant"
             kapazitaet.append({
                 "person_id": pid, "plan_id": p_id, "gilt_ab": g_ab, "gilt_bis": g_bis,
                 "einheit": "Zeitstunden", "umfang_std": zeitstd,
                 "ermaessigung_std": 0.0, "abwesenheit_std": 0.0, "mehrleistung_std": 0.0,
                 "einsatzstatus": "nur hier tätig", "andere_schule_std": 0.0,
-                "zeilenart": "geplant", **meta("Werkzeug"),
+                "zeilenart": z_art, **meta("SVWS-Extraktor" if z_art == "importiert" else "Werkzeug"),
             })
 
     # Pflichtnachweise & Zertifikate an Beispielpersonen (inkl. bald ablaufender Fristen!)
@@ -700,7 +724,7 @@ def build_dataset() -> dict:
             voraussetzung.append({"aufgabe_id": aid, "qualifikation_id": f"Q_LB_{krz}_S2", "pflicht": True, **meta("Katalog")})
 
     # Stundentafel (typische NRW-G9-Stundentafel Sek I inkl. Epochenfächer in Jg 7-10)
-    # Format: (fach_krz, jahrgang, wochenstunden, halbjahre)
+    # Format: (fach_krz, jahrgang, wochenstunden, halbjahre [Modellwerte: beide, nur das erste, nur das zweite])
     st_rows = [
         # Deutsch, Englisch, Mathematik durchgehend 5-10
         *[("D", j, 4 if j in ("5", "6", "7", "8") else 3, "beide") for j in ("5", "6", "7", "8", "9", "10")],
@@ -711,15 +735,15 @@ def build_dataset() -> dict:
         # Naturwissenschaften (mit Chemie 7-10 à 2 Std. wie im Beispiel!)
         ("BI", "5", 2, "beide"), ("BI", "6", 2, "beide"), ("BI", "8", 2, "beide"), ("BI", "10", 2, "beide"),
         ("CH", "7", 2, "beide"), ("CH", "8", 2, "beide"), ("CH", "9", 2, "beide"), ("CH", "10", 2, "beide"),
-        ("PH", "6", 2, "nur 2. HJ"), ("PH", "7", 2, "beide"), ("PH", "8", 2, "nur 1. HJ"), ("PH", "9", 2, "beide"), ("PH", "10", 2, "beide"),
-        ("IF", "5", 2, "nur 1. HJ"), ("IF", "6", 2, "nur 2. HJ"),
+        ("PH", "6", 2, "nur das zweite"), ("PH", "7", 2, "beide"), ("PH", "8", 2, "nur das erste"), ("PH", "9", 2, "beide"), ("PH", "10", 2, "beide"),
+        ("IF", "5", 2, "nur das erste"), ("IF", "6", 2, "nur das zweite"),
         # Gesellschaftswissenschaften (teilweise epochal!)
-        ("EK", "5", 2, "beide"), ("EK", "7", 2, "nur 1. HJ"), ("EK", "9", 2, "beide"),
+        ("EK", "5", 2, "beide"), ("EK", "7", 2, "nur das erste"), ("EK", "9", 2, "beide"),
         ("GE", "6", 2, "beide"), ("GE", "8", 2, "beide"), ("GE", "10", 2, "beide"),
-        ("SW", "7", 2, "nur 2. HJ"), ("SW", "9", 2, "beide"), ("SW", "10", 2, "beide"),
+        ("SW", "7", 2, "nur das zweite"), ("SW", "9", 2, "beide"), ("SW", "10", 2, "beide"),
         # Kunst & Musik (teilweise epochal!)
-        ("KU", "5", 2, "beide"), ("KU", "7", 2, "nur 1. HJ"), ("KU", "9", 2, "beide"),
-        ("MU", "5", 2, "beide"), ("MU", "6", 2, "beide"), ("MU", "7", 2, "nur 2. HJ"), ("MU", "10", 2, "beide"),
+        ("KU", "5", 2, "beide"), ("KU", "7", 2, "nur das erste"), ("KU", "9", 2, "beide"),
+        ("MU", "5", 2, "beide"), ("MU", "6", 2, "beide"), ("MU", "7", 2, "nur das zweite"), ("MU", "10", 2, "beide"),
     ]
     for krz, jg, ws, hj in st_rows:
         stundentafel.append({
@@ -731,271 +755,289 @@ def build_dataset() -> dict:
             **meta("Schulleitung"),
         })
 
-    # 6b. Aufgaben außerhalb des Unterrichts (GVP nach BASS 21-02 Nr. 7, lose angelehnt an reale Struktur)
-    # Format: (id, bez, art, funktionsart, gvp_bereich, beschr, parent, fach_id, ziel_id, fundstelle, besetzung, soll_p, soll_v, anr, anr_aus, bes_status, qual_req, assign_list)
+    # 6b. Aufgaben außerhalb des Unterrichts (frei erfunden, gegliedert nach BASS 21-02 Nr. 7 + eigene Werkzeuggruppe Gremien)
+    # Format: (id, bez, art, funktionsart, gvp_bereich, beschr, parent, fach_id, ziel_id, fundstelle, besetzung, soll_p, soll_v, anr, anr_aus, bes_status, qual_req, asd_anr, svws_fid, fuehr_q, assign_list)
     gvp_specs = [
-        # 1.1 Schulleitung & Verwaltung (A15/A16)
-        ("A_GVP_SL", "Schulleitung (Gesamtleitung)", "Funktion", "A15/Schulleitung", "1.1 Schulleitung",
+        # 1.1 Schulleitung (BASS 21-02 Nr. 7 Nr. 1.1)
+        ("A_GVP_LEITUNG", "Schulleitung (Gesamtleitung)", "Funktion", "Schulleitungsmitglied", "1.1 Schulleitung",
          "Gesamtleitung, Personalplanung, Schulprogramm, Rechts- und Krisenverantwortung.", None, None, None,
-         "§ 59 SchulG", "Schulaufsicht", 1, 1, 14.0, "Leitungszeit", "besetzt", None, [("P_008", "Leitung", 14.0)]),
-        ("A_GVP_STV", "Ständige Vertretung und zentrale Verwaltung", "Funktion", "A15/Schulleitung", "1.1 Schulleitung",
-         "Ständige Vertretung, Schülerverwaltung/SVWS, Haushalt, Fahrten, zentrale Terminsteuerung.", "A_GVP_SL", None, None,
-         "§ 60 SchulG, § 32 ADO", "Schulaufsicht", 1, 1, 10.0, "Leitungszeit", "besetzt", None, [("P_009", "Leitung", 10.0)]),
-        ("A_GVP_VER", "Koordination Unterrichts- und Verwaltungsorganisation", "Funktion", "A15/Schulleitung", "1.1 Schulleitung",
-         "Stunden-, Vertretungs-, Raum-, Aufsichts- und Klausurplanung.", "A_GVP_SL", None, None,
-         "BASS 21-02 Nr. 5 Ziff. 3.6", "Schulaufsicht", 1, 1, 4.0, "Anrechnungsstunden der Schule", "besetzt", None, [("P_010", "Leitung", 4.0), ("P_017", "Stellvertretung", 2.0)]),
-        ("A_GVP_SVWS", "Administration SVWS / SchILD und Statistik", "organisatorische Sonderaufgabe", "A14/Beförderungsamt", "1.1 Schulleitung",
-         "Datenpflege, Zeugnisverfahren, Schulstatistik und Schnittstellen.", "A_GVP_STV", None, None,
-         "BASS 21-02 Nr. 7", "Schulleitung", 1, 1, 2.0, "Anrechnungsstunden der Schule", "besetzt", None, [("P_018", "Leitung", 2.0)]),
-        ("A_GVP_KAL", "Technische Pflege Schulkalender (NN – offen)", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "1.1 Schulleitung",
-         "Pflege bestätigter schulweiter Termine zur Unterstützung der Terminsteuerung.", "A_GVP_STV", None, None,
-         "Geschäftsverteilungsplan", "Schulleitung", 1, 0, 0.5, "Anrechnungsstunden der Schule", "offen_nn", None, []),
+         "§ 59 SchulG", "Schulaufsicht", 1, 1, 14.0, "Leitungszeit", "besetzt", None, "900", 1, "SVWS", [("P_008", "Leitung", 14.0)]),
+        ("A_GVP_STELLV", "Ständige Vertretung und zentrale Verwaltung", "Funktion", "Schulleitungsmitglied", "1.1 Schulleitung",
+         "Ständige Vertretung, Schülerverwaltung/SVWS, Haushalt, Fahrten, zentrale Terminsteuerung.", "A_GVP_LEITUNG", None, None,
+         "§ 60 SchulG, § 32 ADO", "Schulaufsicht", 1, 1, 10.0, "Leitungszeit", "besetzt", None, "900", 2, "SVWS", [("P_009", "Leitung", 10.0)]),
+        ("A_GVP_PLANUNG", "Stundenplan-, Vertretungs- und Klausurorganisation", "Funktion", "Funktionsstelle mit genehmigtem Aufgabenkatalog", "1.1 Schulleitung",
+         "Stunden-, Vertretungs-, Raum-, Aufsichts- und Klausurplanung.", "A_GVP_LEITUNG", None, None,
+         "BASS 21-02 Nr. 5, Nr. 7 Nr. 1.1", "Schulaufsicht", 1, 1, 6.0, "Anrechnungsstunden der Schule", "besetzt", None, "910", 3, "SVWS", [("P_010", "Leitung", 4.0), ("P_017", "Stellvertretung", 2.0)]),
+        ("A_GVP_SVWS", "Administration SVWS / SchILD und Schulstatistik", "organisatorische Sonderaufgabe", "Beförderungsamt", "1.1 Schulleitung",
+         "Datenpflege, Zeugnisverfahren, Schulstatistik und Schnittstellen.", "A_GVP_STELLV", None, None,
+         "BASS 21-02 Nr. 7 Nr. 1.1", "Schulleitung", 1, 1, 2.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_018", "Leitung", 2.0)]),
+        ("A_GVP_TERMIN_NN", "Technische Pflege Schulkalender (NN – offen)", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "1.1 Schulleitung",
+         "Pflege bestätigter schulweiter Termine zur Unterstützung der Terminsteuerung.", "A_GVP_STELLV", None, None,
+         "Geschäftsverteilungsplan", "Schulleitung", 1, 0, 0.5, "Anrechnungsstunden der Schule", "offen_nn", None, None, None, "Werkzeug", []),
 
-        # 1.2 Fachbereichskoordination (BASS 21-02 Nr. 7 Nr. 1.2 – alle 3 Aufgabenfelder!)
-        ("A_GVP_AF1", "Fachbereichskoordination Aufgabenfeld I (Sprachen/Künste)", "Funktion", "A15/Schulleitung", "1.2 Fachbereichskoordination",
-         "Koordination schulinterner Lehrpläne, Fachkonferenzen und Übergänge im Aufgabenfeld I.", "A_GVP_SL", None, None,
-         "BASS 21-02 Nr. 7 Nr. 1.2", "Schulaufsicht", 1, 0, 2.0, "Anrechnungsstunden der Schule", "besetzt", None, [("P_011", "Leitung", 2.0)]),
-        ("A_GVP_AF2", "Fachbereichskoordination Aufgabenfeld II (Gesellschaftswissenschaften)", "Funktion", "A14/Beförderungsamt", "1.2 Fachbereichskoordination",
-         "Koordination der Fächer im gesellschaftswissenschaftlichen Aufgabenfeld.", "A_GVP_SL", None, "Z_DEMOK",
-         "BASS 21-02 Nr. 7 Nr. 1.2", "Schulleitung", 1, 0, 1.5, "Anrechnungsstunden der Schule", "besetzt", None, [("P_019", "Leitung", 1.5)]),
-        ("A_GVP_AF3", "Fachbereichskoordination Aufgabenfeld III (MINT)", "Funktion", "A15/Schulleitung", "1.2 Fachbereichskoordination",
-         "Koordination des mathematisch-naturwissenschaftlich-technischen Aufgabenfeldes und der MINT-Schwerpunkte.", "A_GVP_SL", None, "Z_MINT",
-         "BASS 21-02 Nr. 7 Nr. 1.2", "Schulaufsicht", 1, 0, 2.0, "Anrechnungsstunden der Schule", "besetzt", None, [("P_012", "Leitung", 2.0)]),
+        # 1.2 Fachbereichskoordination (BASS 21-02 Nr. 7 Nr. 1.2 – an größeren Gymnasien auf Teilbereiche bezogen)
+        ("A_GVP_KOO_SPR", "Teilbereichskoordination Sprachen und Künste", "Funktion", "Funktionsstelle mit genehmigtem Aufgabenkatalog", "1.2 Fachbereichskoordination",
+         "Koordination schulinterner Lehrpläne, Fachkonferenzen und Übergänge in Sprachen und Künsten.", "A_GVP_LEITUNG", None, None,
+         "BASS 21-02 Nr. 7 Nr. 1.2", "Schulaufsicht", 1, 0, 2.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_011", "Leitung", 2.0)]),
+        ("A_GVP_KOO_GES", "Teilbereichskoordination Gesellschaftswissenschaften", "Funktion", "Beförderungsamt", "1.2 Fachbereichskoordination",
+         "Koordination der Fächer im gesellschaftswissenschaftlichen Teilbereich.", "A_GVP_LEITUNG", None, "Z_DEMOK",
+         "BASS 21-02 Nr. 7 Nr. 1.2", "Schulleitung", 1, 0, 1.5, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_019", "Leitung", 1.5)]),
+        ("A_GVP_KOO_MINT", "Teilbereichskoordination Mathematik und Naturwissenschaften", "Funktion", "Funktionsstelle mit genehmigtem Aufgabenkatalog", "1.2 Fachbereichskoordination",
+         "Koordination des mathematisch-naturwissenschaftlichen Teilbereichs und der MINT-Schwerpunkte.", "A_GVP_LEITUNG", None, "Z_MINT",
+         "BASS 21-02 Nr. 7 Nr. 1.2", "Schulaufsicht", 1, 0, 2.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_012", "Leitung", 2.0)]),
 
-        # 1.3 Stufenkoordinationen & Beratung
-        ("A_GVP_EKO", "Koordination Erprobungsstufe (Jg. 5–6)", "Funktion", "A15/Schulleitung", "1.3 Stufenkoordination",
-         "Aufnahme Jg. 5, Übergang Grundschule, Erprobungsstufenkonferenzen, Wahl 2. Fremdsprache.", "A_GVP_SL", None, None,
-         "§ 35 Abs. 2 ADO, BASS 21-02 Nr. 7 Nr. 1.3", "Schulaufsicht", 1, 1, 3.0, "Anrechnungsstunden der Schule", "besetzt", None, [("P_013", "Leitung", 3.0)]),
-        ("A_GVP_MKO", "Koordination Mittelstufe (Jg. 7–10)", "Funktion", "A15/Schulleitung", "1.3 Stufenkoordination",
-         "Lernstand 8, Differenzierungswahl, ZP10, Seiteneinstieg, Übergang Sek II.", "A_GVP_SL", None, None,
-         "§ 35 ADO, BASS 21-02 Nr. 7 Nr. 1.3", "Schulaufsicht", 1, 1, 3.0, "Anrechnungsstunden der Schule", "besetzt", None, [("P_014", "Leitung", 3.0), ("P_020", "Stellvertretung", 1.0)]),
-        ("A_GVP_MKO_NN", "Operative Mitarbeit Mittelstufe (NN – offen)", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "1.3 Stufenkoordination",
-         "Unterstützung wiederkehrender Mittelstufenprozesse und Dokumentation.", "A_GVP_MKO", None, None,
-         "Geschäftsverteilungsplan", "Schulleitung", 1, 0, 1.0, "Anrechnungsstunden der Schule", "offen_nn", None, []),
-        ("A_GVP_OKO", "Koordination gymnasiale Oberstufe (EF–Q2)", "Funktion", "A15/Schulleitung", "1.3 Stufenkoordination",
-         "Kurswahlen, Blockung, Laufbahnkontrolle, Zentrale Klausuren EF, Abiturorganisation.", "A_GVP_SL", None, None,
-         "§ 35 ADO, § 5 Abs. 2 APO-GOSt", "Schulaufsicht", 1, 1, 4.0, "Anrechnungsstunden der Schule", "besetzt", None, [("P_015", "Leitung", 4.0)]),
+        # 1.3 Stufenkoordinationen & Beratung (BASS 21-02 Nr. 7 Nr. 1.3)
+        ("A_GVP_STUFE_56", "Erprobungsstufenkoordination (Jg. 5–6)", "Funktion", "Funktionsstelle mit genehmigtem Aufgabenkatalog", "1.3 Stufenkoordination",
+         "Aufnahme Jg. 5, Übergang Grundschule, Erprobungsstufenkonferenzen, Wahl 2. Fremdsprache.", "A_GVP_LEITUNG", None, None,
+         "§ 35 Abs. 2 ADO, BASS 21-02 Nr. 7 Nr. 1.3", "Schulaufsicht", 1, 1, 3.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_013", "Leitung", 3.0)]),
+        ("A_GVP_STUFE_710", "Koordination Jahrgänge 7–10 (Mittelstufe)", "Funktion", "Funktionsstelle mit genehmigtem Aufgabenkatalog", "1.3 Stufenkoordination",
+         "Lernstand 8, Differenzierungswahl, ZP10, Seiteneinstieg, Übergang Sek II.", "A_GVP_LEITUNG", None, None,
+         "§ 35 ADO, BASS 21-02 Nr. 7 Nr. 1.3", "Schulaufsicht", 1, 1, 4.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_014", "Leitung", 3.0), ("P_020", "Stellvertretung", 1.0)]),
+        ("A_GVP_STUFE710_NN", "Operative Mitarbeit Jahrgänge 7–10 (NN – offen)", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "1.3 Stufenkoordination",
+         "Unterstützung wiederkehrender Mittelstufenprozesse und Dokumentation.", "A_GVP_STUFE_710", None, None,
+         "Geschäftsverteilungsplan", "Schulleitung", 1, 0, 1.0, "Anrechnungsstunden der Schule", "offen_nn", None, None, None, "Werkzeug", []),
+        ("A_GVP_STUFE_S2", "Koordination gymnasiale Oberstufe (EF–Q2)", "Funktion", "Funktionsstelle mit genehmigtem Aufgabenkatalog", "1.3 Stufenkoordination",
+         "Kurswahlen, Blockung, Laufbahnkontrolle, Zentrale Klausuren EF, Abiturorganisation.", "A_GVP_LEITUNG", None, None,
+         "§ 35 ADO, § 5 Abs. 2 APO-GOSt", "Schulaufsicht", 1, 1, 4.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_015", "Leitung", 4.0)]),
         ("A_GVP_JGL", "Jahrgangsstufenleitung / Oberstufenberatung (Team)", "Funktion", "dauerhaft übertragen", "1.3 Stufenkoordination",
-         "Laufbahnberatung und -kontrolle je Oberstufenjahrgang (EF, Q1, Q2).", "A_GVP_OKO", None, None,
-         "§ 5 Abs. 2 APO-GOSt, § 19 ADO", "Schulleitung", 6, 0, 9.0, "Anrechnungsstunden der Schule", "besetzt", None,
-         [("P_034", "Mitarbeit", 1.5), ("P_035", "Mitarbeit", 1.5), ("P_036", "Mitarbeit", 1.5), ("P_037", "Mitarbeit", 1.5), ("P_038", "Mitarbeit", 1.5), ("P_039", "Mitarbeit", 1.5)]),
+         "Laufbahnberatung und -kontrolle je Oberstufenjahrgang (EF, Q1, Q2).", "A_GVP_STUFE_S2", None, None,
+         "§ 5 Abs. 2 APO-GOSt, § 19 ADO", "Schulleitung", 6, 0, 9.0, "Anrechnungsstunden der Schule", "besetzt", None, "920", 4, "SVWS",
+         [("P_034", "Leitung", 1.5), ("P_035", "Mitarbeit", 1.5), ("P_036", "Mitarbeit", 1.5), ("P_037", "Mitarbeit", 1.5), ("P_038", "Mitarbeit", 1.5), ("P_039", "Mitarbeit", 1.5)]),
         ("A_GVP_KL", "Klassenleitung (Sekundarstufe I)", "Klassenleitung", "dauerhaft übertragen", "1.3 Stufenkoordination",
-         "Pädagogische und organisatorische Leitung einer Klasse in Sek I (Klasse steht in einsatz.detail).", "A_GVP_EKO", None, None,
-         "§ 18 ADO, § 71 SchulG", "Schulleitung", 26, 26, 0.0, None, "besetzt", None, []),
+         "Pädagogische und organisatorische Leitung einer Klasse in Sek I (Klasse steht in einsatz.detail).", "A_GVP_STUFE_56", None, None,
+         "§ 18 ADO, § 71 SchulG", "Schulleitung", 26, 26, 0.0, None, "besetzt", None, None, 5, "SVWS", []),
 
         # 1.4 Büchereien & Sammlungen
-        ("A_GVP_BIB", "Schülerbücherei und Leseförderung", "pädagogische Sonderaufgabe", "A14/Beförderungsamt", "1.4 Büchereien/Sammlungen",
-         "Bestandspflege der Schülerbücherei und Koordination der Leseförderung.", "A_GVP_SL", None, "Z_FOERD",
-         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "besetzt", None, [("P_023", "Leitung", 1.0)]),
+        ("A_GVP_BIB", "Schülerbücherei und Leseförderung", "pädagogische Sonderaufgabe", "Beförderungsamt", "1.4 Büchereien/Sammlungen",
+         "Bestandspflege der Schülerbücherei und Koordination der Leseförderung.", "A_GVP_LEITUNG", None, "Z_FOERD",
+         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_023", "Leitung", 1.0)]),
         ("A_GVP_BUCH", "Lernmittel- und Schulbuchverwaltung", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "1.4 Büchereien/Sammlungen",
-         "Bestellung, Ausgabe, Rücknahme und Bestandsführung der Schulbücher.", "A_GVP_STV", None, None,
-         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 1, 1.5, "Anrechnungsstunden der Schule", "besetzt", None, [("P_040", "Leitung", 1.5)]),
+         "Bestellung, Ausgabe, Rücknahme und Bestandsführung der Schulbücher.", "A_GVP_STELLV", None, None,
+         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 1, 1.5, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_040", "Leitung", 1.5)]),
         ("A_GVP_SAM_CH", "Sammlungsleitung Chemie", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "1.4 Büchereien/Sammlungen",
-         "Bestand, Beschaffung und sichere Organisation der Chemiesammlung.", "A_GVP_AF3", "F_CH", None,
-         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "uebergabe_laeuft", "Q_LB_CH_S1",
+         "Bestand, Beschaffung und sichere Organisation der Chemiesammlung.", "A_GVP_KOO_MINT", "F_CH", None,
+         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "uebergabe_laeuft", "Q_LB_CH_S1", None, None, "Werkzeug",
          [("P_001", "Leitung", 1.0), ("P_002", "Stellvertretung", 0.0)]),
         ("A_GVP_SAM_BI", "Sammlungsleitung Biologie", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "1.4 Büchereien/Sammlungen",
-         "Bestand und Einsatzbereitschaft der Biologiesammlung.", "A_GVP_AF3", "F_BI", None,
-         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "besetzt", "Q_LB_BI_S1",
+         "Bestand und Einsatzbereitschaft der Biologiesammlung.", "A_GVP_KOO_MINT", "F_BI", None,
+         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "besetzt", "Q_LB_BI_S1", None, None, "Werkzeug",
          [("P_066", "Leitung", 1.0)]),
         ("A_GVP_SAM_PH", "Sammlungsleitung Physik", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "1.4 Büchereien/Sammlungen",
-         "Bestand und sichere Organisation der Physiksammlung.", "A_GVP_AF3", "F_PH", None,
-         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "besetzt", "Q_LB_PH_S1",
+         "Bestand und sichere Organisation der Physiksammlung.", "A_GVP_KOO_MINT", "F_PH", None,
+         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "besetzt", "Q_LB_PH_S1", None, None, "Werkzeug",
          [("P_050", "Leitung", 1.0)]),
         ("A_GVP_SAM_KU", "Sammlungsleitung Kunst", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "1.4 Büchereien/Sammlungen",
-         "Verwaltung der Kunstsammlung und Fachräume.", "A_GVP_AF1", "F_KU", None,
-         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 0, 0.5, "Anrechnungsstunden der Schule", "besetzt", "Q_LB_KU_S1",
+         "Verwaltung der Kunstsammlung und Fachräume.", "A_GVP_KOO_SPR", "F_KU", None,
+         "BASS 21-02 Nr. 7 Nr. 1.4", "Schulleitung", 1, 0, 0.5, "Anrechnungsstunden der Schule", "besetzt", "Q_LB_KU_S1", None, None, "Werkzeug",
          [("P_043", "Leitung", 0.5)]),
 
         # 1.5 Fächerübergreifende Schwerpunkte & Pflichtfunktionen
-        ("A_GVP_STUBO", "Koordination Berufliche Orientierung (StuBo SI/SII)", "Funktion", "A14/Beförderungsamt", "1.5 Fächerübergreifende Schwerpunkte",
-         "Koordination von KAoA, Praktika, Berufs- und Studienorientierung.", "A_GVP_STV", None, None,
-         "BASS 12-21 Nr. 1, BASS 21-02 Nr. 7 Nr. 1.5", "Schulleitung", 2, 0, 2.0, "Anrechnungsstunden der Schule", "besetzt", None,
+        ("A_GVP_BO", "Koordination Berufliche Orientierung", "Funktion", "Beförderungsamt", "1.5 Fächerübergreifende Schwerpunkte",
+         "Koordination von KAoA, Praktika, Berufs- und Studienorientierung.", "A_GVP_STELLV", None, None,
+         "BASS 12-21 Nr. 1, BASS 21-02 Nr. 7 Nr. 1.5", "Schulleitung", 2, 0, 2.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug",
          [("P_024", "Leitung", 1.0), ("P_025", "Mitarbeit", 1.0)]),
         ("A_GVP_VERK", "Verkehrserziehung und Mobilitätsbildung", "pädagogische Sonderaufgabe", "dauerhaft übertragen", "1.5 Fächerübergreifende Schwerpunkte",
-         "Koordination der Verkehrserziehung und Radfahrausbildung.", "A_GVP_STV", None, None,
-         "BASS 21-02 Nr. 7 Nr. 1.5", "Schulleitung", 1, 0, 0.0, None, "besetzt", None, [("P_047", "Leitung", 0.0)]),
+         "Koordination der Verkehrserziehung und Radfahrausbildung.", "A_GVP_STELLV", None, None,
+         "BASS 21-02 Nr. 7 Nr. 1.5", "Schulleitung", 1, 0, 0.0, None, "besetzt", None, None, None, "Werkzeug", [("P_047", "Leitung", 0.0)]),
         ("A_GVP_SUCHT", "Gesundheitserziehung und Suchtprävention", "pädagogische Sonderaufgabe", "dauerhaft übertragen", "1.5 Fächerübergreifende Schwerpunkte",
-         "Vorbereitung und Durchführung von Präventionsangeboten.", "A_GVP_STV", None, None,
-         "BASS 21-02 Nr. 7 Nr. 1.5", "Schulleitung", 2, 0, 0.5, "Anrechnungsstunden der Schule", "besetzt", None,
+         "Vorbereitung und Durchführung von Präventionsangeboten.", "A_GVP_STELLV", None, None,
+         "BASS 21-02 Nr. 7 Nr. 1.5", "Schulleitung", 2, 0, 0.5, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug",
          [("P_048", "Leitung", 0.5), ("P_049", "Mitarbeit", 0.0)]),
         ("A_GVP_SICH", "Sicherheitsbeauftragte (Unfallverhütung, Brandschutz, Erste Hilfe)", "Beauftragung mit Rechtspflicht", "schriftlich bestellt", "1.5 Fächerübergreifende Schwerpunkte",
-         "Beratung der Schulleitung bei Unfallverhütung, Brandschutz, Räumungsübungen und Erster Hilfe.", "A_GVP_SL", None, None,
-         "§ 22 SGB VII, BASS 18-21 Nr. 1", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "besetzt", "Q_SICHER",
+         "Beratung der Schulleitung bei Unfallverhütung, Brandschutz, Räumungsübungen und Erster Hilfe.", "A_GVP_LEITUNG", None, None,
+         "§ 22 SGB VII, BASS 18-21 Nr. 1", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "besetzt", "Q_SICHER", "930", 6, "SVWS",
          [("P_028", "Leitung", 1.0)]),
         ("A_GVP_GEFAHR", "Beauftragung für Gefahrstoffe", "Beauftragung mit Rechtspflicht", "schriftlich bestellt", "1.5 Fächerübergreifende Schwerpunkte",
-         "Gefahrstoffverzeichnis, Sicherheitsunterweisungen und Entsorgung nach RISU-NRW.", "A_GVP_SL", None, None,
-         "RISU-NRW (BASS 18-29 Nr. 5)", "Schulleitung", 1, 0, 1.0, "Leitungszeit", "besetzt", "Q_GEFAHR",
+         "Gefahrstoffverzeichnis, Sicherheitsunterweisungen und Entsorgung nach RISU-NRW.", "A_GVP_LEITUNG", None, None,
+         "RISU-NRW (BASS 18-29 Nr. 5)", "Schulleitung", 1, 0, 1.0, "Leitungszeit", "besetzt", "Q_GEFAHR", None, None, "Werkzeug",
          [("P_001", "Leitung", 1.0)]),
         ("A_GVP_STRAHL", "Strahlenschutzbeauftragte (Physik)", "Beauftragung mit Rechtspflicht", "schriftlich bestellt", "1.5 Fächerübergreifende Schwerpunkte",
-         "Wahrnehmung der Strahlenschutzaufgaben für vorhandene Schulgeräte/-stoffe.", "A_GVP_SL", "F_PH", None,
-         "§§ 69, 70 StrlSchG, RISU-NRW", "Schulträger", 1, 1, 0.5, "Leitungszeit", "besetzt", "Q_STRAHL",
+         "Wahrnehmung der Strahlenschutzaufgaben für vorhandene Schulgeräte/-stoffe.", "A_GVP_LEITUNG", "F_PH", None,
+         "§§ 69, 70 StrlSchG, RISU-NRW", "Schulträger", 1, 1, 0.5, "Leitungszeit", "besetzt", "Q_STRAHL", None, None, "Werkzeug",
          [("P_004", "Leitung", 0.5), ("P_050", "Stellvertretung", 0.0)]),
         ("A_GVP_GLEICH", "Ansprechpartnerin für Gleichstellungsfragen", "Beauftragung mit Rechtspflicht", "schriftlich bestellt", "1.5 Fächerübergreifende Schwerpunkte",
-         "Mitwirkung in gleichstellungsrelevanten Personal- und Organisationsfragen.", "A_GVP_SL", None, None,
-         "§ 15a LGG, § 59 Abs. 5 SchulG", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "besetzt", None,
+         "Mitwirkung in gleichstellungsrelevanten Personal- und Organisationsfragen.", "A_GVP_LEITUNG", None, None,
+         "§ 15a LGG, § 59 Abs. 5 SchulG", "Schulleitung", 1, 1, 1.0, "Anrechnungsstunden der Schule", "besetzt", None, "935", 7, "SVWS",
          [("P_026", "Leitung", 1.0), ("P_027", "Stellvertretung", 0.0)]),
         ("A_GVP_ABB", "Ausbildungsbeauftragte (Vorbereitungsdienst)", "Beauftragung mit Rechtspflicht", "dauerhaft übertragen", "1.5 Fächerübergreifende Schwerpunkte",
-         "Koordination der Ausbildung von Lehramtsanwärterinnen und -anwärtern mit dem ZfsL.", "A_GVP_SL", None, None,
-         "§ 15 OVP, § 13 Abs. 7 OVP", "Schulleitung", 2, 0, 4.0, "zweckgebundene Zuweisung", "besetzt", None,
+         "Koordination der Ausbildung von Lehramtsanwärterinnen und -anwärtern mit dem ZfsL.", "A_GVP_LEITUNG", None, None,
+         "§ 15 OVP, § 13 Abs. 7 OVP", "Schulleitung", 2, 0, 4.0, "zweckgebundene Zuweisung", "besetzt", None, "940", 8, "SVWS",
          [("P_029", "Leitung", 2.0), ("P_030", "Mitarbeit", 2.0)]),
-        ("A_GVP_DIGI", "Digitalisierungsbeauftragte und IT-Koordination", "Beauftragung mit Rechtspflicht", "A14/Beförderungsamt", "1.5 Fächerübergreifende Schwerpunkte",
-         "Medienkonzept, pädagogische Digitalisierung, Geräte- und Plattformkoordination.", "A_GVP_SL", None, "Z_DIGI",
-         "BASS 12-21 Nr. 20", "Schulleitung", 1, 1, 1.0, "zweckgebundene Zuweisung", "in_ausschreibung", "Q_DIGI_Q",
+        ("A_GVP_DIGI", "Digitalisierungsbeauftragte und IT-Koordination", "Beauftragung mit Rechtspflicht", "Beförderungsamt", "1.5 Fächerübergreifende Schwerpunkte",
+         "Medienkonzept, pädagogische Digitalisierung, Geräte- und Plattformkoordination.", "A_GVP_LEITUNG", None, "Z_DIGI",
+         "BASS 12-21 Nr. 20", "Schulleitung", 1, 1, 1.0, "zweckgebundene Zuweisung", "in_ausschreibung", "Q_DIGI_Q", "960", 9, "SVWS",
          [("P_016", "Leitung", 1.0)]),
-        ("A_GVP_BERAT", "Beratungslehrkräfte und Krisenteam / Schutzkonzept", "pädagogische Sonderaufgabe", "A14/Beförderungsamt", "1.5 Fächerübergreifende Schwerpunkte",
-         "Psychosoziale Beratung, Fortschreibung Schutzkonzept, Organisation Krisenteam.", "A_GVP_STV", None, None,
-         "§ 9 Abs. 4 ADO, BASS 12-21 Nr. 4, § 42 Abs. 6 SchulG", "Schulleitung", 2, 1, 3.0, "Anrechnungsstunden der Schule", "besetzt", "Q_BERAT",
+        ("A_GVP_BERAT", "Beratungslehrkräfte und Krisenteam / Schutzkonzept", "pädagogische Sonderaufgabe", "Beförderungsamt", "1.5 Fächerübergreifende Schwerpunkte",
+         "Psychosoziale Beratung, Fortschreibung Schutzkonzept, Organisation Krisenteam.", "A_GVP_STELLV", None, None,
+         "§ 9 Abs. 4 ADO, BASS 12-21 Nr. 4, § 42 Abs. 6 SchulG", "Schulleitung", 2, 1, 3.0, "Anrechnungsstunden der Schule", "besetzt", "Q_BERAT", None, None, "Werkzeug",
          [("P_021", "Leitung", 1.5), ("P_022", "Mitarbeit", 1.5)]),
         ("A_GVP_FORTB", "Fortbildungsplanung und -koordination", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "1.5 Fächerübergreifende Schwerpunkte",
-         "Bedarfserhebung, Fortbildungsübersicht und Organisation schulinterner Fortbildungen.", "A_GVP_SL", None, None,
-         "§ 59 Abs. 6 SchulG", "Schulleitung", 1, 0, 0.5, "Anrechnungsstunden der Schule", "besetzt", None, [("P_031", "Leitung", 0.5)]),
+         "Bedarfserhebung, Fortbildungsübersicht und Organisation schulinterner Fortbildungen.", "A_GVP_LEITUNG", None, None,
+         "§ 59 Abs. 6 SchulG", "Schulleitung", 1, 0, 0.5, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_031", "Leitung", 0.5)]),
 
         # 2 Schulspezifische Schwerpunkte & Externes Personal
-        ("A_GVP_GTA", "Koordination Ganztag, Kooperationen und Veranstaltungen", "Funktion", "A15/Schulleitung", "2 Schulspezifische Schwerpunkte",
-         "Ganztagsentwicklung, externe Partner, Mensa und schulweite Veranstaltungen.", "A_GVP_SL", None, None,
-         "BASS 21-02 Nr. 7 Nr. 2", "Schulaufsicht", 1, 1, 3.0, "Anrechnungsstunden der Schule", "besetzt", None, [("P_016", "Leitung", 2.0)]),
-        ("A_GVP_GTA_NN", "Mitarbeit Ganztag (NN – offen)", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "2 Schulspezifische Schwerpunkte",
-         "Operative Unterstützung Ganztag, Partnerkommunikation und Teilnehmendenlisten.", "A_GVP_GTA", None, None,
-         "Geschäftsverteilungsplan", "Schulleitung", 1, 0, 1.0, "Anrechnungsstunden der Schule", "offen_nn", None, []),
-        ("A_GVP_INKL", "Koordination Inklusion und Nachteilsausgleiche", "pädagogische Sonderaufgabe", "A14/Beförderungsamt", "2 Schulspezifische Schwerpunkte",
-         "Fachliche Prüfung und Vorbereitung von Nachteilsausgleichen, Beratung Gemeinsames Lernen.", "A_GVP_EKO", None, "Z_FOERD",
-         "BASS 21-02 Nr. 7 Nr. 2", "Schulleitung", 1, 1, 1.5, "Anrechnungsstunden der Schule", "besetzt", None, [("P_032", "Leitung", 1.5)]),
-        ("A_GVP_SEIT", "Koordination Seiteneinsteigende und Sprachförderung", "pädagogische Sonderaufgabe", "A14/Beförderungsamt", "2 Schulspezifische Schwerpunkte",
-         "Aufnahmevorbereitung, Förderplanung und Integration von Seiteneinsteigenden.", "A_GVP_MKO", None, "Z_FOERD",
-         "BASS 21-02 Nr. 7 Nr. 2", "Schulleitung", 1, 0, 1.5, "Anrechnungsstunden der Schule", "besetzt", None, [("P_033", "Leitung", 1.5)]),
+        ("A_GVP_NACHMITTAG", "Koordination Nachmittagsangebot und Kooperationen", "pädagogische Sonderaufgabe", "Beförderungsamt", "2 Schulspezifische Schwerpunkte",
+         "Organisation außerunterrichtlicher Angebote, Kooperationen, Mensa und schulweiter Veranstaltungen.", "A_GVP_LEITUNG", None, None,
+         "BASS 21-02 Nr. 7 Nr. 2", "Schulleitung", 1, 1, 2.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_016", "Leitung", 2.0)]),
+        ("A_GVP_NACHMITTAG_NN", "Mitarbeit Nachmittagsangebot (NN – offen)", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "2 Schulspezifische Schwerpunkte",
+         "Operative Unterstützung außerunterrichtlicher Angebote und Partnerkommunikation.", "A_GVP_NACHMITTAG", None, None,
+         "Geschäftsverteilungsplan", "Schulleitung", 1, 0, 1.0, "Anrechnungsstunden der Schule", "offen_nn", None, None, None, "Werkzeug", []),
+        ("A_GVP_INKL", "Koordination Inklusion und Nachteilsausgleiche", "pädagogische Sonderaufgabe", "Beförderungsamt", "2 Schulspezifische Schwerpunkte",
+         "Fachliche Prüfung und Vorbereitung von Nachteilsausgleichen, Beratung Gemeinsames Lernen.", "A_GVP_STUFE_56", None, "Z_FOERD",
+         "BASS 21-02 Nr. 7 Nr. 2", "Schulleitung", 1, 1, 1.5, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_032", "Leitung", 1.5)]),
+        ("A_GVP_SPRACH", "Koordination Sprachförderung und Neuzugewanderte", "pädagogische Sonderaufgabe", "Beförderungsamt", "2 Schulspezifische Schwerpunkte",
+         "Aufnahmevorbereitung, Förderplanung und sprachliche Integration.", "A_GVP_STUFE_710", None, "Z_FOERD",
+         "BASS 21-02 Nr. 7 Nr. 2", "Schulleitung", 1, 0, 1.5, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_033", "Leitung", 1.5)]),
         ("A_GVP_JUFO", "Betreuung „Jugend forscht“ und MINT-Wettbewerbe", "AG", "dauerhaft übertragen", "2 Schulspezifische Schwerpunkte",
-         "Begleitung von Projektgruppen und Wettbewerbsorganisation im MINT-Bereich.", "A_GVP_AF3", "F_CH", "Z_MINT",
-         "Schulprogramm", "Schulleitung", 2, 0, 0.5, "Anrechnungsstunden der Schule", "besetzt", None, [("P_001", "Leitung", 0.5)]),
-        ("A_GVP_EVAL", "Schulweite Evaluation und Qualitätsentwicklung", "organisatorische Sonderaufgabe", "A14/Beförderungsamt", "2 Schulspezifische Schwerpunkte",
-         "Planung, Durchführung und Auswertung schulweiter Evaluationen.", "A_GVP_SL", None, "Z_DIGI",
-         "BASS 21-02 Nr. 7 Nr. 2", "Schulleitung", 1, 0, 1.0, "Anrechnungsstunden der Schule", "besetzt", None, [("P_023", "Mitarbeit", 1.0)]),
+         "Begleitung von Projektgruppen und Wettbewerbsorganisation im MINT-Bereich.", "A_GVP_KOO_MINT", "F_CH", "Z_MINT",
+         "Schulprogramm", "Schulleitung", 1, 0, 0.5, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_001", "Leitung", 0.5)]),
+        ("A_GVP_EVAL", "Schulweite Evaluation und Qualitätsentwicklung", "organisatorische Sonderaufgabe", "Beförderungsamt", "2 Schulspezifische Schwerpunkte",
+         "Planung, Durchführung und Auswertung schulweiter Evaluationen.", "A_GVP_LEITUNG", None, "Z_DIGI",
+         "BASS 21-02 Nr. 7 Nr. 2", "Schulleitung", 1, 0, 1.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_023", "Leitung", 1.0)]),
         ("A_GVP_AUST", "Koordination Schüleraustausch und Partnerschulen", "pädagogische Sonderaufgabe", "dauerhaft übertragen", "2 Schulspezifische Schwerpunkte",
-         "Organisation der internationalen Austauschprogramme.", "A_GVP_AF1", None, None,
-         "BASS 21-02 Nr. 7 Nr. 2", "Schulleitung", 1, 1, 0.5, "Anrechnungsstunden der Schule", "besetzt", None, [("P_044", "Leitung", 0.5)]),
+         "Organisation der internationalen Austauschprogramme.", "A_GVP_KOO_SPR", None, None,
+         "BASS 21-02 Nr. 7 Nr. 2", "Schulleitung", 1, 1, 0.5, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug", [("P_044", "Leitung", 0.5)]),
         ("A_GVP_HP", "Homepage-Redaktion und Öffentlichkeitsarbeit", "organisatorische Sonderaufgabe", "dauerhaft übertragen", "2 Schulspezifische Schwerpunkte",
-         "Pflege von Schulhomepage, Newsletter und Jahresdokumentation.", "A_GVP_STV", None, None,
-         "Geschäftsverteilungsplan", "Schulleitung", 2, 0, 1.0, "Anrechnungsstunden der Schule", "besetzt", None,
+         "Pflege von Schulhomepage, Newsletter und Jahresdokumentation.", "A_GVP_STELLV", None, None,
+         "Geschäftsverteilungsplan", "Schulleitung", 2, 0, 1.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug",
          [("P_045", "Leitung", 0.5), ("P_046", "Mitarbeit", 0.5)]),
         ("A_GVP_SOZ", "Schulsozialarbeit", "pädagogische Sonderaufgabe", "extern/Träger", "2 Schulspezifische Schwerpunkte",
-         "Sozialpädagogische Beratung, Prävention und Vernetzung mit Jugendhilfe.", "A_GVP_STV", None, None,
-         "Schulträger / Jugendhilfe", "Schulträger", 2, 0, 0.0, None, "besetzt", None,
-         [("P_079", "Mitarbeit", 0.0), ("P_080", "Mitarbeit", 0.0)]),
+         "Sozialpädagogische Beratung, Prävention und Vernetzung mit Jugendhilfe.", "A_GVP_STELLV", None, None,
+         "Schulträger / Jugendhilfe", "Schulträger", 2, 0, 0.0, None, "besetzt", None, None, None, "Werkzeug",
+         [("P_079", "Leitung", 0.0), ("P_080", "Mitarbeit", 0.0)]),
         ("A_GVP_SEK", "Schulsekretariat", "organisatorische Sonderaufgabe", "extern/Träger", "1.1 Schulleitung",
-         "Laufende Schulverwaltung, Schülerakten und Anlaufstelle.", "A_GVP_STV", None, None,
-         "Schulträger", "Schulträger", 2, 0, 0.0, None, "besetzt", None,
+         "Laufende Schulverwaltung, Schülerakten und Anlaufstelle.", "A_GVP_STELLV", None, None,
+         "Schulträger", "Schulträger", 2, 0, 0.0, None, "besetzt", None, None, None, "Werkzeug",
          [("P_081", "Leitung", 0.0), ("P_082", "Mitarbeit", 0.0)]),
         ("A_GVP_HM", "Hausmeisterei und Gebäudebetrieb", "organisatorische Sonderaufgabe", "extern/Träger", "1.1 Schulleitung",
-         "Gebäudebetrieb, laufende Mängelbehebung und Schließdienst.", "A_GVP_STV", None, None,
-         "Schulträger", "Schulträger", 1, 0, 0.0, None, "besetzt", None, [("P_083", "Leitung", 0.0)]),
+         "Gebäudebetrieb, laufende Mängelbehebung und Schließdienst.", "A_GVP_STELLV", None, None,
+         "Schulträger", "Schulträger", 1, 0, 0.0, None, "besetzt", None, None, None, "Werkzeug", [("P_083", "Leitung", 0.0)]),
         ("A_GVP_MPT", "Multiprofessionelles Team (Lernförderung)", "pädagogische Sonderaufgabe", "extern/Träger", "2 Schulspezifische Schwerpunkte",
          "Unterstützung im Gemeinsamen Lernen und in der Lernförderung.", "A_GVP_INKL", None, "Z_FOERD",
-         "Land NRW", "Schulleitung", 1, 0, 0.0, None, "besetzt", None, [("P_084", "Mitarbeit", 0.0)]),
+         "Land NRW", "Schulleitung", 1, 0, 0.0, None, "besetzt", None, None, None, "Werkzeug", [("P_084", "Leitung", 0.0)]),
 
-        # 3 Gremien & Wahlämter
-        ("A_GVP_LR", "Lehrerrat (4-Jahres-Wahlperiode)", "Funktion", "Wahlamt", "3 Gremien/Wahlämter",
+        # Eigene Gliederung des Werkzeugs (nicht Teil von BASS 21-02 Nr. 7): Gremien & Wahlämter
+        ("A_GVP_LR", "Lehrerrat (4-Jahres-Wahlperiode)", "Funktion", "Wahlamt", "Weitere: Gremien und Wahlämter",
          "Beteiligung und Beratung gemäß § 69 SchulG.", None, None, "Z_DEMOK",
-         "§ 69 SchulG", "Wahl durch Lehrerkonferenz", 5, 0, 2.5, "Anrechnungsstunden der Schule", "besetzt", None,
+         "§ 69 SchulG", "Wahl durch Lehrerkonferenz", 5, 0, 2.5, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug",
          [("P_002", "Mitarbeit", 0.5), ("P_051", "Leitung", 0.5), ("P_052", "Mitarbeit", 0.5), ("P_053", "Mitarbeit", 0.5), ("P_054", "Mitarbeit", 0.5)]),
-        ("A_GVP_SV", "Verbindungslehrkräfte der Schülervertretung", "Funktion", "Wahlamt", "3 Gremien/Wahlämter",
+        ("A_GVP_SV", "Verbindungslehrkräfte der Schülervertretung", "Funktion", "Wahlamt", "Weitere: Gremien und Wahlämter",
          "Beratung und Unterstützung der Schülervertretung.", None, None, "Z_DEMOK",
-         "§ 74 Abs. 7 SchulG", "Wahl durch Schülerrat", 2, 0, 1.0, "Anrechnungsstunden der Schule", "besetzt", None,
+         "§ 74 Abs. 7 SchulG", "Wahl durch Schülerrat", 2, 0, 1.0, "Anrechnungsstunden der Schule", "besetzt", None, None, None, "Werkzeug",
          [("P_056", "Leitung", 0.5), ("P_057", "Mitarbeit", 0.5)]),
-        ("A_GVP_SK", "Vertretung der Lehrkräfte in der Schulkonferenz", "Funktion", "Wahlamt", "3 Gremien/Wahlämter",
+        ("A_GVP_SK", "Vertretung der Lehrkräfte in der Schulkonferenz", "Funktion", "Wahlamt", "Weitere: Gremien und Wahlämter",
          "Gewählte Lehrkräftevertretung in der Schulkonferenz.", None, None, "Z_DEMOK",
-         "§ 68 Abs. 4, § 66 SchulG", "Wahl durch Lehrerkonferenz", 6, 0, 0.0, None, "besetzt", None,
-         [("P_058", "Mitarbeit", 0.0), ("P_059", "Mitarbeit", 0.0), ("P_060", "Mitarbeit", 0.0), ("P_061", "Mitarbeit", 0.0), ("P_062", "Mitarbeit", 0.0), ("P_063", "Mitarbeit", 0.0)]),
+         "§ 68 Abs. 4, § 66 SchulG", "Wahl durch Lehrerkonferenz", 6, 0, 0.0, None, "besetzt", None, None, None, "Werkzeug",
+         [("P_058", "Leitung", 0.0), ("P_059", "Mitarbeit", 0.0), ("P_060", "Mitarbeit", 0.0), ("P_061", "Mitarbeit", 0.0), ("P_062", "Mitarbeit", 0.0), ("P_063", "Mitarbeit", 0.0)]),
     ]
 
     einsatz = []
+    einsatz_counter = 0
+    def next_e_id() -> str:
+        nonlocal einsatz_counter
+        einsatz_counter += 1
+        return f"E_{einsatz_counter:04d}"
+
     anr_by_person = defaultdict(float)
 
     for (aid, bez, art, fart, gvp_b, beschr, parent, fid, zid, fund, bes_d,
-         sp, sv, anr_v, anr_aus, bstat, qreq, assigns) in gvp_specs:
+         sp, sv, anr_v, anr_aus, bstat, qreq, asd_anr, svws_fid, fuehr_q, assigns) in gvp_specs:
         aufgabe.append({
             "aufgabe_id": aid, "bezeichnung": bez, "art": art, "funktionsart": fart,
             "gvp_bereich": gvp_b, "aufgabenbeschreibung": beschr,
             "uebergeordnete_aufgabe_id": parent, "fach_id": fid, "stufe": None,
             "ziel_id": zid, "fundstelle": fund, "besetzung_durch": bes_d,
-            "asd_anrechnungsgrund": None, "fuehrende_quelle": "Werkzeug", "svws_funktion_id": None,
-            "aktiv": True, **meta("Schulleitung"),
+            "asd_anrechnungsgrund": asd_anr, "fuehrende_quelle": fuehr_q, "svws_funktion_id": svws_fid,
+            "aktiv": True, **meta("SVWS-Extraktor" if fuehr_q == "SVWS" else "Schulleitung"),
         })
         if qreq:
             voraussetzung.append({"aufgabe_id": aid, "qualifikation_id": qreq, "pflicht": True, **meta("Katalog")})
-        for p_id in ("2026/27-1", "2027/28-1"):
+        for p_id in ("2026/27-1", "2027/28-1", "2027/28-2"):
+            sp_p = 27 if (aid == "A_GVP_KL" and p_id.startswith("2027/28")) else sp
+            sv_p = 27 if (aid == "A_GVP_KL" and p_id.startswith("2027/28")) else sv
+            bstat_p = "in_ausschreibung" if (aid == "A_GVP_SOZ" and p_id == "2027/28-2") else bstat
+            z_art_b = "importiert" if (p_id == "2026/27-1" and fuehr_q == "SVWS") else "geplant"
             bedarf.append({
                 "aufgabe_id": aid, "plan_id": p_id, "soll_stunden": 0.0,
-                "soll_personen": sp, "soll_vertretung": sv, "besetzungsstatus": bstat,
+                "soll_personen": sp_p, "soll_vertretung": sv_p, "besetzungsstatus": bstat_p,
                 "anrechnung_vorgesehen": anr_v, "anrechnung_aus": anr_aus,
                 "herkunft": "Rechtspflicht" if "Rechtspflicht" in art or "Wahlamt" in fart else ("Schulprogramm" if zid else "Organisation"),
-                "sicherheit": "feststehend", "berechnung": None, **meta("Schulleitung"),
+                "sicherheit": "feststehend", "berechnung": None, "zeilenart": z_art_b, **meta("Schulleitung"),
             })
         endet = "2028-07-31" if aid == "A_GVP_LR" else ("2027-07-31" if fart == "Wahlamt" else None)
         for pid, rolle, anr_std in assigns:
             anr_by_person[pid] += anr_std
-            for p_id in ("2026/27-1", "2027/28-1"):
+            for p_id in ("2026/27-1", "2027/28-1", "2027/28-2"):
+                # P_079 (Schulsozialarbeit befristet bis 31.12.2027) fehlt in 2027/28-2!
+                if pid == "P_079" and p_id == "2027/28-2":
+                    continue
+                z_art_e = "importiert" if (p_id == "2026/27-1" and fuehr_q == "SVWS") else "geplant"
                 einsatz.append({
+                    "einsatz_id": next_e_id(),
                     "person_id": pid, "aufgabe_id": aid, "plan_id": p_id, "rolle": rolle,
                     "unterrichtsstunden": 0.0, "doppelbesetzung_std": 0.0,
                     "anrechnungsstunden": anr_std, "anrechnung_aus": anr_aus if anr_std > 0 else None,
                     "detail": None, "beginnt_am": "2024-08-01", "endet_am": endet,
-                    "zeilenart": "importiert" if p_id == "2026/27-1" else "geplant",
-                    **meta("Werkzeug"),
+                    "zeilenart": z_art_e,
+                    **meta("SVWS-Extraktor" if z_art_e == "importiert" else "Werkzeug"),
                 })
 
-    # 20 Fachkonferenzvorsitze (jährliches Wahlamt, je Fach eine Aufgabe!)
+    # 20 Fachkonferenzvorsitze (jährliches Wahlamt, je Fach eine Aufgabe, eigene Werkzeuggruppe!)
     for idx, (krz, bez, fg, _, _) in enumerate(faecher_spec):
         aid = f"A_FKV_{krz}"
-        parent = "A_GVP_AF1" if fg == "AF I" else ("A_GVP_AF2" if fg == "AF II" else "A_GVP_AF3")
+        parent = "A_GVP_KOO_SPR" if fg == "AF I" else ("A_GVP_KOO_GES" if fg == "AF II" else "A_GVP_KOO_MINT")
         aufgabe.append({
             "aufgabe_id": aid, "bezeichnung": f"Vorsitz der Fachkonferenz {bez}", "art": "Funktion",
-            "funktionsart": "Wahlamt", "gvp_bereich": "3 Gremien/Wahlämter",
+            "funktionsart": "Wahlamt", "gvp_bereich": "Weitere: Gremien und Wahlämter",
             "aufgabenbeschreibung": f"Einberufung und Leitung der Fachkonferenz {bez}, schulinterne Lehrpläne.",
             "uebergeordnete_aufgabe_id": parent, "fach_id": f"F_{krz}", "stufe": None,
             "ziel_id": None, "fundstelle": "§ 70 Abs. 1 SchulG", "besetzung_durch": "Wahl durch Fachkonferenz",
             "asd_anrechnungsgrund": None, "fuehrende_quelle": "Werkzeug", "svws_funktion_id": None,
             "aktiv": True, **meta("Schulleitung"),
         })
-        for p_id in ("2026/27-1", "2027/28-1"):
+        for p_id in ("2026/27-1", "2027/28-1", "2027/28-2"):
             bedarf.append({
                 "aufgabe_id": aid, "plan_id": p_id, "soll_stunden": 0.0,
                 "soll_personen": 1, "soll_vertretung": 1, "besetzungsstatus": "besetzt",
                 "anrechnung_vorgesehen": 0.0, "anrechnung_aus": None,
                 "herkunft": "Rechtspflicht", "sicherheit": "feststehend", "berechnung": None,
-                **meta("Schulleitung"),
+                "zeilenart": "geplant", **meta("Schulleitung"),
             })
         # Suche eine Lehrkraft mit diesem Fach (für Chemie explizit HOF = P_001!)
         holder = "P_001" if krz == "CH" else next(
             pid for pid, tm in teacher_meta.items() if krz in (tm["f1"], tm["f2"]) and pid not in ("P_006", "P_007")
         )
-        for p_id in ("2026/27-1", "2027/28-1"):
+        for p_id in ("2026/27-1", "2027/28-1", "2027/28-2"):
             einsatz.append({
+                "einsatz_id": next_e_id(),
                 "person_id": holder, "aufgabe_id": aid, "plan_id": p_id, "rolle": "Leitung",
                 "unterrichtsstunden": 0.0, "doppelbesetzung_std": 0.0,
                 "anrechnungsstunden": 0.0, "anrechnung_aus": None,
                 "detail": None, "beginnt_am": "2026-08-01", "endet_am": "2027-07-31",
-                "zeilenart": "importiert" if p_id == "2026/27-1" else "geplant",
-                **meta("Werkzeug"),
+                "zeilenart": "geplant", **meta("Werkzeug"),
             })
 
-    # 26 Klassenleitungen in 2026/27-1 (5×Jg5, 5×Jg6, 4×Jg7..10)
-    klassen_26 = [f"{jg}{c}" for jg, _, z, _ in jg_2627 if z for c in "abcde"[:z]]
+    # Klassenleitungen für 2026/27-1 (26 Klassen, SVWS importiert) sowie 2027/28-1/-2 (27 Klassen, geplant)
     kl_candidates = [f"P_{k:03d}" for k in range(30, 74)]
-    for idx, kl in enumerate(klassen_26):
-        lp = kl_candidates[idx % len(kl_candidates)]
-        sp = kl_candidates[(idx + 22) % len(kl_candidates)]
-        einsatz.append({
-            "person_id": lp, "aufgabe_id": "A_GVP_KL", "plan_id": "2026/27-1", "rolle": "Leitung",
-            "unterrichtsstunden": 0.0, "doppelbesetzung_std": 0.0, "anrechnungsstunden": 0.0,
-            "anrechnung_aus": None, "detail": kl, "beginnt_am": "2026-08-01", "endet_am": None,
-            "zeilenart": "importiert", **meta("SVWS-SQLite"),
-        })
-        einsatz.append({
-            "person_id": sp, "aufgabe_id": "A_GVP_KL", "plan_id": "2026/27-1", "rolle": "Stellvertretung",
-            "unterrichtsstunden": 0.0, "doppelbesetzung_std": 0.0, "anrechnungsstunden": 0.0,
-            "anrechnung_aus": None, "detail": kl, "beginnt_am": "2026-08-01", "endet_am": None,
-            "zeilenart": "importiert", **meta("SVWS-SQLite"),
-        })
+    for p_id, jg_src, z_art_kl in [("2026/27-1", jg_2627, "importiert"), ("2027/28-1", jg_2728, "geplant"), ("2027/28-2", jg_2728, "geplant")]:
+        klassen_list = [f"{jg}{c}" for jg, _, z, _ in jg_src if z for c in "abcde"[:z]]
+        for idx, kl in enumerate(klassen_list):
+            lp = kl_candidates[idx % len(kl_candidates)]
+            sp = kl_candidates[(idx + 22) % len(kl_candidates)]
+            einsatz.append({
+                "einsatz_id": next_e_id(),
+                "person_id": lp, "aufgabe_id": "A_GVP_KL", "plan_id": p_id, "rolle": "Leitung",
+                "unterrichtsstunden": 0.0, "doppelbesetzung_std": 0.0, "anrechnungsstunden": 0.0,
+                "anrechnung_aus": None, "detail": kl, "beginnt_am": "2026-08-01" if p_id == "2026/27-1" else "2027-08-01",
+                "endet_am": None, "zeilenart": z_art_kl, **meta("SVWS-Extraktor" if z_art_kl == "importiert" else "Schulleitung"),
+            })
+            einsatz.append({
+                "einsatz_id": next_e_id(),
+                "person_id": sp, "aufgabe_id": "A_GVP_KL", "plan_id": p_id, "rolle": "Stellvertretung",
+                "unterrichtsstunden": 0.0, "doppelbesetzung_std": 0.0, "anrechnungsstunden": 0.0,
+                "anrechnung_aus": None, "detail": kl, "beginnt_am": "2026-08-01" if p_id == "2026/27-1" else "2027-08-01",
+                "endet_am": None, "zeilenart": z_art_kl, **meta("SVWS-Extraktor" if z_art_kl == "importiert" else "Schulleitung"),
+            })
 
     # ------------------------------------------------------------------
     # 7. Lerngruppen, Zuteilungen & Unterrichts-Bedarf (2026/27-1 & 2027/28)
@@ -1011,15 +1053,17 @@ def build_dataset() -> dict:
         lg_counter += 1
         return f"LG_{lg_counter:04d}"
 
-    # 7a. Alle Sek-I-Klassenverband-Lerngruppen aus Stundentafel für 2026/27-1 und 2027/28-1/-2
-    def generate_s1_groups(plan_id: str, jg_list: list, zeilenart: str) -> list:
+    # 7a. Alle Sek-I-Klassenverband-Lerngruppen aus Stundentafel
+    # Gültiger Plan (2026/27-1): nur im 1. HJ aktive Gruppen.
+    # Planungs-Jahrespaar (2027/28-1 <-> 2027/28-2): jede geplante Lerngruppe hängt genau EINMAL am führenden Planstand 2027/28-1 mit gilt_in!
+    gilt_map = {"beide": "beide", "nur das erste": "nur 1. HJ", "nur das zweite": "nur 2. HJ"}
+
+    def generate_s1_groups(plan_id: str, jg_list: list, zeilenart: str, full_year_pair: bool = False) -> list:
         groups = []
-        hj_num = "1" if plan_id.endswith("-1") else "2"
         z_map = {jg: z for jg, _, z, _ in jg_list if z}
         for krz, jg, ws, hj in st_rows:
-            if hj == "nur 1. HJ" and hj_num == "2":
-                continue
-            if hj == "nur 2. HJ" and hj_num == "1":
+            gilt = gilt_map[hj]
+            if not full_year_pair and gilt == "nur 2. HJ":
                 continue
             for c in "abcde"[:z_map[jg]]:
                 lg = {
@@ -1031,15 +1075,15 @@ def build_dataset() -> dict:
                     "kursart": "Klassenverband",
                     "wochenstunden": float(ws),
                     "schuelerzahl": 27,
-                    "epoche_halbjahr": hj,
+                    "gilt_in": gilt,
                     "kooperation": "nein",
                     "kooperationsschule": None,
                     "schiene": None,
                     "vorgaenger_id": None,
                     "basis_lerngruppe_id": None,
                     "zeilenart": zeilenart,
-                    "svws_lerngruppe_id": None,
-                    **meta("SVWS-SQLite" if zeilenart == "importiert" else "Schulleitung"),
+                    "svws_lerngruppe_id": f"SVWS_{plan_id}_{krz}_{jg}{c}" if zeilenart == "importiert" else None,
+                    **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
                 }
                 groups.append(lg)
         # Sek-I-Kurse: 2. Fremdsprache (F/L ab Jg 7), Religion/PP (5-10), WP II (9-10: S/IF/BI)
@@ -1050,10 +1094,11 @@ def build_dataset() -> dict:
                     groups.append({
                         "lerngruppe_id": next_lg_id(), "plan_id": plan_id, "aufgabe_id": f"A_U_{krz}_S1",
                         "jahrgang": jg, "bezeichnung": f"{jg} {krz}{k}", "kursart": "Wahlpflichtkurs",
-                        "wochenstunden": float(ws), "schuelerzahl": 23, "epoche_halbjahr": "beide",
+                        "wochenstunden": float(ws), "schuelerzahl": 23, "gilt_in": "beide",
                         "kooperation": "nein", "kooperationsschule": None, "schiene": f"FS2-{jg}",
                         "vorgaenger_id": None, "basis_lerngruppe_id": None, "zeilenart": zeilenart,
-                        "svws_lerngruppe_id": None, **meta("SVWS-SQLite" if zeilenart == "importiert" else "Schulleitung"),
+                        "svws_lerngruppe_id": f"SVWS_{plan_id}_{krz}_{jg}K{k}" if zeilenart == "importiert" else None,
+                        **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
                     })
         for jg in ("5", "6", "7", "8", "9", "10"):
             z = z_map[jg]
@@ -1062,10 +1107,11 @@ def build_dataset() -> dict:
                     groups.append({
                         "lerngruppe_id": next_lg_id(), "plan_id": plan_id, "aufgabe_id": f"A_U_{krz}_S1",
                         "jahrgang": jg, "bezeichnung": f"{jg} {krz}{k}", "kursart": "Wahlpflichtkurs",
-                        "wochenstunden": 2.0, "schuelerzahl": 22, "epoche_halbjahr": "beide",
+                        "wochenstunden": 2.0, "schuelerzahl": 22, "gilt_in": "beide",
                         "kooperation": "nein", "kooperationsschule": None, "schiene": f"REL-{jg}",
                         "vorgaenger_id": None, "basis_lerngruppe_id": None, "zeilenart": zeilenart,
-                        "svws_lerngruppe_id": None, **meta("SVWS-SQLite" if zeilenart == "importiert" else "Schulleitung"),
+                        "svws_lerngruppe_id": f"SVWS_{plan_id}_{krz}_{jg}K{k}" if zeilenart == "importiert" else None,
+                        **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
                     })
         for jg in ("9", "10"):
             for krz, n_k, ws in [("S", 2, 3.0), ("IF", 2, 3.0), ("BI", 1, 3.0)]:
@@ -1073,10 +1119,11 @@ def build_dataset() -> dict:
                     groups.append({
                         "lerngruppe_id": next_lg_id(), "plan_id": plan_id, "aufgabe_id": f"A_U_{krz}_S1",
                         "jahrgang": jg, "bezeichnung": f"{jg} WP-{krz}-K{k}", "kursart": "Wahlpflichtkurs",
-                        "wochenstunden": ws, "schuelerzahl": 22, "epoche_halbjahr": "beide",
+                        "wochenstunden": ws, "schuelerzahl": 22, "gilt_in": "beide",
                         "kooperation": "nein", "kooperationsschule": None, "schiene": f"WP2-{jg}",
                         "vorgaenger_id": None, "basis_lerngruppe_id": None, "zeilenart": zeilenart,
-                        "svws_lerngruppe_id": None, **meta("SVWS-SQLite" if zeilenart == "importiert" else "Schulleitung"),
+                        "svws_lerngruppe_id": f"SVWS_{plan_id}_WP_{krz}_{jg}K{k}" if zeilenart == "importiert" else None,
+                        **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
                     })
         # Ergänzungs-/Förderstunden Sek I (Jg. 5–7 in D, M, E)
         for jg in ("5", "6", "7"):
@@ -1085,10 +1132,11 @@ def build_dataset() -> dict:
                     groups.append({
                         "lerngruppe_id": next_lg_id(), "plan_id": plan_id, "aufgabe_id": f"A_U_{krz}_S1",
                         "jahrgang": jg, "bezeichnung": f"{jg} Fö-{krz}{k}", "kursart": "Förderkurs",
-                        "wochenstunden": 2.0, "schuelerzahl": 12, "epoche_halbjahr": "beide",
+                        "wochenstunden": 2.0, "schuelerzahl": 12, "gilt_in": "beide",
                         "kooperation": "nein", "kooperationsschule": None, "schiene": f"FOE-{jg}",
                         "vorgaenger_id": None, "basis_lerngruppe_id": None, "zeilenart": zeilenart,
-                        "svws_lerngruppe_id": None, **meta("SVWS-SQLite" if zeilenart == "importiert" else "Schulleitung"),
+                        "svws_lerngruppe_id": f"SVWS_{plan_id}_FOE_{krz}_{jg}K{k}" if zeilenart == "importiert" else None,
+                        **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
                     })
         return groups
 
@@ -1143,21 +1191,58 @@ def build_dataset() -> dict:
                     "lerngruppe_id": next_lg_id(), "plan_id": plan_id, "aufgabe_id": f"A_U_{krz}_S2",
                     "jahrgang": jg, "bezeichnung": f"{jg} {short}{k}" + (" (Koop)" if koop != "nein" else ""),
                     "kursart": kart, "wochenstunden": ws, "schuelerzahl": sus,
-                    "epoche_halbjahr": "beide", "kooperation": koop,
-                    "kooperationsschule": "Partnerschule Nord" if koop != "nein" else None,
+                    "gilt_in": "beide", "kooperation": koop,
+                    "kooperationsschule": "Partnerschule Ost" if koop != "nein" else None,
                     "schiene": f"{jg}-B{k}", "vorgaenger_id": None, "basis_lerngruppe_id": None,
-                    "zeilenart": zeilenart, "svws_lerngruppe_id": None,
-                    **meta("SVWS-SQLite" if zeilenart == "importiert" else "Schulleitung"),
+                    "zeilenart": zeilenart,
+                    "svws_lerngruppe_id": f"SVWS_{plan_id}_{krz}_{jg}_{short}{k}" if zeilenart == "importiert" else None,
+                    **meta("SVWS-Extraktor" if zeilenart == "importiert" else "Schulleitung"),
                 })
         return groups
 
-    lg_26 = generate_s1_groups("2026/27-1", jg_2627, "importiert") + generate_s2_groups("2026/27-1", "importiert")
-    lg_27_1 = generate_s1_groups("2027/28-1", jg_2728, "geplant") + generate_s2_groups("2027/28-1", "geplant")
-    lg_27_2 = generate_s1_groups("2027/28-2", jg_2728, "geplant") + generate_s2_groups("2027/28-2", "geplant")
-    lerngruppe.extend(lg_26 + lg_27_1 + lg_27_2)
+    lg_26 = generate_s1_groups("2026/27-1", jg_2627, "importiert", full_year_pair=False) + generate_s2_groups("2026/27-1", "importiert")
+    # Planungs-Jahrespaar 2027/28: alle geplanten Gruppen hängen einmalig an 2027/28-1 mit gilt_in!
+    lg_27_pair = generate_s1_groups("2027/28-1", jg_2728, "geplant", full_year_pair=True) + generate_s2_groups("2027/28-1", "geplant")
 
-    # 7c. Unterrichts-Bedarf exakt aus den Lerngruppen summieren (exkl. Partnerschul-Koop!)
-    for p_id, lgs in [("2026/27-1", lg_26), ("2027/28-1", lg_27_1), ("2027/28-2", lg_27_2)]:
+    # Vorjahresbezug (vorgaenger_id) zwischen 2026/27-1 und 2027/28-1 setzen (aufrückende Klassen 5->6..9->10 sowie Q1->Q2 Kurse!)
+    lg26_lookup_kl = {
+        (g["aufgabe_id"], g["bezeichnung"]): g["lerngruppe_id"]
+        for g in lg_26 if g["kursart"] == "Klassenverband"
+    }
+    lg26_lookup_q1 = {
+        (g["aufgabe_id"], g["kursart"], g["bezeichnung"].replace("Q1 ", "")): g["lerngruppe_id"]
+        for g in lg_26 if g["jahrgang"] == "Q1"
+    }
+    for g in lg_27_pair:
+        if g["kursart"] == "Klassenverband" and g["jahrgang"] in ("6", "7", "8", "9", "10"):
+            prev_jg = str(int(g["jahrgang"]) - 1)
+            prev_bez = prev_jg + g["bezeichnung"][len(g["jahrgang"]):]
+            g["vorgaenger_id"] = lg26_lookup_kl.get((g["aufgabe_id"], prev_bez))
+        elif g["jahrgang"] == "Q2" and g["kursart"] in ("Leistungskurs", "Grundkurs"):
+            suffix = g["bezeichnung"].replace("Q2 ", "")
+            g["vorgaenger_id"] = lg26_lookup_q1.get((g["aufgabe_id"], g["kursart"], suffix))
+
+    # Variante 2027/28-1-V1: Kopie der Chemie- und Mathe-Lerngruppen (mit basis_lerngruppe_id!) zur Konfliktlösung HOF
+    lg_27_v1 = []
+    v1_map = {}
+    for g in lg_27_pair:
+        if g["aufgabe_id"] in ("A_U_CH_S1", "A_U_CH_S2", "A_U_M_S2"):
+            g_copy = dict(g)
+            g_copy["lerngruppe_id"] = next_lg_id()
+            g_copy["plan_id"] = "2027/28-1-V1"
+            g_copy["basis_lerngruppe_id"] = g["lerngruppe_id"]
+            lg_27_v1.append(g_copy)
+            v1_map[g["lerngruppe_id"]] = g_copy["lerngruppe_id"]
+
+    lerngruppe.extend(lg_26 + lg_27_pair + lg_27_v1)
+
+    # 7c. Unterrichts-Bedarf je Halbjahr exakt aus den Lerngruppen (nach gilt_in, exkl. Partnerschul-Koop!)
+    bedarf_plans = [
+        ("2026/27-1", [g for g in lg_26 if g["gilt_in"] in ("beide", "nur 1. HJ")], "importiert"),
+        ("2027/28-1", [g for g in lg_27_pair if g["gilt_in"] in ("beide", "nur 1. HJ")], "geplant"),
+        ("2027/28-2", [g for g in lg_27_pair if g["gilt_in"] in ("beide", "nur 2. HJ")], "geplant"),
+    ]
+    for p_id, lgs, z_art_b in bedarf_plans:
         by_aufg = defaultdict(float)
         cnt_aufg = Counter()
         for lg in lgs:
@@ -1173,10 +1258,11 @@ def build_dataset() -> dict:
                 "herkunft": "Stundentafel",
                 "sicherheit": "feststehend" if p_id == "2026/27-1" else "berechnet",
                 "berechnung": f"Summe aus {cnt_aufg[aid]} eigenen Lerngruppen ({std:.0f} Std.)",
-                **meta("SVWS-SQLite" if p_id == "2026/27-1" else "Schulleitung"),
+                "zeilenart": z_art_b,
+                **meta("SVWS-Extraktor" if z_art_b == "importiert" else "Schulleitung"),
             })
 
-    # 7d. Zuteilung 2026/27-1 (Ist-Stand) – Chemie exakt wie im Beispiel, Rest ausgeglichen nach Lehrbefähigung
+    # 7d. Zuteilung 2026/27-1 (Ist-Stand, zeilenart=importiert) – Unterrichts-einsatz wird als Sicht abgeleitet!
     load_26 = defaultdict(float)
     def remaining_soll(pid: str) -> float:
         return teacher_meta[pid]["avail26"] - anr_by_person[pid] - load_26[pid]
@@ -1192,18 +1278,21 @@ def build_dataset() -> dict:
     ch_s2_gks = [g for g in ch_s2_26 if g["kursart"] == "Grundkurs"]
     for g in ch_s2_lks + ch_s2_gks[:2]:
         zuteilung.append({"lerngruppe_id": g["lerngruppe_id"], "person_id": "P_001", "ebene": "Entscheidung der Schulleitung",
-                          "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False, **meta("SVWS-SQLite")})
+                          "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False,
+                          "zeilenart": "importiert", **meta("SVWS-Extraktor")})
         load_26["P_001"] += g["wochenstunden"]
     for g in ch_s2_gks[2:]:
         zuteilung.append({"lerngruppe_id": g["lerngruppe_id"], "person_id": "P_002", "ebene": "Entscheidung der Schulleitung",
-                          "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False, **meta("SVWS-SQLite")})
+                          "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False,
+                          "zeilenart": "importiert", **meta("SVWS-Extraktor")})
         load_26["P_002"] += g["wochenstunden"]
 
     # Sek I (16 Klassen à 2 Std. = 32): DEM 7 Klassen (14), NOW 7 Klassen (14), YIL 2 Klassen (4, fachfremd!)
     for idx, g in enumerate(ch_s1_26):
         pid = "P_002" if idx < 7 else ("P_003" if idx < 14 else "P_004")
         zuteilung.append({"lerngruppe_id": g["lerngruppe_id"], "person_id": pid, "ebene": "Entscheidung der Schulleitung",
-                          "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False, **meta("SVWS-SQLite")})
+                          "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False,
+                          "zeilenart": "importiert", **meta("SVWS-Extraktor")})
         load_26[pid] += g["wochenstunden"]
 
     # Alle übrigen Lerngruppen 2026/27-1 zuweisen (bevorzugt mit Lehrbefähigung & freier Kapazität)
@@ -1212,12 +1301,10 @@ def build_dataset() -> dict:
         if g["lerngruppe_id"] in assigned_26_ids or g["kooperation"] == "Kurs an Partnerschule":
             continue
         f_krz = g["aufgabe_id"].split("_")[2]
-        # Qualifizierte Lehrkräfte mit aktivem Einsatz im 1. HJ (P_007 abwesend wegen Elternzeit)
         cands = [
             pid for pid, tm in teacher_meta.items()
             if f_krz in (tm["f1"], tm["f2"]) and tm["avail26"] > 0 and pid != "P_007"
         ]
-        # Bei Informatik Sek I auch Zertifikatskurs P_051 zulassen
         if f_krz == "IF" and g["aufgabe_id"].endswith("_S1") and "P_051" not in cands:
             cands.append("P_051")
         cands.sort(key=lambda p: remaining_soll(p), reverse=True)
@@ -1226,7 +1313,7 @@ def build_dataset() -> dict:
             "lerngruppe_id": g["lerngruppe_id"], "person_id": chosen,
             "ebene": "Entscheidung der Schulleitung",
             "wochenstunden": g["wochenstunden"], "deputat_stunden": g["wochenstunden"],
-            "doppelbesetzung": False, **meta("SVWS-SQLite"),
+            "doppelbesetzung": False, "zeilenart": "importiert", **meta("SVWS-Extraktor"),
         })
         load_26[chosen] += g["wochenstunden"]
 
@@ -1235,38 +1322,25 @@ def build_dataset() -> dict:
     zuteilung.append({
         "lerngruppe_id": m_5a["lerngruppe_id"], "person_id": "P_060",
         "ebene": "Entscheidung der Schulleitung", "wochenstunden": 2.0, "deputat_stunden": 2.0,
-        "doppelbesetzung": True, **meta("SVWS-SQLite"),
+        "doppelbesetzung": True, "zeilenart": "importiert", **meta("SVWS-Extraktor"),
     })
 
-    # Unterrichts-Einsätze 2026/27-1 exakt aus Zuteilung summieren
-    u_sum = defaultdict(lambda: [0.0, 0.0])  # (pid, aufgabe_id) -> [std, dopp]
-    lg_by_id = {g["lerngruppe_id"]: g for g in lerngruppe}
-    for z in zuteilung:
-        g = lg_by_id[z["lerngruppe_id"]]
-        if g["plan_id"] != "2026/27-1" or z["ebene"] != "Entscheidung der Schulleitung":
-            continue
-        key = (z["person_id"], g["aufgabe_id"])
-        if z["doppelbesetzung"]:
-            u_sum[key][1] += z["deputat_stunden"]
-        else:
-            u_sum[key][0] += z["deputat_stunden"]
-    for (pid, aid), (ustd, dstd) in sorted(u_sum.items()):
-        einsatz.append({
-            "person_id": pid, "aufgabe_id": aid, "plan_id": "2026/27-1", "rolle": "Mitarbeit",
-            "unterrichtsstunden": ustd, "doppelbesetzung_std": dstd,
-            "anrechnungsstunden": 0.0, "anrechnung_aus": None, "detail": None,
-            "beginnt_am": "2026-08-01", "endet_am": None, "zeilenart": "importiert",
-            **meta("SVWS-SQLite"),
-        })
+    # Hinweis: einsatz für art='Unterricht' wird im Modell als berechnete Sicht (v_einsatz_unterricht)
+    # aus zuteilung (ebene='Entscheidung der Schulleitung') abgeleitet und nicht redundant gespeichert.
 
     # 7e. Planstand 2027/28-1: Demonstration der 3 UV-Ebenen (Vorbelegung SL, Vorschlag FS, Entscheidung SL)
-    # für Chemie & Mathematik (inkl. gezieltem Konflikt bei HOF & 1 offener Lerngruppe für die Vorführung!)
+    # fachschaftsstatus passt exakt zu den vorhandenen Zuteilungszeilen!
     for krz, _, _, _, _ in faecher_spec:
-        st = "vorschlag_eingereicht" if krz in ("CH", "M", "BI", "PH", "D", "E") else ("entschieden" if krz in ("SP", "GE") else "offen")
+        if krz in ("CH", "M"):
+            st = "vorschlag_eingereicht"
+        elif krz in ("D", "E", "BI", "PH", "SP", "GE"):
+            st = "vorlage_ausgegeben"
+        else:
+            st = "offen"
         fachschaftsstatus.append({
             "plan_id": "2027/28-1", "fach_id": f"F_{krz}", "status": st,
-            "eingereicht_am": "2027-04-20" if st != "offen" else None,
-            "quelle_formular": f"UV-2027-28_{krz}_Ruecklauf.xlsx" if st != "offen" else None,
+            "eingereicht_am": "2027-04-20" if st == "vorschlag_eingereicht" else None,
+            "quelle_formular": f"UV-2027-28_{krz}_Ruecklauf.xlsx" if st == "vorschlag_eingereicht" else None,
             **meta("Schulleitung"),
         })
 
@@ -1278,19 +1352,19 @@ def build_dataset() -> dict:
         })
 
     # Chemie 2027/28-1 (17 Klassen Sek I = 34 Std., 6 Kurse Sek II = 22 Std., zusammen 56 Std.; P_007 kehrt aus Elternzeit mit 8 Std. Chemie zurück!)
-    ch_s2_27 = [g for g in lg_27_1 if g["aufgabe_id"] == "A_U_CH_S2"]
-    ch_s1_27 = [g for g in lg_27_1 if g["aufgabe_id"] == "A_U_CH_S1"]
+    ch_s2_27 = [g for g in lg_27_pair if g["aufgabe_id"] == "A_U_CH_S2"]
+    ch_s1_27 = [g for g in lg_27_pair if g["aufgabe_id"] == "A_U_CH_S1"]
     q2_lk = next(g for g in ch_s2_27 if g["jahrgang"] == "Q2" and g["kursart"] == "Leistungskurs")
     q1_lk = next(g for g in ch_s2_27 if g["jahrgang"] == "Q1" and g["kursart"] == "Leistungskurs")
     q1_gk = next(g for g in ch_s2_27 if g["jahrgang"] == "Q1" and g["kursart"] == "Grundkurs")
     q2_gk = next(g for g in ch_s2_27 if g["jahrgang"] == "Q2" and g["kursart"] == "Grundkurs")
     ef_gks = [g for g in ch_s2_27 if g["jahrgang"] == "EF"]
 
-    # Vorbelegung SL: HOF führt Q2 LK weiter (Kontinuität!)
+    # Vorbelegung SL: HOF führt Q2 LK weiter (Kontinuität, mit vorgaenger_id auf Q1 LK 2026/27!)
     zuteilung.append({
         "lerngruppe_id": q2_lk["lerngruppe_id"], "person_id": "P_001",
         "ebene": "Vorbelegung der Schulleitung", "wochenstunden": 5.0, "deputat_stunden": 5.0,
-        "doppelbesetzung": False, **meta("Schulleitung"),
+        "doppelbesetzung": False, "zeilenart": "geplant", **meta("Schulleitung"),
     })
     # Vorschlag Fachschaft Chemie (56 Std.: HOF 18, DEM 16, NOW 14, P_007 8 nach Rückkehr aus Elternzeit!)
     ch_27_plan = [
@@ -1304,55 +1378,70 @@ def build_dataset() -> dict:
         zuteilung.append({
             "lerngruppe_id": g["lerngruppe_id"], "person_id": pid,
             "ebene": "Vorschlag der Fachschaft", "wochenstunden": g["wochenstunden"],
-            "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False, **meta("Formular-Import"),
+            "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False,
+            "zeilenart": "geplant", **meta("Formular-Import"),
         })
 
     # Bewusster Abgleichskonflikt in Mathematik 2027/28-1: Fachschaft Mathe plant HOF (P_001) mit 5 Std. ein -> Summe 23 vs. Soll 21,5!
-    ma_q1_lk_27 = next(g for g in lg_27_1 if g["aufgabe_id"] == "A_U_M_S2" and g["jahrgang"] == "Q1" and g["kursart"] == "Leistungskurs")
+    ma_q1_lk_27 = next(g for g in lg_27_pair if g["aufgabe_id"] == "A_U_M_S2" and g["jahrgang"] == "Q1" and g["kursart"] == "Leistungskurs")
     zuteilung.append({
         "lerngruppe_id": ma_q1_lk_27["lerngruppe_id"], "person_id": "P_001",
         "ebene": "Vorschlag der Fachschaft", "wochenstunden": 5.0, "deputat_stunden": 5.0,
-        "doppelbesetzung": False, **meta("Formular-Import"),
+        "doppelbesetzung": False, "zeilenart": "geplant", **meta("Formular-Import"),
+    })
+
+    # Variante 2027/28-1-V1: Konfliktlösung durch Entscheidung SL (Chemie unverändert, Mathe Q1 LK geht an P_041 statt HOF -> HOF = 18,0 Std.!)
+    for g, pid in ch_27_plan:
+        zuteilung.append({
+            "lerngruppe_id": v1_map[g["lerngruppe_id"]], "person_id": pid,
+            "ebene": "Entscheidung der Schulleitung", "wochenstunden": g["wochenstunden"],
+            "deputat_stunden": g["wochenstunden"], "doppelbesetzung": False,
+            "zeilenart": "geplant", **meta("Schulleitung"),
+        })
+    zuteilung.append({
+        "lerngruppe_id": v1_map[ma_q1_lk_27["lerngruppe_id"]], "person_id": "P_041",
+        "ebene": "Entscheidung der Schulleitung", "wochenstunden": 5.0, "deputat_stunden": 5.0,
+        "doppelbesetzung": False, "zeilenart": "geplant", **meta("Schulleitung"),
     })
 
     # ------------------------------------------------------------------
     # 8. Freiwillige Wünsche (Klasse 2) & Gemeinsame Vereinbarungen (Klasse 3)
     # ------------------------------------------------------------------
     wunsch = [
-        {"wunsch_id": "W_001", "person_id": "P_001", "fach_id": "F_CH", "aufgabe_id": None, "lerngruppe_id": None, "qualifikation_id": None,
-         "richtung": "weiterführen", "jahrgang": None, "stunden_von": 16.0, "stunden_bis": 20.0, "ab_halbjahr": "2027/28-1",
+        {"wunsch_id": "W_001", "person_id": "P_001", "fach_id": None, "aufgabe_id": None, "lerngruppe_id": q2_lk["lerngruppe_id"], "qualifikation_id": None,
+         "richtung": "weiterführen", "stufe": "Sek II", "jahrgang": "Q2", "stunden_von": 16.0, "stunden_bis": 20.0, "ab_halbjahr": "2027/28-1",
          "text": "Laufenden LK in die Q2 weiterführen", "erfasst_am": "2027-02-18", "verfaellt_am": "2028-02-18",
          "sichtbar_fuer": "auch die eigene Fachschaft", **meta("Selbstauskunft")},
         {"wunsch_id": "W_002", "person_id": "P_001", "fach_id": None, "aufgabe_id": "A_GVP_SAM_CH", "lerngruppe_id": None, "qualifikation_id": None,
-         "richtung": "abgeben", "jahrgang": None, "stunden_von": None, "stunden_bis": None, "ab_halbjahr": "2027/28-1",
+         "richtung": "abgeben", "stufe": None, "jahrgang": None, "stunden_von": None, "stunden_bis": None, "ab_halbjahr": "2027/28-1",
          "text": "Übergabe der Sammlungsleitung vor Ruhestand", "erfasst_am": "2027-02-18", "verfaellt_am": "2029-02-18",
          "sichtbar_fuer": "nur Schulleitung", **meta("Selbstauskunft")},
         {"wunsch_id": "W_003", "person_id": "P_002", "fach_id": "F_CH", "aufgabe_id": None, "lerngruppe_id": None, "qualifikation_id": None,
-         "richtung": "übernehmen", "jahrgang": "Q1", "stunden_von": 14.0, "stunden_bis": 18.0, "ab_halbjahr": "2027/28-1",
+         "richtung": "übernehmen", "stufe": "Sek II", "jahrgang": "Q1", "stunden_von": 14.0, "stunden_bis": 18.0, "ab_halbjahr": "2027/28-1",
          "text": "Gerne erstmals einen Leistungskurs Chemie", "erfasst_am": "2027-02-20", "verfaellt_am": "2028-02-20",
          "sichtbar_fuer": "auch die eigene Fachschaft", **meta("Selbstauskunft")},
         {"wunsch_id": "W_004", "person_id": "P_003", "fach_id": "F_CH", "aufgabe_id": None, "lerngruppe_id": None, "qualifikation_id": None,
-         "richtung": "übernehmen", "jahrgang": "EF", "stunden_von": 12.0, "stunden_bis": 16.0, "ab_halbjahr": "2027/28-1",
+         "richtung": "übernehmen", "stufe": "Sek II", "jahrgang": "EF", "stunden_von": 12.0, "stunden_bis": 16.0, "ab_halbjahr": "2027/28-1",
          "text": "Einstieg in die Oberstufe Chemie", "erfasst_am": "2027-02-21", "verfaellt_am": "2028-02-21",
          "sichtbar_fuer": "auch die eigene Fachschaft", **meta("Selbstauskunft")},
         {"wunsch_id": "W_005", "person_id": "P_003", "fach_id": None, "aufgabe_id": "A_GVP_JUFO", "lerngruppe_id": None, "qualifikation_id": None,
-         "richtung": "übernehmen", "jahrgang": None, "stunden_von": None, "stunden_bis": None, "ab_halbjahr": "2027/28-1",
+         "richtung": "übernehmen", "stufe": None, "jahrgang": None, "stunden_von": None, "stunden_bis": None, "ab_halbjahr": "2027/28-1",
          "text": "Mitarbeit bei Jugend forscht", "erfasst_am": "2027-02-21", "verfaellt_am": "2029-02-21",
          "sichtbar_fuer": "nur Schulleitung", **meta("Selbstauskunft")},
         {"wunsch_id": "W_006", "person_id": "P_004", "fach_id": "F_CH", "aufgabe_id": None, "lerngruppe_id": None, "qualifikation_id": None,
-         "richtung": "abgeben", "jahrgang": None, "stunden_von": 0.0, "stunden_bis": 0.0, "ab_halbjahr": "2027/28-1",
+         "richtung": "abgeben", "stufe": "Sek I", "jahrgang": None, "stunden_von": 0.0, "stunden_bis": 0.0, "ab_halbjahr": "2027/28-1",
          "text": "Fachfremden Chemie-Unterricht abgeben", "erfasst_am": "2027-02-22", "verfaellt_am": "2028-02-22",
          "sichtbar_fuer": "auch die eigene Fachschaft", **meta("Selbstauskunft")},
         {"wunsch_id": "W_007", "person_id": "P_004", "fach_id": None, "aufgabe_id": "A_GVP_JUFO", "lerngruppe_id": None, "qualifikation_id": None,
-         "richtung": "übernehmen", "jahrgang": None, "stunden_von": None, "stunden_bis": None, "ab_halbjahr": "2027/28-1",
+         "richtung": "übernehmen", "stufe": None, "jahrgang": None, "stunden_von": None, "stunden_bis": None, "ab_halbjahr": "2027/28-1",
          "text": "Unterstützung physikalischer Projektgruppen", "erfasst_am": "2027-02-22", "verfaellt_am": "2029-02-22",
          "sichtbar_fuer": "auch Aufgabenplanung", **meta("Selbstauskunft")},
-        {"wunsch_id": "W_008", "person_id": "P_055", "fach_id": None, "aufgabe_id": "A_GVP_MKO_NN", "lerngruppe_id": None, "qualifikation_id": None,
-         "richtung": "übernehmen", "jahrgang": None, "stunden_von": None, "stunden_bis": None, "ab_halbjahr": "2027/28-1",
+        {"wunsch_id": "W_008", "person_id": "P_055", "fach_id": None, "aufgabe_id": "A_GVP_STUFE710_NN", "lerngruppe_id": None, "qualifikation_id": None,
+         "richtung": "übernehmen", "stufe": None, "jahrgang": None, "stunden_von": None, "stunden_bis": None, "ab_halbjahr": "2027/28-1",
          "text": "Interesse an operativer Mitarbeit in der Mittelstufe", "erfasst_am": "2027-02-24", "verfaellt_am": "2029-02-24",
          "sichtbar_fuer": "nur Schulleitung", **meta("Selbstauskunft")},
         {"wunsch_id": "W_009", "person_id": "P_002", "fach_id": None, "aufgabe_id": None, "lerngruppe_id": None, "qualifikation_id": "Q_GEFAHR",
-         "richtung": "fortbilden", "jahrgang": None, "stunden_von": None, "stunden_bis": None, "ab_halbjahr": "2027/28-1",
+         "richtung": "fortbilden", "stufe": None, "jahrgang": None, "stunden_von": None, "stunden_bis": None, "ab_halbjahr": "2027/28-1",
          "text": "Fortbildung Fachkunde Gefahrstoffe prüfen", "erfasst_am": "2027-02-25", "verfaellt_am": "2029-02-25",
          "sichtbar_fuer": "nur Schulleitung", **meta("Selbstauskunft")},
     ]
@@ -1374,11 +1463,11 @@ def build_dataset() -> dict:
 
     return {
         "meta": {
-            "schule": "Muster-Gymnasium Nordrhein (synthetisch, fiktive Schulnummer 999001)",
+            "schule": "Muster-Gymnasium Weststadt (synthetisch, fiktive Schulnummer 999001)",
             "zweck": "Belastungsprobe, Lückenprobe und Vorführung zu Fachwerk (Roadmap B4)",
             "seed": SEED,
             "stand": STAND,
-            "hinweis": "Alle Personen, Zahlen und Aufgaben sind künstlich erzeugt und bilden keine reale Schule ab.",
+            "hinweis": "Alle Personen, Zahlen und Aufgaben sind frei erfunden und bilden keine reale Schule ab.",
         },
         "planstand": planstand,
         "prognoseszenario": prognoseszenario,
@@ -1405,114 +1494,343 @@ def build_dataset() -> dict:
     }
 
 
+PK_DEFS = {
+    "planstand": ("plan_id",),
+    "prognoseszenario": ("szenario_id",),
+    "eingangsprognose": ("szenario_id", "schuljahr"),
+    "uebergangsannahme": ("szenario_id", "ziel_jahrgang"),
+    "fach": ("fach_id",),
+    "person": ("person_id",),
+    "kapazitaet": ("person_id", "plan_id", "gilt_ab"),
+    "qualifikation": ("qualifikation_id",),
+    "person_qualifikation": ("person_id", "qualifikation_id"),
+    "schulprogrammziel": ("ziel_id",),
+    "aufgabe": ("aufgabe_id",),
+    "voraussetzung": ("aufgabe_id", "qualifikation_id"),
+    "bedarf": ("aufgabe_id", "plan_id"),
+    "stundentafel": ("aufgabe_id", "jahrgang", "gueltig_ab"),
+    "jahrgangsgeruest": ("plan_id", "jahrgang"),
+    "einsatz": ("einsatz_id",),
+    "wunsch": ("wunsch_id",),
+    "vereinbarung": ("vereinbarung_id",),
+    "lerngruppe": ("lerngruppe_id",),
+    "fachrahmen": ("person_id", "plan_id", "fach_id", "stufe"),
+    "fachschaftsstatus": ("plan_id", "fach_id"),
+    "zuteilung": ("lerngruppe_id", "person_id", "ebene"),
+}
+
+
 def validate_and_report(data: dict) -> dict:
-    """Prüft referentielle Integrität, Summenprobe und Lückenproben."""
-    expected_tables = [
-        "planstand", "prognoseszenario", "eingangsprognose", "uebergangsannahme",
-        "fach", "person", "kapazitaet", "qualifikation", "person_qualifikation",
-        "schulprogrammziel", "aufgabe", "voraussetzung", "bedarf", "stundentafel",
-        "jahrgangsgeruest", "einsatz", "wunsch", "vereinbarung", "lerngruppe",
-        "fachrahmen", "fachschaftsstatus", "zuteilung",
-    ]
+    """Generische Prüfung: PKs, FKs, Selbstbezüge, Wertebereiche, Konsistenz, Summen- und Lückenproben."""
+    expected_tables = list(PK_DEFS.keys())
     assert set(expected_tables).issubset(data.keys()), "Fehlende Tabellen!"
 
-    # FK-Mengen
+    # 1. Primärschlüssel-Eindeutigkeit über alle 22 Tabellen
+    for tname, pk_cols in PK_DEFS.items():
+        seen = set()
+        for row in data[tname]:
+            key = tuple(row[c] for c in pk_cols)
+            assert None not in key, f"NULL im PK von {tname}: {key}"
+            assert key not in seen, f"Doppelter PK in {tname}: {key}"
+            seen.add(key)
+
+    # Fachliche Eindeutigkeit in einsatz: (person_id, aufgabe_id, plan_id, rolle, detail)
+    seen_e_biz = set()
+    for e in data["einsatz"]:
+        bkey = (e["person_id"], e["aufgabe_id"], e["plan_id"], e["rolle"], e["detail"])
+        assert bkey not in seen_e_biz, f"Fachliche Kollision in einsatz: {bkey}"
+        seen_e_biz.add(bkey)
+
+    # 2. Fremdschlüssel inkl. aller 5 Selbstbezüge
     plan_ids = {r["plan_id"] for r in data["planstand"]}
     sz_ids = {r["szenario_id"] for r in data["prognoseszenario"]}
     fach_ids = {r["fach_id"] for r in data["fach"]}
     person_ids = {r["person_id"] for r in data["person"]}
     qual_ids = {r["qualifikation_id"] for r in data["qualifikation"]}
-    aufg_ids = {r["aufgabe_id"] for r in data["aufgabe"]}
+    aufg_by_id = {r["aufgabe_id"]: r for r in data["aufgabe"]}
     ziel_ids = {r["ziel_id"] for r in data["schulprogrammziel"]}
-    lg_ids = {r["lerngruppe_id"] for r in data["lerngruppe"]}
+    lg_by_id = {r["lerngruppe_id"]: r for r in data["lerngruppe"]}
 
+    for p in data["planstand"]:
+        assert p["art"] in {"gültig", "Planung", "Variante", "abgeschlossen"}
+        if p["basis_plan_id"]:
+            assert p["basis_plan_id"] in plan_ids and p["basis_plan_id"] != p["plan_id"]
+        if p["partner_plan_id"]:
+            assert p["partner_plan_id"] in plan_ids and p["partner_plan_id"] != p["plan_id"]
     for r in data["eingangsprognose"]:
         assert r["szenario_id"] in sz_ids
     for r in data["uebergangsannahme"]:
         assert r["szenario_id"] in sz_ids
     for r in data["kapazitaet"]:
         assert r["person_id"] in person_ids and r["plan_id"] in plan_ids
+        assert r["zeilenart"] in {"importiert", "geplant"}
     for r in data["person_qualifikation"]:
         assert r["person_id"] in person_ids and r["qualifikation_id"] in qual_ids
+
+    valid_funktionsart = {
+        None, "Schulleitungsmitglied", "Funktionsstelle mit genehmigtem Aufgabenkatalog",
+        "Beförderungsamt", "dauerhaft übertragen", "schriftlich bestellt", "Wahlamt", "extern/Träger",
+    }
+    valid_gvp_bereich = {
+        None, "1.1 Schulleitung", "1.2 Fachbereichskoordination", "1.3 Stufenkoordination",
+        "1.4 Büchereien/Sammlungen", "1.5 Fächerübergreifende Schwerpunkte",
+        "2 Schulspezifische Schwerpunkte", "Weitere: Gremien und Wahlämter",
+    }
     for r in data["aufgabe"]:
+        assert r["funktionsart"] in valid_funktionsart, f"Ungültige funktionsart: {r['funktionsart']}"
+        assert r["gvp_bereich"] in valid_gvp_bereich, f"Ungültiger gvp_bereich: {r['gvp_bereich']}"
         if r["fach_id"]:
             assert r["fach_id"] in fach_ids
         if r["ziel_id"]:
             assert r["ziel_id"] in ziel_ids
         if r["uebergeordnete_aufgabe_id"]:
-            assert r["uebergeordnete_aufgabe_id"] in aufg_ids
+            assert r["uebergeordnete_aufgabe_id"] in aufg_by_id and r["uebergeordnete_aufgabe_id"] != r["aufgabe_id"]
     for r in data["voraussetzung"]:
-        assert r["aufgabe_id"] in aufg_ids and r["qualifikation_id"] in qual_ids
+        assert r["aufgabe_id"] in aufg_by_id and r["qualifikation_id"] in qual_ids
+    for r in data["stundentafel"]:
+        assert r["aufgabe_id"] in aufg_by_id
+        assert r["halbjahre"] in {"beide", "nur das erste", "nur das zweite"}, f"Ungültig: {r['halbjahre']}"
     for r in data["bedarf"]:
-        assert r["aufgabe_id"] in aufg_ids and r["plan_id"] in plan_ids
+        assert r["aufgabe_id"] in aufg_by_id and r["plan_id"] in plan_ids
+        assert r["zeilenart"] in {"importiert", "geplant"}
+        assert r["besetzungsstatus"] in {None, "besetzt", "offen_nn", "in_ausschreibung", "uebergabe_laeuft"}
     for r in data["einsatz"]:
-        assert r["person_id"] in person_ids and r["aufgabe_id"] in aufg_ids and r["plan_id"] in plan_ids
+        assert r["person_id"] in person_ids and r["aufgabe_id"] in aufg_by_id and r["plan_id"] in plan_ids
+        assert r["zeilenart"] in {"importiert", "geplant"}
+        # Keine doppelte Speicherung von Unterrichtseinsätzen (diese werden als Sicht aus zuteilung abgeleitet)
+        assert aufg_by_id[r["aufgabe_id"]]["art"] != "Unterricht"
+        # Im gültigen Plan dürfen Werkzeug-Aufgaben nie als 'importiert' markiert sein!
+        if r["plan_id"] == "2026/27-1" and aufg_by_id[r["aufgabe_id"]]["fuehrende_quelle"] == "Werkzeug":
+            assert r["zeilenart"] == "geplant", f"Werkzeug-Aufgabe fälschlich importiert: {r['aufgabe_id']}"
     for r in data["lerngruppe"]:
-        assert r["plan_id"] in plan_ids and r["aufgabe_id"] in aufg_ids
+        assert r["plan_id"] in plan_ids and r["aufgabe_id"] in aufg_by_id
+        assert r["gilt_in"] in {"beide", "nur 1. HJ", "nur 2. HJ"}
+        assert r["zeilenart"] in {"importiert", "geplant"}
+        if r["vorgaenger_id"]:
+            assert r["vorgaenger_id"] in lg_by_id and r["vorgaenger_id"] != r["lerngruppe_id"]
+        if r["basis_lerngruppe_id"]:
+            assert r["basis_lerngruppe_id"] in lg_by_id and r["basis_lerngruppe_id"] != r["lerngruppe_id"]
     for r in data["zuteilung"]:
-        assert r["lerngruppe_id"] in lg_ids and r["person_id"] in person_ids
+        assert r["lerngruppe_id"] in lg_by_id and r["person_id"] in person_ids
+        assert r["ebene"] in {"Vorbelegung der Schulleitung", "Vorschlag der Fachschaft", "Entscheidung der Schulleitung"}
+        assert r["zeilenart"] in {"importiert", "geplant"}
     for r in data["fachrahmen"]:
         assert r["person_id"] in person_ids and r["plan_id"] in plan_ids and r["fach_id"] in fach_ids
     for r in data["fachschaftsstatus"]:
         assert r["plan_id"] in plan_ids and r["fach_id"] in fach_ids
+        assert r["status"] in {"offen", "vorlage_ausgegeben", "vorschlag_eingereicht", "entschieden"}
     for r in data["wunsch"]:
         assert r["person_id"] in person_ids
         targets = sum(bool(r[k]) for k in ("fach_id", "aufgabe_id", "lerngruppe_id", "qualifikation_id"))
         assert targets == 1, f"Wunsch {r['wunsch_id']} hat {targets} Ziele"
+        if r["lerngruppe_id"]:
+            assert r["lerngruppe_id"] in lg_by_id
     for r in data["vereinbarung"]:
-        assert r["person_id"] in person_ids and r["aufgabe_id"] in aufg_ids
+        assert r["person_id"] in person_ids and r["aufgabe_id"] in aufg_by_id
 
-    # Probe 1: Summenprobe 2026/27-1 (Zuteilung vs. Einsatz)
-    lg_plan = {g["lerngruppe_id"]: g["plan_id"] for g in data["lerngruppe"]}
-    z_sum = sum(z["deputat_stunden"] for z in data["zuteilung"] if lg_plan[z["lerngruppe_id"]] == "2026/27-1" and z["ebene"] == "Entscheidung der Schulleitung")
-    e_sum = sum(e["unterrichtsstunden"] + e["doppelbesetzung_std"] for e in data["einsatz"] if e["plan_id"] == "2026/27-1")
-    assert abs(z_sum - e_sum) < 1e-6, f"Summenprobe fehlgeschlagen: {z_sum} vs {e_sum}"
+    # 3. Nicht-zirkuläre Status-gegen-Daten-Prüfungen
+    # 3a. besetzungsstatus gegen tatsächliche einsatz-Köpfe & Anrechnungen <= vorgesehen
+    e_by_ap = defaultdict(list)
+    for e in data["einsatz"]:
+        e_by_ap[(e["aufgabe_id"], e["plan_id"])].append(e)
+    for b in data["bedarf"]:
+        if aufg_by_id[b["aufgabe_id"]]["art"] == "Unterricht":
+            continue
+        es = e_by_ap[(b["aufgabe_id"], b["plan_id"])]
+        ist_non_sv = [e for e in es if e["rolle"] != "Stellvertretung"]
+        ist_ltg = [e for e in es if e["rolle"] == "Leitung"]
+        vergebene_anr = sum(e["anrechnungsstunden"] for e in es)
+        assert vergebene_anr <= (b["anrechnung_vorgesehen"] or 0.0) + 1e-6, (
+            f"Anrechnung über vorgesehen bei {b['aufgabe_id']} ({b['plan_id']}): {vergebene_anr} > {b['anrechnung_vorgesehen']}"
+        )
+        if b["besetzungsstatus"] == "besetzt":
+            assert len(ist_non_sv) >= (b["soll_personen"] or 0), (
+                f"Status 'besetzt' ohne genug Köpfe bei {b['aufgabe_id']} ({b['plan_id']}): {len(ist_non_sv)} < {b['soll_personen']}"
+            )
+            if (b["soll_personen"] or 0) >= 1:
+                assert len(ist_ltg) >= 1, f"Keine Leitung bei {b['aufgabe_id']} ({b['plan_id']})"
+        elif b["besetzungsstatus"] == "offen_nn":
+            assert len(es) == 0, f"offen_nn hat trotzdem Einsätze bei {b['aufgabe_id']}"
 
-    # Probe 2: Chemie-Bilanz 2026/27-1 (54 Soll, 50 qualifiziert, 4 fachfremd)
+    # 3b. fachschaftsstatus gegen echte zuteilung-Zeilen in 2027/28-1
+    fs_vorschlag_faecher = set()
+    fs_entscheid_faecher = set()
+    for z in data["zuteilung"]:
+        g = lg_by_id[z["lerngruppe_id"]]
+        if g["plan_id"] != "2027/28-1":
+            continue
+        fid = aufg_by_id[g["aufgabe_id"]]["fach_id"]
+        if z["ebene"] == "Vorschlag der Fachschaft":
+            fs_vorschlag_faecher.add(fid)
+        elif z["ebene"] == "Entscheidung der Schulleitung":
+            fs_entscheid_faecher.add(fid)
+    for fs in data["fachschaftsstatus"]:
+        if fs["status"] == "vorschlag_eingereicht":
+            assert fs["fach_id"] in fs_vorschlag_faecher, f"Status vorschlag_eingereicht ohne Zeilen: {fs['fach_id']}"
+        elif fs["status"] == "entschieden":
+            assert fs["fach_id"] in fs_entscheid_faecher, f"Status entschieden ohne Zeilen: {fs['fach_id']}"
+
+    # 4. Summen-, Kontingent-, Bilanz- und Abdeckungsproben
+    z_sum = sum(
+        z["deputat_stunden"] for z in data["zuteilung"]
+        if lg_by_id[z["lerngruppe_id"]]["plan_id"] == "2026/27-1" and z["ebene"] == "Entscheidung der Schulleitung"
+    )
+    # Einzelbilanzen aller aktiven Lehrkräfte in 2026/27-1 (müssen innerhalb +-5,0 Std. liegen)
+    kap26 = {r["person_id"]: r for r in data["kapazitaet"] if r["plan_id"] == "2026/27-1" and r["einheit"] == "Unterrichtsstunden"}
+    anr26 = defaultdict(float)
+    for e in data["einsatz"]:
+        if e["plan_id"] == "2026/27-1":
+            anr26[e["person_id"]] += e["anrechnungsstunden"]
+    unt26 = defaultdict(float)
+    for z in data["zuteilung"]:
+        if lg_by_id[z["lerngruppe_id"]]["plan_id"] == "2026/27-1" and z["ebene"] == "Entscheidung der Schulleitung":
+            unt26[z["person_id"]] += z["deputat_stunden"]
+    for pid, k in kap26.items():
+        verf = k["umfang_std"] - k["ermaessigung_std"] - k["abwesenheit_std"] - k["andere_schule_std"] - anr26[pid]
+        if verf > 0:
+            assert abs(unt26[pid] - verf) <= 5.0, f"Unplausible Einzelbilanz bei {pid}: Ist {unt26[pid]} vs. Soll {verf}"
+
+    # Chemie-Bilanz 2026/27-1 aus Zuteilung (Sicht)
     p_quals = defaultdict(set)
     for pq in data["person_qualifikation"]:
         p_quals[pq["person_id"]].add(pq["qualifikation_id"])
     ch_soll = sum(b["soll_stunden"] for b in data["bedarf"] if b["plan_id"] == "2026/27-1" and b["aufgabe_id"] in ("A_U_CH_S1", "A_U_CH_S2"))
     ch_ff = 0.0
-    for e in data["einsatz"]:
-        if e["plan_id"] == "2026/27-1" and e["aufgabe_id"] == "A_U_CH_S1":
-            if "Q_LB_CH_S1" not in p_quals[e["person_id"]]:
-                ch_ff += e["unterrichtsstunden"]
+    for z in data["zuteilung"]:
+        g = lg_by_id[z["lerngruppe_id"]]
+        if g["plan_id"] == "2026/27-1" and g["aufgabe_id"] == "A_U_CH_S1" and z["ebene"] == "Entscheidung der Schulleitung":
+            if "Q_LB_CH_S1" not in p_quals[z["person_id"]]:
+                ch_ff += z["deputat_stunden"]
     assert ch_soll == 54.0 and ch_ff == 4.0
 
-    # Probe 2b: Anrechnungskontingent & Leitungszeit 2026/27-1 im Rahmen
+    # Anrechnungskontingent & Leitungszeit 2026/27-1 im Rahmen
     p26 = next(p for p in data["planstand"] if p["plan_id"] == "2026/27-1")
     anr_schule_26 = sum(e["anrechnungsstunden"] for e in data["einsatz"] if e["plan_id"] == "2026/27-1" and e["anrechnung_aus"] == "Anrechnungsstunden der Schule")
     anr_ltg_26 = sum(e["anrechnungsstunden"] for e in data["einsatz"] if e["plan_id"] == "2026/27-1" and e["anrechnung_aus"] == "Leitungszeit")
     assert anr_schule_26 <= p26["anrechnungskontingent_std"], f"Anrechnungskontingent überschritten: {anr_schule_26}"
     assert anr_ltg_26 <= p26["leitungszeit_std"], f"Leitungszeit überschritten: {anr_ltg_26}"
 
-    # Probe 3: Lückenprobe (unbesetzte NN-Aufgaben, Ziel ohne Aufgabe, einzige Gefahrstoff-Fachkunde, UV-Konflikt HOF)
+    # 5. Lücken- und Abdeckungsproben (inkl. Variante, Vorjahresbezug, SVWS-Aufgaben)
     nn_tasks = [b["aufgabe_id"] for b in data["bedarf"] if b["plan_id"] == "2026/27-1" and b["besetzungsstatus"] == "offen_nn"]
     used_ziele = {a["ziel_id"] for a in data["aufgabe"] if a["ziel_id"]}
     empty_ziele = [z["ziel_id"] for z in data["schulprogrammziel"] if z["ziel_id"] not in used_ziele]
     gefahr_holders = [pq["person_id"] for pq in data["person_qualifikation"] if pq["qualifikation_id"] == "Q_GEFAHR"]
-    hof_uv27 = sum(z["deputat_stunden"] for z in data["zuteilung"] if lg_plan[z["lerngruppe_id"]] == "2027/28-1" and z["ebene"] == "Vorschlag der Fachschaft" and z["person_id"] == "P_001")
+    hof_uv27 = sum(z["deputat_stunden"] for z in data["zuteilung"] if lg_by_id[z["lerngruppe_id"]]["plan_id"] == "2027/28-1" and z["ebene"] == "Vorschlag der Fachschaft" and z["person_id"] == "P_001")
+    hof_v1 = sum(z["deputat_stunden"] for z in data["zuteilung"] if lg_by_id[z["lerngruppe_id"]]["plan_id"] == "2027/28-1-V1" and z["ebene"] == "Entscheidung der Schulleitung" and z["person_id"] == "P_001")
+    vorgaenger_count = sum(1 for g in data["lerngruppe"] if g["vorgaenger_id"])
+    basis_lg_count = sum(1 for g in data["lerngruppe"] if g["basis_lerngruppe_id"])
+    svws_gvp_count = sum(1 for a in data["aufgabe"] if a["art"] != "Unterricht" and a["fuehrende_quelle"] == "SVWS")
 
     assert len(nn_tasks) == 3
     assert empty_ziele == ["Z_NACHH"]
     assert gefahr_holders == ["P_001"]
-    assert hof_uv27 == 23.0  # 18 Chemie + 5 Mathe vs. Soll 21,5!
+    assert hof_uv27 == 23.0 and hof_v1 == 18.0
+    assert vorgaenger_count > 100 and basis_lg_count > 20 and svws_gvp_count >= 5
 
     return {
         "tabellen": len(expected_tables),
+        "planstaende": len(data["planstand"]),
         "lehrkraefte": sum(1 for p in data["person"] if p["personalgruppe"] == "Lehrkraft"),
         "nichtlehrend": sum(1 for p in data["person"] if p["personalgruppe"] != "Lehrkraft"),
         "aufgaben_gesamt": len(data["aufgabe"]),
         "aufgaben_gvp": sum(1 for a in data["aufgabe"] if a["art"] != "Unterricht"),
+        "aufgaben_gvp_svws": svws_gvp_count,
         "lerngruppen_2627": sum(1 for g in data["lerngruppe"] if g["plan_id"] == "2026/27-1"),
+        "lerngruppen_2728_paar": sum(1 for g in data["lerngruppe"] if g["plan_id"] == "2027/28-1"),
+        "lerngruppen_mit_vorgaenger": vorgaenger_count,
+        "lerngruppen_variante_v1": basis_lg_count,
         "unterrichtsstunden_2627": z_sum,
         "chemie_soll_2627": ch_soll,
         "chemie_fachfremd_2627": ch_ff,
         "offene_nn_aufgaben": nn_tasks,
         "schulprogramm_ohne_aufgabe": empty_ziele,
         "uv27_konflikt_hof_std": hof_uv27,
+        "variante_v1_hof_std": hof_v1,
     }
+
+
+FK_DDL = {
+    "planstand": [
+        "FOREIGN KEY (basis_plan_id) REFERENCES planstand(plan_id)",
+        "FOREIGN KEY (partner_plan_id) REFERENCES planstand(plan_id)",
+    ],
+    "eingangsprognose": ["FOREIGN KEY (szenario_id) REFERENCES prognoseszenario(szenario_id)"],
+    "uebergangsannahme": ["FOREIGN KEY (szenario_id) REFERENCES prognoseszenario(szenario_id)"],
+    "kapazitaet": [
+        "FOREIGN KEY (person_id) REFERENCES person(person_id)",
+        "FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)",
+    ],
+    "qualifikation": ["FOREIGN KEY (fach_id) REFERENCES fach(fach_id)"],
+    "person_qualifikation": [
+        "FOREIGN KEY (person_id) REFERENCES person(person_id)",
+        "FOREIGN KEY (qualifikation_id) REFERENCES qualifikation(qualifikation_id)",
+    ],
+    "aufgabe": [
+        "FOREIGN KEY (fach_id) REFERENCES fach(fach_id)",
+        "FOREIGN KEY (ziel_id) REFERENCES schulprogrammziel(ziel_id)",
+        "FOREIGN KEY (uebergeordnete_aufgabe_id) REFERENCES aufgabe(aufgabe_id)",
+    ],
+    "voraussetzung": [
+        "FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)",
+        "FOREIGN KEY (qualifikation_id) REFERENCES qualifikation(qualifikation_id)",
+    ],
+    "bedarf": [
+        "FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)",
+        "FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)",
+    ],
+    "stundentafel": ["FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)"],
+    "jahrgangsgeruest": ["FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)"],
+    "einsatz": [
+        "FOREIGN KEY (person_id) REFERENCES person(person_id)",
+        "FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)",
+        "FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)",
+    ],
+    "wunsch": [
+        "FOREIGN KEY (person_id) REFERENCES person(person_id)",
+        "FOREIGN KEY (fach_id) REFERENCES fach(fach_id)",
+        "FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)",
+        "FOREIGN KEY (lerngruppe_id) REFERENCES lerngruppe(lerngruppe_id)",
+        "FOREIGN KEY (qualifikation_id) REFERENCES qualifikation(qualifikation_id)",
+    ],
+    "vereinbarung": [
+        "FOREIGN KEY (person_id) REFERENCES person(person_id)",
+        "FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)",
+    ],
+    "lerngruppe": [
+        "FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)",
+        "FOREIGN KEY (aufgabe_id) REFERENCES aufgabe(aufgabe_id)",
+        "FOREIGN KEY (vorgaenger_id) REFERENCES lerngruppe(lerngruppe_id)",
+        "FOREIGN KEY (basis_lerngruppe_id) REFERENCES lerngruppe(lerngruppe_id)",
+    ],
+    "fachrahmen": [
+        "FOREIGN KEY (person_id) REFERENCES person(person_id)",
+        "FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)",
+        "FOREIGN KEY (fach_id) REFERENCES fach(fach_id)",
+    ],
+    "fachschaftsstatus": [
+        "FOREIGN KEY (plan_id) REFERENCES planstand(plan_id)",
+        "FOREIGN KEY (fach_id) REFERENCES fach(fach_id)",
+    ],
+    "zuteilung": [
+        "FOREIGN KEY (lerngruppe_id) REFERENCES lerngruppe(lerngruppe_id)",
+        "FOREIGN KEY (person_id) REFERENCES person(person_id)",
+    ],
+}
+
+
+def _infer_sql_type(rows: list[dict], col: str) -> str:
+    for r in rows:
+        val = r.get(col)
+        if val is None:
+            continue
+        if isinstance(val, bool):
+            return "INTEGER"
+        if isinstance(val, int):
+            return "INTEGER"
+        if isinstance(val, float):
+            return "REAL"
+        return "TEXT"
+    return "TEXT"
 
 
 def write_sqlite(data: dict, db_path: Path) -> None:
@@ -1520,17 +1838,39 @@ def write_sqlite(data: dict, db_path: Path) -> None:
         db_path.unlink()
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
-    for tname, rows in data.items():
-        if tname == "meta" or not rows:
+    cur.execute("PRAGMA foreign_keys = OFF;")
+    for tname in PK_DEFS:
+        rows = data.get(tname, [])
+        if not rows:
             continue
         cols = list(rows[0].keys())
-        col_defs = ", ".join(f'"{c}"' for c in cols)
-        cur.execute(f'CREATE TABLE "{tname}" ({col_defs})')
+        col_defs = [f'"{c}" {_infer_sql_type(rows, c)}' for c in cols]
+        pk = ", ".join(f'"{c}"' for c in PK_DEFS[tname])
+        constraints = [f"PRIMARY KEY ({pk})"] + FK_DDL.get(tname, [])
+        cur.execute(f'CREATE TABLE "{tname}" ({", ".join(col_defs + constraints)})')
+        col_names = ", ".join(f'"{c}"' for c in cols)
         placeholders = ", ".join("?" for _ in cols)
         cur.executemany(
-            f'INSERT INTO "{tname}" ({col_defs}) VALUES ({placeholders})',
+            f'INSERT INTO "{tname}" ({col_names}) VALUES ({placeholders})',
             [[row.get(c) for c in cols] for row in rows],
         )
+    # Abgeleitete Sicht für Unterrichtseinsätze (vermeidet doppelte Speicherung in einsatz!)
+    cur.execute("""
+        CREATE VIEW v_einsatz_unterricht AS
+        SELECT
+            z.person_id,
+            l.aufgabe_id,
+            l.plan_id,
+            SUM(CASE WHEN z.doppelbesetzung = 0 THEN z.deputat_stunden ELSE 0.0 END) AS unterrichtsstunden,
+            SUM(CASE WHEN z.doppelbesetzung = 1 THEN z.deputat_stunden ELSE 0.0 END) AS doppelbesetzung_std
+        FROM zuteilung z
+        JOIN lerngruppe l ON l.lerngruppe_id = z.lerngruppe_id
+        WHERE z.ebene = 'Entscheidung der Schulleitung'
+        GROUP BY z.person_id, l.aufgabe_id, l.plan_id
+    """)
+    cur.execute("PRAGMA foreign_keys = ON;")
+    fk_errors = cur.execute("PRAGMA foreign_key_check;").fetchall()
+    assert not fk_errors, f"SQLite-FK-Prüfung fehlgeschlagen: {fk_errors[:5]}"
     conn.commit()
     conn.close()
 

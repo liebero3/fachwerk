@@ -51,28 +51,30 @@ Die Schulleitung weiß damit zwei Jahre vorher, was in der Stellenausschreibung 
 | --- | --- |
 | Den Plan als Text, in einer kurzen und einer ausführlichen Fassung | Ein Programm oder eine Website |
 | Eine Beschreibung, welche Angaben das Werkzeug braucht und wie sie zusammenhängen | Einen Probelauf mit den Daten einer Schule |
-| Ein durchgerechnetes Beispiel mit erfundenen Personen sowie ein vollständiger synthetischer Musterschul-Datensatz (`musterschule/`) | Eine Klärung von Datenschutz und Mitbestimmung |
-| Recherchen zu Rechtsgrundlagen, Terminen im Schuljahr und zur Schulverwaltungssoftware | Gemessene Zahlen zum Aufwand. Bisher ist alles geschätzt |
+| Seitenplan, UI/UX-Konzept (`ui-ux-konzept.md`) und klickbare Skizzen (`ui-ux-mockups.html`) | Eine Klärung von Datenschutz und Mitbestimmung |
+| Spezifikation für den rein lesenden SVWS-Import und sichere Exportwege (`svws-import-export.md`) | Gemessene Zahlen zum Aufwand. Bisher ist alles geschätzt |
+| Ein durchgerechnetes Beispiel sowie einen vollständigen erfundenen Musterschul-Datensatz (`musterschule/`) | Einen fertigen Umsetzungsplan für Technik und Betrieb (folgt als B5) |
+| Recherchen zu Rechtsgrundlagen, Terminen im Schuljahr und zur Schulverwaltungssoftware | |
 
 ## Wie das Werkzeug einmal aussehen soll
 
 Auch das ist Plan und noch nicht gebaut.
 
-Fachwerk soll eine Website werden, die nur im Verwaltungsnetz der Schule erreichbar ist, also in dem abgeschirmten Netz, in dem auch die Schulverwaltungssoftware läuft. Aus dem Internet wäre sie nicht zu sehen.
+Fachwerk soll eine **geteilte Webanwendung** werden (nach dem Muster des externen Notenmanagers des SVWS): Der **Kern** mit allen Planungs- und Verwaltungsdaten läuft abgeschirmt im **Verwaltungsnetz** der Schule (Schulleitung, Stellvertretung, Sekretariat) und ist aus dem Internet nicht erreichbar. Für das eigene Personenblatt und freiwillige Selbstauskünfte der Lehrkräfte läuft außerhalb ein **schlanker Eingabeteil** mit offener OpenID-Connect-Anmeldung (OIDC, z. B. Keycloak – erweiterbar für weitere Schul-Anmeldungen), der mit dem Kern nur schmale, verschlüsselte Pakete austauscht.
 
-Namen, Fächer, Stundenumfang und Unterrichtseinsatz soll niemand doppelt pflegen müssen. Das Werkzeug liest sie standardmäßig aus einer SVWS-SQLite-Sicherung ein (perspektivisch auch direkt vom SVWS-Server, der Datenbank hinter SchILD-NRW 3). Von Hand kommt nur hinzu, was dort nicht steht, vor allem der Aufgabenkatalog und die Wünsche der Lehrkräfte.
+Namen, Fächer, Stundenumfang und Unterrichtseinsatz soll niemand doppelt pflegen müssen. Das Werkzeug liest sie standardmäßig **zweistufig und rein lesend** über einen kleinen lokalen Extraktor aus einer SVWS-SQLite-Sicherung ein (ohne Schüler-Einzeldaten und ohne Benutzer-/Zugangstabellen; perspektivisch auch direkt über die SVWS-REST-Schnittstelle). Ein Zurückspielen einer SQLite-Datei in den SVWS ist ausgeschlossen; für den Rückweg in die SVWS-Verwaltungsdaten erzeugt Fachwerk eine strukturierte Übergabeliste mit anschließendem Rückkontroll-Import, und für die Stundenplanung optional eine Untis-`GPU002.txt`. Von Hand kommt nur hinzu, was im SVWS nicht steht, vor allem der Aufgabenkatalog (aus dem sich auch der Geschäftsverteilungsplan direkt ergibt) und die Wünsche der Lehrkräfte.
 
-Für die Unterrichtsverteilung ist dieser Ablauf vorgesehen: Die Schulleitung gibt je Fach die zu belegenden Lerngruppen aus (bei Bedarf mit einzelnen Vorbelegungen für Kontinuität), die Fachschaften reichen über strukturierte Formulare ihren Vorschlag ein, und das Werkzeug zeigt beim Abgleich über alle Fächer, wo die Vorschläge nicht zusammenpassen. Es rechnet keine Verteilung aus und schlägt niemanden für eine Aufgabe vor. Die Entscheidung bleibt bei der Schulleitung. Für das eigene Personenblatt und freiwillige Selbstauskünfte ist eine offene Anmeldung über OpenID Connect (OIDC, zum Beispiel über Keycloak – erweiterbar für weitere Schul-Anmeldungen) vorgesehen, sodass Lehrkräfte dafür keinen direkten Zugang zum Verwaltungsnetz benötigen.
+Für die Unterrichtsverteilung ist dieser Ablauf vorgesehen: Die Schulleitung gibt je Fach die zu belegenden Lerngruppen aus (bei Bedarf mit einzelnen Vorbelegungen für Kontinuität), die Fachschaften reichen über strukturierte Formulare ihren Vorschlag ein (ohne eigenes Schreibrecht in Fachwerk), und das Werkzeug zeigt beim Abgleich über alle Fächer, wo die Vorschläge nicht zusammenpassen. Es rechnet keine Verteilung aus und schlägt niemanden für eine Aufgabe vor. Die Entscheidung bleibt bei der Schulleitung.
 
 Einschätzungen über Personen, etwa zu Kompetenz oder Engagement, speichert das Werkzeug bewusst nicht. Festgehalten wird nur, was Schulleitung und Lehrkraft gemeinsam vereinbaren.
 
 ## Wie es weitergeht
 
-1. Den Plan gründlich gegenlesen und von unabhängiger Seite kritisieren lassen.
-2. Die Annahmen an einer Schule prüfen, zum Beispiel wie viel Arbeit der Aufgabenkatalog wirklich macht.
-3. Festlegen, welche Seiten die Website hat und wer was sieht, mit einfachen Skizzen.
-4. Eine erfundene Schule mit vollständigem Kollegium anlegen, an der sich das Werkzeug vorführen und prüfen lässt.
-5. Erst danach: die Umsetzung planen und programmieren.
+Erledigt sind die Konzeptgrundlage (4. Fassung samt unabhängigen Kritiken und Praxisabgleich), das UI/UX-Konzept samt Skizzen, die SVWS-Import-/Exportspezifikation sowie ein vollständiger synthetischer Musterschul-Datensatz für Belastungs- und Lückenproben. Als Nächstes folgen:
+
+1. Den **Umsetzungsplan** (`B5`) ausarbeiten: Technik, Betrieb der geteilten Architektur, Ausbaustufen und Code-Lizenz.
+2. Die **Kurzfassung** (`C1`) wieder straff auf eine Seite kürzen.
+3. Erst nach Klärung von Datenschutz und Mitbestimmung (`D`): schrittweise Programmierung und Probelauf.
 
 Die ausführliche Liste steht in `ROADMAP.md`. Dort steht auch, welche Stellen des Plans noch nicht ausreichend geprüft sind.
 

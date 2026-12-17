@@ -1,137 +1,185 @@
-# Fachwerk: SVWS-Import aus SQLite-Sicherung und sichere Exportwege (B3)
+# Fachwerk: SVWS-Import über lokalen Extraktor und sichere Exportwege (B3)
 
-**Status:** Konzeptspezifikation zu Roadmap-Schritt B3, Stand 17. Dezember 2026.  
-**Quellenlage:** Alle SVWS-Tabellen-, Spalten- und Endpunktnamen wurden am Quelltext des SVWS-Servers geprüft (lokaler Stand 2. November 2026, Commit `199f861f5`, ausschließlich Tabellendefinitionen und Schnittstellenklassen, keine Schuldaten; Einzelbelege in `recherche/datenquellen-svws-schema.md`). Nicht an einer laufenden SVWS- oder Untis-Installation getestet; offene Prüfstellen sind ausdrücklich markiert.
-
----
-
-## 1. Sicherheitsgrundsatz: Nur lesend aus der SQLite-Sicherung, niemals zurückspielen
-
-Standard-Importweg für Fachwerk ist das Einlesen einer aus dem SVWS-Server exportierten **SQLite-Sicherung** (`.sqlite` oder `.zip`, im SVWS regulär über `DataSQLite.exportSQLite` / `exportZip` erzeugt). Das funktioniert unabhängig von Citrix- oder Rechenzentrums-Kapselung ohne direkte Netzfreigabe zum SVWS-Server.
-
-Dabei gelten zwei strikte Regeln:
-
-1. **Rein lesender Zugriff:** Fachwerk öffnet eine hochgeladene SQLite-Datei ausschließlich schreibgeschützt (`read-only`), liest nur die unten genannten Tabellen in die eigene Datenbank ein (nach Prüfung über die Prüfliste) und löscht die hochgeladene temporäre SQLite-Datei unmittelbar nach Abschluss des Imports.
-2. **Kein Rückspielen einer SQLite-Datei in den SVWS:** `DataSQLite.importSQLite` im SVWS überschreibt beim Import das **vollständige** Schul-Datenbankschema (alle Schüler-, Noten-, Zeugnis- und Verwaltungsdaten gehen auf den Stand der Datei zurück). Ein Zurückschreiben über SQLite ist deshalb zu gefährlich und **ausdrücklich ausgeschlossen**.
+**Status:** Konzeptspezifikation zu Roadmap-Schritt B3 (bereinigt nach unabhängigem Review vor B5), Stand 17. Dezember 2026.  
+**Quellenlage:** Alle SVWS-Tabellen-, Spalten- und Endpunktnamen wurden am Quelltext des SVWS-Servers geprüft (lokaler Stand 2. November 2026, Commit `199f861f5`, ausschließlich Tabellendefinitionen und Schnittstellenklassen, keine Schuldaten; Einzelbelege in `recherche/datenquellen-svws-schema.md` und `recherche/asd-schluessel-lehrkraefte.md`). Nicht an einer laufenden SVWS- oder Untis-Installation getestet; offene Prüfstellen sind ausdrücklich markiert.
 
 ---
 
-## 2. Prüfung aller existierenden Importformate im SVWS-Server
+## 1. Sicherheitsgrundsatz: Zweistufiger rein lesender Import, niemals zurückspielen
 
-Um einen sicheren Weg zurück in die Schulverwaltung oder Stundenplanung zu bestimmen, wurden sämtliche Import- und Export-Endpunkte im SVWS-Quelltext (`svws-openapi`, `svws-db-utils/data/datenaustausch`, `svws-core/base`) gesichtet:
+Standard-Importweg für Fachwerk ist das **zweistufige, rein lesende** Auslesen einer aus dem SVWS-Server exportierten **SQLite-Sicherung** (`.sqlite` oder `.zip`, im SVWS regulär über `DataSQLite.exportSQLite` / `exportZip` mit Admin-Kompetenz `DATENBANK_SQLITE_EXPORT` erzeugt). Das funktioniert unabhängig von Citrix- oder Rechenzentrums-Kapselung ohne direkte Netzfreigabe zum SVWS-Server.
 
-| Format / Endpunkt im SVWS | Quelle im Quelltext | Was es importiert | Eignung für Fachwerk → SVWS |
+Dabei gelten drei strikte Regeln:
+
+1. **Zweistufiger Import über lokalen Extraktor (Datensparsamkeit durch Technik):** Eine vollständige SVWS-SQLite-Sicherung enthält alle Schüler-, Leistungs- und Zeugnisdaten sowie die Tabellen `Credentials` und `Benutzer` (Passwort-Hashes), weil diese im SVWS mit `setImportExport(true)` markiert sind. Deshalb wird **nie die gesamte SQLite-Sicherung in Fachwerk hochgeladen**. Stattdessen läuft dort, wo die Sicherung entsteht, ein kleiner **lokaler Extraktor** (`read-only`):
+   - Er prüft `Schema_Status` und bricht bei nicht unterstützten Revisionen mit klarer Meldung ab.
+   - Er liest `Credentials`, `Benutzer` und sensible Schüler-Einzeldaten **nie**.
+   - Er führt die Jahrgangs-Zählung und die Deduplizierung von `SchuelerLeistungsdaten` (Abschnitt 4) bereits lokal durch und gibt Schülerdaten ausschließlich als aggregierte Zahlen je Klasse, Kurs und Fach aus.
+   - Er erzeugt ein schmales, mit Prüfsumme versehenes **Importpaket** (nur die unten gelisteten Tabellen und Spalten); ausschließlich dieses Paket wird in Fachwerk hochgeladen.
+2. **Keine stillschweigenden Überschreibungen:** Fachwerk prüft das Importpaket zuerst gegen den aktuellen Bestand (Prüfliste, Abschnitt 5), bevor Änderungen übernommen werden.
+3. **Kein Rückspielen einer SQLite-Datei in den SVWS:** `DataSQLite.importSQLite` im SVWS überschreibt beim Import das **vollständige** Schul-Datenbankschema (Kommentar Z. 197–198: „geht der ursprüngliche Inhalt des Ziel-Schemas verloren“). Ein Zurückschreiben über SQLite ist deshalb zu gefährlich und **ausdrücklich ausgeschlossen**.
+
+---
+
+## 2. Prüfung der Importformate im SVWS-Server
+
+Um die tatsächlichen Rückwege in die Schulverwaltung und Stundenplanung sauber zu trennen, wurden die Import- und Export-Endpunkte im SVWS-Quelltext (`svws-openapi`, `svws-db-utils/data/datenaustausch`, `svws-core/base`) gesichtet:
+
+| Format / Endpunkt im SVWS | Quelle im Quelltext | Was es importiert bzw. verändert | Eignung für Fachwerk → SVWS |
 | --- | --- | --- | --- |
 | **SQLite-Sicherung** (`POST /import/sqlite`) | `APIDatabase.java`, `DataSQLite.java` | Überschreibt das gesamte SVWS-Schema. | **Ungeeignet / verboten** (Datenverlustgefahr). |
-| **Untis Stundenplan `GPU001.txt`** (`POST /datenaustausch/untis/import/gpu001/...`) | `APIDatenaustausch.java`, `DataUntis.java` | Fertiger **Stundenplan** (Wochentag, Stunde, Raum, Klasse/Kurs, Fach, Lehrkraft). | **Indirekt ideal (über Untis):** Fachwerk exportiert `GPU002.txt` → Untis plant den Stundenplan → Untis exportiert `GPU001.txt` → regulärer Import in den SVWS. |
-| **Untis Räume `GPU005.txt`** (`POST /datenaustausch/untis/import/gpu005`) | `APIDatenaustausch.java`, `DataUntis.java` | Nur Raumkatalog. | Nicht relevant für die UV. |
+| **Datenbank-Migrationen** (MDB, MariaDB, MySQL, MSSQL) | `APIDatabase.java` | Vollmigration eines kompletten Schemas. | **Ungeeignet** (kein laufender Rückweg). |
+| **Untis Stundenplan `GPU001.txt`** (`POST /datenaustausch/untis/import/gpu001/...`) | `APIDatenaustausch.java`, `DataUntis.java` | Legt ausschließlich einen neuen, **inaktiven Stundenplan** (`Stundenplan_*`) an. **Ändert weder `Kurse` noch `KursLehrer`, `KlassenLehrer` oder `SchuelerLeistungsdaten.Fachlehrer_ID`!** Setzt vorhandene Klassen/Kurse/Lehrkräfte voraus. | **Kein Rückweg in SVWS-Verwaltungsdaten** (Noten/Zeugnisse/Statistik); liefert nur den Stundenplan. |
+| **Untis Unterrichte `GPU002.txt`** | `DataUntis.java`, `UntisGPU002.java` | **Kein Import im SVWS vorhanden** (nur als Export aus der Blockung bzw. als Eingabe für andere Untis-Exporte). | **Nur Übergabe Fachwerk → Untis** (Stundenplanung). |
+| **Untis Räume `GPU005.txt`** & **Kurs42 Räume** | `APIDatenaustausch.java`, `DataUntis.java`, `DataKurs42.java` | Nur Raumkatalog. | Nicht relevant für die UV. |
 | **Kurs42-Blockung `.zip`** (`POST /datenaustausch/gost/kurs42/import/zip`) | `APIDatenaustausch.java`, `DataKurs42.java` | Nur Oberstufen-Kursblockungen aus Kurs42. | Zu eng (keine Sek I, keine allgemeine UV). |
 | **LuPO `.mdb` / Laufbahnplanung JSON v2** | `APIDatenaustausch.java`, `APIGost.java` | Nur Schüler-Fachwahlen der Oberstufe. | Nicht relevant für die UV. |
 | **ENM Noten JSON v1/v2** | `APIENM.java` | Nur Noten-/Leistungsdaten aus dem Externen Notenmanager. | Nicht relevant für die UV. |
-| **SVWS-UV JSON v1** (`GET /unterrichtsverteilung/v1/export`) | `APIUnterrichtsverteilung.java`, `UVv1Export.java` | **Bisher nur Export** (kein `POST /v1/import` vorhanden). | **Noch nicht als Datei-Import nutzbar**; vielversprechend, falls SVWS künftig einen passenden Import ergänzt. |
-| **SVWS-UV Einzel-Endpunkte (REST)** (`/unterrichtsverteilung/lerngruppen/...`) | `APIUnterrichtsverteilung.java` | Gezieltes Anlegen/Ändern einzelner Datensätze im UV-Modul über REST. | **Nur perspektivisch** (erfordert direkten API-Zugang ohne Citrix-Kapselung und produktives UV-Modul). |
-| **SchILD-NRW 3 „Schnittstelle NRW“** (`.dat`-Textdateien, z. B. `Kurse.dat`) | *(Client-Funktion in SchILD-NRW 3, nicht im SVWS-Server-Quelltext geprüft)* | Klassischer Textimport im SchILD-Client. | **Optional zu prüfen** an einer realen SchILD-NRW-3-Installation (nur sinnvoll, wenn Kurse/Lehrkräfte gezielt ohne Überschreiben von Schülerdaten eingelesen werden können). |
+| **SVWS-UV JSON v1** (`GET /unterrichtsverteilung/v1/export`) | `APIUnterrichtsverteilung.java`, `UVv1Export.java` | **Bisher nur Export** (kein `POST /v1/import` vorhanden). | **Noch nicht als Datei-Import nutzbar**. |
+| **SVWS-REST-Einzelendpunkte (`PATCH`)** (`PATCH /kurse/{id}`, `PATCH /schueler/leistungsdaten/{id}`, `/unterrichtsverteilung/...`) | `APIKurse.java`, `APISchueler.java`, `APIUnterrichtsverteilung.java` | Gezieltes Ändern einzelner Kurse, Leistungsdaten und UV-Datensätze über REST. | **Einzige echte Schreibwege in die Verwaltungsdaten**, aber nur perspektivisch (erfordern direkten API-Zugang ohne Citrix-Kapselung). |
+| **SchILD-NRW 3 „Schnittstelle NRW“** (`.dat`-Textdateien, z. B. `Kurse.dat`) | *(Client-Funktion in SchILD-NRW 3, nicht im SVWS-Server-Quelltext geprüft)* | Klassischer Textimport im SchILD-Client. | **Offener Prüfpunkt** an einer realen SchILD-NRW-3-Installation (nur sinnvoll, falls ohne Risiko für Schülerdaten nutzbar). |
 
-**Folgerung:** Im SVWS-Server existiert (Stand 2. November 2026) **kein sicheres Datei-Importformat für eine reine Unterrichtsverteilung**. Der sichere Weg zurück in den Schulbetrieb verläuft daher über **saubere Exporte aus Fachwerk** (Abschnitt 6), insbesondere die Übergabeliste und die Untis-Unterrichtsdatei `GPU002.txt` (mit regulärem `GPU001.txt`-Stundenplanimport nach Untis).
+**Folgerung:** Im SVWS-Server existiert (Stand 2. November 2026) **kein sicherer Datei-Import für die Unterrichtsverteilung in den Verwaltungsdaten**. Auch der Weg über Untis (`GPU002.txt` → Untis → `GPU001.txt`) füllt im SVWS nur die Stundenplantabellen und ändert keine Kurse, Kurs- oder Fachlehrkräfte. Der einzige sichere Rückweg in die SVWS-Verwaltungsdaten ohne direkten API-Zugang ist daher **Weg 1: strukturierte Übergabeliste + automatischer Rückkontroll-Import** (Abschnitt 6). *(Da die manuelle Übertragung unbefriedigend bleibt, ist das Thema Rückweg ausdrücklich für ein späteres Review vorgemerkt.)*
 
 ---
 
-## 3. Ablauf des SQLite-Imports in Fachwerk (Vorprüfung und 8 Leseschritte)
+## 3. Ablauf des Extraktors und Imports (Vorprüfung und 8 Leseschritte)
 
-Alle unten aufgeführten SVWS-Tabellen tragen im Quelltext `setImportExport(true)` und sind damit regulärer Bestandteil jeder SVWS-SQLite-Sicherung.
+Alle unten genutzten fachlichen Tabellen tragen im Quelltext `setImportExport(true)` und sind regulärer Bestandteil jeder SVWS-SQLite-Sicherung. Ausnahme ist `Schema_Status`: Sie ist mit `setImportExport(false)` markiert, wird aber beim SQLite-Export dennoch mitgeschrieben, sodass Schritt 0 zuverlässig greift.
 
-### Schritt 0: Datei- und Schemaprüfung
+### Schritt 0: Datei-, Revisions- und Abschnittsprüfung (im lokalen Extraktor)
 
-1. Ist die hochgeladene Datei ein ZIP-Archiv (Magic Bytes `PK..`), wird die enthaltene `.sqlite`-Datei in ein temporäres Arbeitsverzeichnis entpackt und schreibgeschützt geöffnet.
+1. Ist die Sicherung ein ZIP-Archiv (Magic Bytes `PK..`), wird die enthaltene `.sqlite`-Datei temporär entpackt und schreibgeschützt (`read-only`) geöffnet.
 2. Aus `Schema_Status` werden `Revision` und `IsTainted` gelesen:
    - Bei `Revision < 45`: Warnung (veraltete Lehramts-Tabellen; Fallback auf `LehrerLehramt*` nur nach Bestätigung).
-   - Automatische **Profil-Erkennung**: Sind `UV_Planungsabschnitte` und `UV_Lerngruppen` gefüllt, bietet der Assistent neben dem **klassischen Profil** optional das **UV-Profil** an.
-3. Aus `Schuljahresabschnitte` (`ID`, `Jahr`, `Abschnitt`) wählt die Schulleitung den zu importierenden Abschnitt (Vorbelegung: neuester Abschnitt mit Lehrereinsatz) und ordnet ihn dem Ziel-`planstand` (`halbjahr`) in Fachwerk zu.
+   - **Profil-Erkennung:** Das optionale **UV-Profil** wird nur angeboten, wenn die Schema-Revision die jeweiligen `UV_*`-Tabellen führt (mindestens `REV_48`/`50`, für vollständige UV-Tabellen `REV_66`) und `UV_Planungsabschnitte` / `UV_Lerngruppen` tatsächlich gefüllt sind.
+3. Aus `Schuljahresabschnitte` (`ID`, `Jahr`, `Abschnitt`) wird der Zielabschnitt gewählt (Vorbelegung: neuester Abschnitt mit Lehrereinsatz) und dem Ziel-`planstand` (`halbjahr`) in Fachwerk zugeordnet.
 
 ### Schritte 1 bis 8: Lesereihenfolge nach Fremdschlüssel-Abhängigkeiten
 
+Wichtiger Hinweis zur Spalte `Abschnitt_ID` im SVWS: In `LehrerEntlastung`, `LehrerMehrleistung`, `LehrerAnrechnung` und `LehrerFunktionen` verweist `Abschnitt_ID` auf **`LehrerAbschnittsdaten.ID`**; in `SchuelerLeistungsdaten` dagegen auf **`SchuelerLernabschnittsdaten.ID`**.
+
 | Schritt | Ziel in Fachwerk | SVWS-Tabellen & genutzte Spalten | Transformationsregel & Hinweise |
 | --- | --- | --- | --- |
-| **1. Kataloge** | `fach`, Jahrgangszuordnung | `EigeneSchule_Faecher` (`ID`, `FachKrz`, `Bezeichnung`, `StatistikKrz`, `Fachgruppe_ID`, `Sichtbar`); `EigeneSchule_Jahrgaenge` (`ID`, `InternKrz`, `ASDJahrgang`, `SekStufe`) | Abgleich über `FachKrz` / `StatistikKrz`. Stufen (`Sek I`, `Sek II`) werden aus `SekStufe` abgeleitet. |
-| **2. Personen** | `person` | `K_Lehrer` (`ID`, `Kuerzel`, `Nachname`, `Vorname`, `PersonTyp`, `Amtsbezeichnung`, `DatumZugang`, `DatumAbgang`, `GrundAbgang`, `Sichtbar`; `Geburtsdatum` nur sofern nach 6.4 freigegeben) | Abgleich primär über SVWS-`ID` (oder `GU_ID`), sekundär über `Kuerzel`. Für Personal anderer Träger (`PersonTyp` ≠ Lehrkraft/Land) wird `Geburtsdatum` nie übernommen. `abgang_voraussichtlich` und `befristet_bis` bleiben unberührt (Pflege im Werkzeug). |
-| **3. Kapazität** | `kapazitaet` | `LehrerAbschnittsdaten` (`ID`, `Lehrer_ID`, `Schuljahresabschnitts_ID`, `Rechtsverhaeltnis`, `Beschaeftigungsart`, `Einsatzstatus`, `StammschulNr`, `PflichtstdSoll`, `UnterrichtsStd`, `MehrleistungStd`, `EntlastungStd`, `AnrechnungStd`); `LehrerEntlastung` (`Abschnitt_ID`, `EntlastungsgrundKrz`, `EntlastungStd`); `LehrerMehrleistung` (`Abschnitt_ID`, `MehrleistungsgrundKrz`, `MehrleistungStd`) | **Keine Gründe speichern!** Jede Zeile aus `LehrerEntlastung` wird anhand des ASD-Schlüssels genau **einem** Ziel zugeordnet (Alter/Schwerbehinderung → `ermaessigung_std`; Beurlaubung/Beschäftigungsverbot/Freistellung → `abwesenheit_std`; Auf-/Abrundung → `umfang_std`), damit nichts doppelt abgezogen wird. `andere_schule_std` bleibt von Hand gepflegt. `zeilenart` = `importiert`. |
-| **4. Formale Qualifikationen** | `qualifikation`, `person_qualifikation` | `LehrerPersonaldatenLehramt` (`ID`, `Lehrer_ID`, `Lehramt_Katalog_ID`); `LehrerPersonaldatenLehramtLehrbefaehigung` (`Lehreramt_ID`, `Lehrbefaehigung_Katalog_ID`, `LehrbefaehigungAnerkennung_Katalog_ID`) | Abbildung der Anerkennung auf `qualifikation.art`: `1` → Lehrbefähigung, `2` → Unterrichtserlaubnis, `3` → Unterrichtspraxis ohne formale Befähigung. Selbst gemeldete Kenntnisse und Pflichtnachweise mit Ablaufdatum (`gueltig_bis`) werden nie überschrieben. |
-| **5. Jahrgangsgerüst** | `jahrgangsgeruest` | `Klassen` (`ID`, `Schuljahresabschnitts_ID`, `Jahrgang_ID`, `Klasse`, `ASDKlasse`, `VKlasse`, `Sichtbar`); `SchuelerLernabschnittsdaten` (`Schueler_ID`, `Schuljahresabschnitts_ID`, `WechselNr`, `Klassen_ID`); `Schueler` (`ID`, `Status`, `Geloescht`) | Züge = Anzahl aktiver Klassen je `Jahrgang_ID` (in Sek II leer). Schülerzahl = `COUNT(DISTINCT Schueler_ID)` mit `WechselNr = 0`, `Schueler.Status = 2` (Aktiv) und `Geloescht <> '+'`. `grundlage` = `Ist`, `zeilenart` = `importiert`. |
-| **6. Klassenleitung & Beratung** | `einsatz` | `KlassenLehrer` (`Klassen_ID`, `Lehrer_ID`, `Reihenfolge`); `Gost_Jahrgang_Beratungslehrer` (`Abi_Jahrgang`, `Lehrer_ID`) | `Reihenfolge = 1` → Rolle `Leitung`, `>= 2` → Rolle `Stellvertretung`; `detail` = Klassenbezeichnung bzw. Abiturjahrgang. |
-| **7. Unterricht (Lerngruppen, Zuteilung, Einsatz)** | `lerngruppe`, `zuteilung`, `einsatz` | **Kurse:** `Kurse` (`ID`, `KurzBez`, `Fach_ID`, `Jahrgang_ID`, `ASDJahrgang`, `KursartAllg`, `WochenStd`, `WochenstdKL`, `Lehrer_ID`, `Schienen`, `EpochU`, `SchulNr`) + `KursLehrer` (`Kurs_ID`, `Lehrer_ID`, `Anteil`).<br>**Klassenverband:** `SchuelerLeistungsdaten` (Deduplizierung siehe Abschnitt 4).<br>**Folgejahr-Kurse (optional):** aktive `Gost_Blockung` + `Gost_Blockung_Kurse` + `Gost_Blockung_Kurslehrer` + aktives `Gost_Blockung_Zwischenergebnisse`. | Im gültigen Planstand entstehen `lerngruppe` (`zeilenart = importiert`), `zuteilung` (`ebene = Entscheidung der Schulleitung`) und summiert `einsatz` (`unterrichtsstunden` und getrennt `doppelbesetzung_std`). Kurs-Schülerzahlen werden für den Ganzkurs-Korridor in `lerngruppe.schuelerzahl` gespeichert. Ist `Kurse.SchulNr` fremd gesetzt, wird `kooperation` markiert. |
-| **8. Funktionen & Anrechnungen** | `aufgabe`, `einsatz` | `K_Schulfunktionen` (`ID`, `Bezeichnung`, `Sichtbar`); `LehrerFunktionen` (`Lehrer_ID`, `Abschnitt_ID`, `Funktion_ID`); `LehrerAnrechnung` (`Abschnitt_ID`, `AnrechnungsgrundKrz`, `AnrechnungStd`) | Funktionen mit `fuehrende_quelle = SVWS` werden verknüpft; Aufgaben mit `fuehrende_quelle = Werkzeug` bleiben unberührt. ASD-Schlüssel `945` (nicht verplante Wochenstunden) erzeugt **keine** Aufgabe. Gebündelte Anrechnungsgründe landen immer in der Prüfliste zur manuellen Zuordnung. |
+| **1. Kataloge** | `fach`, Jahrgangszuordnung | `EigeneSchule_Faecher` (`ID`, `FachKrz`, `Bezeichnung`, `StatistikKrz`, `Sichtbar` – ohne veraltete `Fachgruppe_ID`); `EigeneSchule_Jahrgaenge` (`ID`, `InternKrz`, `ASDJahrgang`, `SekStufe`) | Fächergruppen und ASD-Kataloge werden aus dem SVWS-Projekt mitgeliefert (BSD-3-Lizenzhinweis beachten). Mehrere `FachKrz` (z. B. `F6`, `F0`) ordnen sich n:1 über `StatistikKrz` einem Fachwerk-Fach zu; die Zuordnungstabelle (`fach_extern`) bleibt für Exporte erhalten. Stufen (`Sek I`, `Sek II`) folgen aus `SekStufe`. |
+| **2. Personen** | `person` | `K_Lehrer` (`ID`, `GU_ID`, `Kuerzel`, `Nachname`, `Vorname`, `PersonTyp`, `Amtsbezeichnung`, `DatumZugang`, `DatumAbgang`, `GrundAbgang`, `Sichtbar`; `Geburtsdatum` nur für `PersonTyp = 'LEHRKRAFT'` und sofern nach 6.4 freigegeben) | Abgleich primär über SVWS-`ID` / `GU_ID` (externe Zuordnungstabelle), sekundär über `Kuerzel`. Gültige `PersonTyp`-Werte im SVWS sind `LEHRKRAFT`, `SEKRETARIAT`, `PERSONAL`, `EXTERN`, `SONSTIGE` (einen Wert „Land“ gibt es nicht). Für `SEKRETARIAT`, `PERSONAL`, `EXTERN` und `SONSTIGE` wird `Geburtsdatum` nie übernommen. `abgang_voraussichtlich` und `befristet_bis` bleiben unberührt. |
+| **3. Kapazität** | `kapazitaet` | `LehrerAbschnittsdaten` (`ID`, `Lehrer_ID`, `Schuljahresabschnitts_ID`, `Rechtsverhaeltnis`, `Beschaeftigungsart`, `Einsatzstatus`, `StammschulNr`, `PflichtstdSoll`); `LehrerEntlastung` (`Abschnitt_ID` → `LehrerAbschnittsdaten.ID`, `EntlastungsgrundKrz`, `EntlastungStd`); `LehrerMehrleistung` (`Abschnitt_ID` → `LehrerAbschnittsdaten.ID`, `MehrleistungsgrundKrz`, `MehrleistungStd`) | **Keine Gründe speichern!** Zuordnung aller Schlüssel 100–380 nach der verbindlichen Tabelle unten. `Einsatzstatus`-Abbildung (ASD): `*` → „nur hier tätig“, `A` → „Stammschule hier und auch anderswo tätig“, `B` → „Stammschule anderswo“. `andere_schule_std` bleibt von Hand gepflegt. `zeilenart = importiert`. |
+| **4. Formale Qualifikationen** | `qualifikation`, `person_qualifikation` | `LehrerPersonaldatenLehramt` (`ID`, `Lehrer_ID`, `Lehramt_Katalog_ID`); `LehrerPersonaldatenLehramtLehrbefaehigung` (`Lehreramt_ID`, `Lehrbefaehigung_Katalog_ID`, `LehrbefaehigungAnerkennung_Katalog_ID`); optional ab REV_59 `LehrerUnterrichtsfaecher` | Katalog-IDs werden über den mitgelieferten ASD-Katalog (BSD-3) aufgelöst. Abbildung der Anerkennung: `1` → Lehrbefähigung, `2` → Unterrichtserlaubnis, `3` → Unterrichtspraxis ohne formale Befähigung, `4` („Sonstige“) → Unterrichtspraxis + Hinweis in der Prüfliste. Selbst gemeldete Kenntnisse und Pflichtnachweise mit `gueltig_bis` werden nie überschrieben. |
+| **5. Jahrgangsgerüst** | `jahrgangsgeruest` | `Klassen` (`ID`, `Schuljahresabschnitts_ID`, `Jahrgang_ID`, `Klasse`, `ASDKlasse`, `VKlasse` – ohne veraltete `Sichtbar`-Spalte ab REV_39); `SchuelerLernabschnittsdaten` (`ID`, `Schueler_ID`, `Schuljahresabschnitts_ID`, `WechselNr`, `Klassen_ID`); `Schueler` (`ID`, `Status`, `Geloescht`) | Züge = Anzahl der Klassen des Abschnitts je `Jahrgang_ID` mit mindestens einer aktiven Lernabschnittszeile (in Sek II leer); `Klassen.Klasse` wird als externer Schlüssel gespeichert. Schülerzahl = `COUNT(DISTINCT Schueler_ID)` mit `WechselNr = 0`, `COALESCE(Schueler.Geloescht, '-') <> '+'`; beim aktuellen Abschnitt eingeschränkt auf aktive Statuswerte (`2`, `3`, `6`), bei vergangenen Abschnitten zählt die Existenz der nicht gelöschten Lernabschnittszeile (`Schueler.Status` beschreibt nur den *heutigen* Stand!). `grundlage = Ist`, `zeilenart = importiert`. |
+| **6. Klassenleitung & Beratung** | `einsatz` | `KlassenLehrer` (`Klassen_ID`, `Lehrer_ID`, `Reihenfolge`); `Gost_Jahrgang_Beratungslehrer` (`Abi_Jahrgang`, `Lehrer_ID`) | Da `KlassenLehrer.Reihenfolge` nur eine Konvention ohne eindeutigen Index ist: `Reihenfolge = 1` → Rolle `Leitung` (bei mehreren Zeilen mit `1`: alle als `Leitung` + Prüflisten-Hinweis), `>= 2` → Rolle `Stellvertretung`; fehlt `1`, wird die kleinste Zahl als `Leitung` vorgeschlagen und in der Prüfliste markiert. `detail` = `Klassen.Klasse` bzw. Abiturjahrgang. Eigener Primärschlüssel `einsatz_id` verhindert Kollisionen bei Doppelklassenleitung oder Beratung zweier Jahrgänge. |
+| **7. Unterricht (Lerngruppen, Zuteilung, Bedarf)** | `lerngruppe`, `zuteilung`, `bedarf` (`einsatz` für Unterricht als Sicht abgeleitet) | **Kurse:** `Kurse` (`ID`, `Schuljahresabschnitts_ID`, `KurzBez`, `Fach_ID`, `Jahrgang_ID`, `Jahrgaenge` [kommagetrennt], `ASDJahrgang`, `KursartAllg`, `WochenStd`, `WochenstdKL`, `Lehrer_ID`, `Schienen` [kommagetrennt], `EpochU`, `SchulNr`) + `KursLehrer` (`Kurs_ID`, `Lehrer_ID`, `Anteil`) + `Kurs_Schueler` (`Kurs_ID`, `Schueler_ID`, `LernabschnittWechselNr = 0`).<br>**Klassenverband:** `SchuelerLeistungsdaten` (lokale Deduplizierung im Extraktor, siehe Abschnitt 4).<br>**Folgejahr-Kurse (optional):** aktive `Gost_Blockung` + `Gost_Blockung_Kurse` + `Gost_Blockung_Kurslehrer` → Ziel-Planstand `Planung`, `zeilenart = geplant`. | Kurse werden strikt auf `Kurse.Schuljahresabschnitts_ID` gefiltert; `Kurse.KurzBez` dient als externer Schlüssel. `schuelerzahl` kommt aus `Kurs_Schueler` (`LernabschnittWechselNr = 0`). `EpochU` (`'+'`/`'-'`) nennt kein Halbjahr → bei `'+'` wird das importierte Halbjahr in `gilt_in` vorbelegt und in der Prüfliste markiert. Ist `Kurse.SchulNr` fremd gesetzt, markiert der Import `kooperation` als Prüffall (ob eigene Schule Gastgeber oder Gast ist). Im gültigen Plan entstehen `lerngruppe`, `zuteilung` (`ebene = Entscheidung der Schulleitung`) und `bedarf` jeweils mit `zeilenart = importiert`; `einsatz` für Unterricht wird als Sicht daraus berechnet. |
+| **8. Funktionen & Anrechnungen** | `aufgabe`, `einsatz` | `K_Schulfunktionen` (`ID`, `Bezeichnung`, `Sichtbar`); `LehrerFunktionen` (`Abschnitt_ID` → `LehrerAbschnittsdaten.ID`, `Funktion_ID` – **ohne** veraltete Spalte `Lehrer_ID` ab REV_1); `LehrerAnrechnung` (`Abschnitt_ID` → `LehrerAbschnittsdaten.ID`, `AnrechnungsgrundKrz`, `AnrechnungStd`) | Die Lehrkraft zu `LehrerFunktionen` ergibt sich ausschließlich über `Abschnitt_ID` → `LehrerAbschnittsdaten.Lehrer_ID`. Aufgaben mit `fuehrende_quelle = Werkzeug` bleiben unberührt. ASD-Schlüssel `945` (nicht verplante Wochenstunden) erzeugt **keine** Aufgabe. Der Topf `anrechnung_aus` wird aus dem ASD-Schlüssel vorbelegt (z. B. Leitungszeit vs. zweckgebundene Zuweisungen vs. Anrechnungsstunden der Schule); gebündelte oder nicht eindeutige Anrechnungsgründe landen immer in der Prüfliste. |
 
-**Optionales UV-Leseprofil (aus derselben SQLite-Sicherung):** Nutzt eine Schule das SVWS-Modul Unterrichtsverteilung, können aus derselben Datei zusätzlich `UV_Stundentafeln` / `UV_Stundentafeln_Faecher`, `UV_Lerngruppen`, `UV_Lerngruppen_Lehrer` (`Wochenstunden` und `WochenstundenAngerechnet` → `deputat_stunden`) und `UV_Klassen_Lehrer` gelesen werden, ohne das Fachwerk-Datenmodell zu verändern.
+**Optionales UV-Leseprofil (aus derselben SQLite-Sicherung):** Nutzt eine Schule das SVWS-Modul Unterrichtsverteilung und ist die Schema-Revision ausreichend (`REV_48`/`50`/`66`), können zusätzlich `UV_Stundentafeln` / `UV_Stundentafeln_Faecher`, `UV_Lerngruppen`, `UV_Lerngruppen_Lehrer` (`Wochenstunden` und `WochenstundenAngerechnet` → `deputat_stunden`) und `UV_Klassen_Lehrer` gelesen werden. Da `UV_Lerngruppen_Lehrer` auf `UV_Lehrer` verweist und `UV_Lehrer.K_Lehrer_ID` dort `NULL` sein darf, landen nicht zugeordnete UV-Lehrkräfte als Hinweis auf der Prüfliste.
+
+### Verbindliche Zuordnungstabelle der Mehr- und Minderleistungen (ASD-Schlüssel 100 bis 380)
+
+Quelle der amtlichen Schlüssel: `recherche/asd-schluessel-lehrkraefte.md`. Jeder Schlüssel geht in genau ein Zielfeld ein, der Einzelgrund wird nicht gespeichert. Nicht gelistete oder neue Schlüssel landen auf der Prüfliste.
+
+| Katalog im SVWS | Schlüssel | Amtliche Bedeutung (gekürzt) | Zielfeld in `kapazitaet` | Fortschreibung ins Folgehalbjahr | Besonderheit / Epochen-Regel |
+| --- | ---: | --- | --- | --- | --- |
+| `LehrerMehrleistung` | **100** | Ansparphase Teilzeit im Blockmodell (§ 65 LBG) | `mehrleistung_std` | **ja (bis Enddatum)** | Läuft über mehrere Jahre bis Beginn der Freistellungsphase. |
+| `LehrerMehrleistung` | **110** | Mehrarbeit (angeordnet und regelmäßig) | `mehrleistung_std` | **nein** | Nur bei erneuter Einplanung übernehmen. |
+| `LehrerMehrleistung` | **150** | Aufrundung Pflichtstundenzahl (§ 2 Abs. 1 AVO-RL) | `umfang_std` *(addiert)* | **ja (dauerhaft)** | Gehört zu den Mehrleistungen, nicht zu den Minderleistungen! |
+| `LehrerMehrleistung` | **160** | Überschreitung aus org. Gründen (z. B. Epochenunterricht) | **Prüfliste / kein automatischer Aufschlag** | **nein** | **Nicht** zusätzlich zum Jahresausgleich aus `lerngruppe.gilt_in` rechnen (Doppelausgleich vermeiden). |
+| `LehrerMehrleistung` | **165** | Überschreitung wegen COVID-19 *(ausgelaufen 2022)* | Prüfliste | nein | Historischer Schlüssel; bei Auftreten melden. |
+| `LehrerMehrleistung` | **170** | Überschreitung Pflichtstunden-Bandbreite | `mehrleistung_std` | **nein** | Jährlich neu planen/prüfen. |
+| `LehrerEntlastung` | **200** | Altersermäßigung | `ermaessigung_std` | **ja** | Einzelgrund wird nicht gespeichert. |
+| `LehrerEntlastung` | **210** | Schwerbehinderung (Regelanrechnung) | `ermaessigung_std` | **ja** | Einzelgrund wird nicht gespeichert. |
+| `LehrerEntlastung` | **220** | Schwerbehinderung (Erhöhung auf Antrag) | `ermaessigung_std` | **ja** | Einzelgrund wird nicht gespeichert. |
+| `LehrerEntlastung` | **230** | Beurlaubung / Elternzeit (Rückkehr im Schuljahr) | `abwesenheit_std` | **bis `gilt_bis`** | Rückkehrdatum in `kapazitaet.gilt_bis` pflegen. |
+| `LehrerEntlastung` | **240** | Langfristige Erkrankung | `abwesenheit_std` | **nein (Prüfliste)** | Kein Grund speichern; beim Folgehalbjahr prüfen. |
+| `LehrerEntlastung` | **250** | Beschäftigungsverbot § 3 MuSchG | `abwesenheit_std` | **bis `gilt_bis`** | Kein Grund speichern. |
+| `LehrerEntlastung` | **255** | Teilbeschäftigungsverbot § 3 MuSchG | `abwesenheit_std` | **bis `gilt_bis`** | Kein Grund speichern. |
+| `LehrerEntlastung` | **260** | Wiedereingliederungsmaßnahme | `abwesenheit_std` | **nein (Prüfliste)** | Befristet; beim Folgehalbjahr prüfen. |
+| `LehrerEntlastung` | **270** | Rückgabe vorgeleisteter Stunden (Altersteilzeit) | `ermaessigung_std` | **bis `gilt_bis` (Prüfliste)** | Befristete Rückgabe. |
+| `LehrerEntlastung` | **275** | Rückgabe Vorgriffsstunden | `ermaessigung_std` | **bis `gilt_bis` (Prüfliste)** | Befristete Rückgabe. |
+| `LehrerEntlastung` | **280** | Seiteneinsteigerentlastung *(ausgelaufen 2009)* | Prüfliste | nein | Historischer Schlüssel; bei Auftreten melden. |
+| `LehrerEntlastung` | **290** | Freistellungsphase Teilzeit im Blockmodell (§ 65 LBG) | `abwesenheit_std` | **bis `gilt_bis`** | Endet mit Ablauf der Freistellungsphase. |
+| `LehrerEntlastung` | **300** | Sonstige Ermäßigungen aus pers. Gründen | `ermaessigung_std` | **nein (Prüfliste)** | Kein Grund speichern; beim Folgehalbjahr prüfen. |
+| `LehrerEntlastung` | **350** | Abrundung Pflichtstundenzahl (§ 2 Abs. 1 AVO-RL) | `umfang_std` *(abgezogen)* | **ja (dauerhaft)** | Wirksame Pflichtstundenzahl nach Rundung. |
+| `LehrerEntlastung` | **360** | Unterschreitung aus org. Gründen (z. B. Epochenunterricht) | **Prüfliste / kein automatischer Abzug** | **nein** | **Nicht** zusätzlich zum Jahresausgleich aus `lerngruppe.gilt_in` rechnen (Doppelausgleich vermeiden). |
+| `LehrerEntlastung` | **365** | Unterschreitung wegen COVID-19 *(ausgelaufen 2022)* | Prüfliste | nein | Historischer Schlüssel; bei Auftreten melden. |
+| `LehrerEntlastung` | **370** | Unterschreitung Pflichtstunden-Bandbreite | `ermaessigung_std` *(Prüfliste)* | **nein** | Jährlich neu prüfen. |
+| `LehrerEntlastung` | **380** | Fortbildung sonderpäd. Lehramt | `ermaessigung_std` | **bis `gilt_bis` (Prüfliste)** | Befristete Qualifizierungsentlastung. |
 
 ---
 
-## 4. Deduplizierung von `SchuelerLeistungsdaten` (Klassenverband)
+## 4. Lokale Deduplizierung von `SchuelerLeistungsdaten` (Klassenverband)
 
-Unterricht im Klassenverband (ohne Kurs) steht in SchILD/SVWS nicht in `Kurse`, sondern als Einzelzeile bei jedem Schüler in `SchuelerLeistungsdaten` (`Kurs_ID IS NULL`). Eine naive Summierung würde eine zweistündige Klasse mit 28 Schülerinnen und Schülern als 56 Stunden zählen. Deshalb gelten feste Deduplizierungsregeln:
+Unterricht im Klassenverband (ohne Kurs) steht in SchILD/SVWS nicht in `Kurse`, sondern als Einzelzeile bei jedem Schüler in `SchuelerLeistungsdaten` (`Kurs_ID IS NULL`). Die Deduplizierung läuft bereits im **lokalen Extraktor**, sodass keine Schüler-Einzelzeilen nach Fachwerk übertragen werden:
 
-1. **Grundmenge filtern:** Join `SchuelerLeistungsdaten` über `Abschnitt_ID` auf `SchuelerLernabschnittsdaten` (`Schuljahresabschnitts_ID` = Zielabschnitt, `WechselNr = 0`) und `Schueler` (`Status = 2` [Aktiv], `Geloescht <> '+'`), eingeschränkt auf `Kurs_ID IS NULL`.
+1. **Grundmenge filtern:** Join `SchuelerLeistungsdaten` über `Abschnitt_ID` auf **`SchuelerLernabschnittsdaten.ID`** (`Schuljahresabschnitts_ID` = Zielabschnitt, `WechselNr = 0`) und `Schueler` (`COALESCE(Geloescht, '-') <> '+'`; beim laufenden Abschnitt zusätzlich aktive Statuswerte `Status IN (2, 3, 6)`), eingeschränkt auf:
+   - `Kurs_ID IS NULL`
+   - Ausschluss von Nicht-Unterrichtszeilen: `AbschlussJahrgang IS NULL`, `VorherAbgeschl IS NULL` (bzw. `'-'`) und `SchulNr IS NULL`.
 2. **Gruppenschlüssel (Lerngruppe im Klassenverband):** Gruppierung nach **`(Klassen_ID, Fach_ID, KursartAllg, Fachlehrer_ID)`**.
-   - `schuelerzahl` = `COUNT(DISTINCT Schueler_ID)`.
-   - `wochenstunden` = häufigster Wert (Modus) von `SchuelerLeistungsdaten.Wochenstunden` in der Gruppe. Gibt es innerhalb derselben Gruppe abweichende Wochenstundenzahlen (z. B. Pflegefehler bei einzelnen Schülern), erzeugt der Import eine **Datenqualitäts-Warnung** in der Prüfliste.
-   - `fachlehrer_ID IS NULL`: Gruppe wird als unbesetzte Lerngruppe importiert und in der Prüfliste markiert.
-3. **Doppelbesetzung / Zusatzkraft:** Ist in der Gruppe `Zusatzkraft_ID` gesetzt, wird für diese Person eine eigene Zeile in `zuteilung` mit `doppelbesetzung = ja` und `wochenstunden = Modus(WochenstdZusatzkraft)` angelegt. Sie zählt in `einsatz.doppelbesetzung_std`, nicht zur Soll-Deckung des Fachs.
-4. **Teilungs- und Kopplungsschutz:** Unterrichten zwei verschiedene `Fachlehrer_ID` dasselbe Fach in derselben Klasse bei **disjunkten** Schülergruppen (z. B. geteilter Religions- oder Förderunterricht ohne Kursanlage), ergeben sie über den Gruppenschlüssel zwei getrennte Lerngruppen. Überlappen sich die Schülermengen derselben `(Klassen_ID, Fach_ID)`, meldet die Prüfliste einen Hinweis auf möglichen Teamunterricht oder Datenfehler.
-5. **Stabiler Verweis auf das Vorjahr (`vorgaenger_id`):** Da `SchuelerLeistungsdaten` keine dauerhafte Lerngruppen-ID führen, verknüpft Fachwerk beim Übergang ins neue Schuljahr Klassen-Lerngruppen über `(Klassen.VKlasse → Vorgängerklasse, Fach_ID, KursartAllg)` und fortgeführte Kurse über `(KurzBez/Kursart, Fach_ID)`.
+   - `schuelerzahl` = `COUNT(DISTINCT Schueler_ID)` (nur die Anzahl geht ins Importpaket).
+   - `wochenstunden` = häufigster Wert (Modus) von `SchuelerLeistungsdaten.Wochenstunden` in der Gruppe. Bei abweichenden Wochenstunden innerhalb der Gruppe entsteht eine **Datenqualitäts-Warnung**; ist der Wert `0` oder `NULL`, greift als Ersatzwert die schuleigene `stundentafel` samt Warnung in der Prüfliste.
+   - `Fachlehrer_ID IS NULL`: Gruppe wird als unbesetzte Lerngruppe übernommen und in der Prüfliste markiert.
+3. **Doppelbesetzung / Zusatzkraft:** Ist in der Gruppe `Zusatzkraft_ID` gesetzt, entsteht für diese Person eine eigene Zeile in `zuteilung` mit `doppelbesetzung = ja` und `wochenstunden = Modus(WochenstdZusatzkraft)` (zählt in der Unterrichts-Sicht unter `doppelbesetzung_std`, nicht zur Soll-Deckung).
+4. **Teilungs- und Kopplungsschutz:**
+   - Unterrichten zwei verschiedene `Fachlehrer_ID` dasselbe Fach in derselben Klasse bei **disjunkten** Schülergruppen, ergeben sie zwei getrennte Lerngruppen. Überlappen sich die Schülermengen derselben `(Klassen_ID, Fach_ID)`, meldet die Prüfliste möglichen Teamunterricht oder einen Pflegefehler.
+   - **Kopplungsverdacht (klassenübergreifend ohne Kursanlage):** Unterrichten dieselbe `Fachlehrer_ID` und dasselbe `Fach_ID` im selben Jahrgang mehrere Klassen und übersteigt die Gesamtsumme der Person dabei ihre verfügbare Kapazität (z. B. klassenübergreifende 2. Fremdsprache ohne Kursanlage in SchILD), erzeugt der Import einen eigenen Prüfpunkt „Kopplungsverdacht“ zum Zusammenfassen.
+5. **Stabiler Verweis auf das Vorjahr (`vorgaenger_id`):** Klassen-Lerngruppen werden über `(Klassen.VKlasse → Vorgängerklasse, Fach_ID, KursartAllg)` verknüpft, fortgeführte Kurse über `(KurzBez, Fach_ID)`.
 
 ---
 
-## 5. Prüfliste (Diff vor Übernahme) und automatische Summenprobe
+## 5. Prüfliste (Diff vor Übernahme) und Summenprobe gegen Detailtabellen
 
-Ein Import schreibt niemals stillschweigend in den Produktivbestand. Zuerst rechnet Fachwerk einen vollständigen **Vergleich (Diff)** gegen den aktuellen Stand und zeigt eine strukturierte **Prüfliste** in fünf Kategorien:
+Ein Import schreibt niemals stillschweigend in den Bestand. Zuerst rechnet Fachwerk einen vollständigen **Vergleich (Diff)** und legt eine **Prüfliste** in fünf Kategorien vor:
 
-1. **Neue Einträge:** neue Personen (z. B. Neueinstellungen, LAA), neue Fächer, neue Funktionen aus `K_Schulfunktionen`, neue Lerngruppen.
-2. **Geänderte Verwaltungsdaten:** geänderte Pflichtstunden/Ermäßigungen/Abwesenheiten, neue Lehrbefähigungen, geänderte Einsatzstatus (Abordnung), weggefallene Personen (`DatumAbgang` gesetzt).
-3. **Konflikte mit geplanten Zeilen:** Wenn ein Planstand der Art „Planung“ bereits Zeilen mit `zeilenart = geplant` enthält, werden diese **nie** überschrieben – die Prüfliste legt beide Werte nebeneinander zur Entscheidung vor.
-4. **Manuell zuzuordnende Anrechnungen:** jede Zeile aus `LehrerAnrechnung`, deren amtlicher Schlüssel mehrere Aufgaben bündelt oder sich im Betrag geändert hat.
-5. **Datenqualitäts-Warnungen:** uneinheitliche Wochenstunden innerhalb einer deduplizierten Klasse, `Fachlehrer_ID IS NULL`, veraltete SVWS-Revision (`< 45`), doppelte Kürzel.
+1. **Neue Einträge:** neue Personen, neue Fächer, neue Funktionen aus `K_Schulfunktionen`, neue Lerngruppen.
+2. **Geänderte Verwaltungsdaten:** geänderte Pflichtstunden/Ermäßigungen/Abwesenheiten, neue Lehrbefähigungen, geänderte Einsatzstatus, weggefallene Personen (`DatumAbgang` gesetzt).
+3. **Abgleich mit geplanten Zeilen (inkl. Übergang `Planung` → `gültig`):** Entspricht eine geplante Zeile (`zeilenart = geplant`) dem Import inhaltlich, wird sie beim Übergang auf „gültig“ automatisch als `importiert` bestätigt. Nur **echte Abweichungen** zwischen Planung und Import landen auf der Prüfliste – geplante Zeilen werden nie stillschweigend überschrieben.
+4. **Manuell zuzuordnende Anrechnungen und Sonderfälle:** gebündelte oder geänderte `LehrerAnrechnung`-Zeilen, Schlüssel mit Prüflisten-Markierung (z. B. 160/360/240/260/300/370), unklare `KlassenLehrer.Reihenfolge`, fremde `Kurse.SchulNr`, `EpochU = '+'`.
+5. **Datenqualitäts-Warnungen:** uneinheitliche oder fehlende (`0`/`NULL`) Wochenstunden, `Fachlehrer_ID IS NULL`, Kopplungsverdacht, veraltete SVWS-Revision (`< 45`), doppelte Kürzel.
 
-**Automatische Summenprobe nach Übernahme:**  
-Unmittelbar nach dem Import vergleicht Fachwerk für jede Lehrkraft:
-- Summe der importierten `zuteilung.deputat_stunden` (inkl. Doppelbesetzung) gegen `LehrerAbschnittsdaten.UnterrichtsStd`,
-- Summe der zugeordneten `einsatz.anrechnungsstunden` gegen `LehrerAbschnittsdaten.AnrechnungStd`,
-- verfügbare Kapazität gegen `PflichtstdSoll − EntlastungStd + MehrleistungStd`.
+**Automatische Summenprobe nach Übernahme (gegen Detailtabellen):**  
+Im SVWS-Quelltext wird `LehrerAbschnittsdaten.UnterrichtsStd` nicht fortgeschrieben, und auch `AnrechnungStd`, `EntlastungStd` und `MehrleistungStd` sind Altfelder aus SchILD 2 ohne Gewähr auf Aktualität. Die verbindliche Summenprobe vergleicht deshalb gegen die **Detailtabellen aus dem Importpaket**:
 
-Jede Abweichung (`> 0,01 Std.`) wird sofort als eigener Prüfpunkt angezeigt. Das fängt doppelt gezählten Teamunterricht, vergessene Klassen oder fehlerhaft gebündelte Anrechnungen zuverlässig ab.
+- Summe der übernommenen `zuteilung.deputat_stunden` (inkl. Doppelbesetzung) gegen die Summe aus `Kurse.WochenstdKL` + `KursLehrer.Anteil` + deduplizierten `SchuelerLeistungsdaten`,
+- Summe der zugeordneten `einsatz.anrechnungsstunden` gegen `Σ LehrerAnrechnung.AnrechnungStd` (abzüglich Schlüssel 945),
+- berechnete Kapazität (`umfang_std − ermaessigung_std − abwesenheit_std + mehrleistung_std`) gegen `PflichtstdSoll` abzüglich `Σ LehrerEntlastung` zuzüglich `Σ LehrerMehrleistung` (gemäß der Schlüssel-Tabelle oben).
+
+Jede Abweichung (`> 0,01 Std.`) erscheint sofort als Prüfpunkt. Die Summenfelder in `LehrerAbschnittsdaten` können höchstens zusätzlich als unverbindlicher Hinweis eingeblendet werden, steuern aber keine Fehlermeldung.
 
 ---
 
 ## 6. Sichere Exportwege aus Fachwerk (entschiedene Unterrichtsverteilung)
 
-Da kein Zurückspielen per SQLite stattfindet und im SVWS-Server kein direktes UV-Datei-Importformat existiert, bietet Fachwerk **zwei sofort einsetzbare sichere Exporte** plus klar abgegrenzte Perspektiven:
+Da das Zurückspielen per SQLite verboten ist und der SVWS keinen Datei-Import für die Unterrichtsverteilung in den Verwaltungsdaten kennt, trennt Fachwerk sauber zwischen dem **Rückweg in die SVWS-Verwaltungsdaten** und der **Übergabe an die Stundenplanung**:
 
-### Weg 1 (Standard für jede Schule): Strukturierte Übergabeliste (Excel / CSV / PDF)
+### Weg 1 – Einziger sicherer Rückweg in die SVWS-Verwaltungsdaten (ohne API): Übergabeliste + Rückkontroll-Import
 
-- **Inhalt:** Alle entschiedenen Lerngruppen (`ebene = Entscheidung der Schulleitung`) mit Fach, Jahrgang, Klasse/Kurs, Kursart, Wochenstunden, Deputatsstunden, Epochen-Halbjahr, Kooperation, Lehrkraft (Haupt- und Zusatzkraft), geplanter Klassenleitung sowie einer **Änderungsliste** (Abweichungen gegenüber dem Fachschaftsvorschlag und gegenüber dem Vorjahr).
-- **Nutzen:** 100 % sicher, sofort nutzbar für die gezielte Pflege in SchILD/SVWS oder jedem Stundenplanprogramm sowie als Rückmeldeblatt für die Fachschaften.
+- **Struktur genau nach SVWS-Pflegereihenfolge (Excel / CSV / PDF):**
+  1. **Klassenleitungen** (`Klassen` / `KlassenLehrer`, mit exaktem `Klassen.Klasse`-Kürzel),
+  2. **Kurse & Kurslehrkräfte** (`Kurse` / `KursLehrer`, mit exaktem `Kurse.KurzBez` – in SchILD/SVWS wird die Lehrkraft je Kurs einmalig gesetzt, nicht je Kind),
+  3. **Fachlehrkräfte im Klassenverband** (gruppiert nach Klasse und Fach für den Gruppenprozess in SchILD-NRW 3 / SVWS-Client),
+  4. **Änderungsliste** (Abweichungen gegenüber dem Fachschaftsvorschlag und gegenüber dem Vorjahr) sowie Rückmeldeblätter je Fachschaft.
+- **Rückkontroll-Import als Abnahme:** Nach der Pflege in SchILD/SVWS liest Fachwerk über den lokalen Extraktor den neuen SVWS-Stand ein und gleicht ihn **Zeile für Zeile gegen den entschiedenen UV-Plan** ab. Jede vergessene oder abweichende Klasse/Kurs-Zuteilung erscheint unmittelbar auf der Prüfliste.
+- **Vormerkung für späteres Review:** *Dieser manuelle Übertragungsschritt ist zwar 100 % sicher, aber im Komfort noch nicht zufriedenstellend und deshalb ausdrücklich für ein späteres Review (Prüfung weiterer sicherer Rückwege) vorgemerkt.*
 
-### Weg 2 (Königsweg für Untis-Schulen, ohne direktes Schreiben in den SVWS): Untis `GPU002.txt`
+### Weg 2 – Übergabe an die Stundenplanung (Untis): `GPU002.txt`
 
-Der sichere Gesamtfluss ohne API-Zugriff lautet:  
-**SVWS (SQLite-Sicherung, nur lesend) → Fachwerk (UV & Abgleich) → `GPU002.txt` → Untis (Stundenplanung, Freistunden, Teilzeit-Tage) → `GPU001.txt` (regulärer SVWS-Stundenplanimport) → SVWS.**
+- **Zweck:** Spart das Abtippen der entschiedenen Unterrichtsverteilung in **Untis** (dort erfolgen Raum-, Zeit-, Freistunden- und Teilzeit-Tage-Planung).
+- **Wichtige Klarstellung:** Der anschließende reguläre `GPU001.txt`-Import aus Untis in den SVWS erzeugt dort **ausschließlich einen neuen, inaktiven Stundenplan** (`Stundenplan_*`) und ersetzt **nicht** Weg 1 für die Verwaltungsdaten (Zeugnisse, Notenmanager, Statistik).
+- **Spaltenzuordnung nach `UntisGPU002.java` (CSV mit Semikolon/Anführungszeichen):**
 
-Das Spaltenformat der `GPU002.txt` ist im SVWS-Quelltext (`svws-core/.../untis/UntisGPU002.java`) als CSV mit Semikolon-/Anführungszeichen-Konvention dokumentiert. Wesentliche Zuordnung aus Fachwerk:
-
-| Feld in `UntisGPU002` | Herkunft aus Fachwerk | Hinweis |
+| Feld in `UntisGPU002` | Herkunft aus Fachwerk | Hinweis / bekannte Grenzen |
 | --- | --- | --- |
-| `idUnterricht` | fortlaufende oder stabile `lerngruppe_id` | Eindeutige Unterrichtsnummer je Lerngruppe (bzw. je Zuteilung bei Kopplung) |
-| `wochenstunden` / `wochenstundenKlasse` | `lerngruppe.wochenstunden` | Vorgesehene Wochenstunden der Lerngruppe |
-| `wochenstundenLehrer` | `zuteilung.wochenstunden` (bzw. `deputat_stunden`) | Bei Doppelbesetzung getrennte Kopplungszeile mit identischer `idUnterricht` |
-| `klasseKuerzel` | Klasse aus `lerngruppe.bezeichnung` (bzw. Jahrgang bei Oberstufenkursen) | Muss exakt dem `Klassen.Klasse`-Kürzel aus dem SVWS-Import entsprechen |
-| `lehrerKuerzel` | `person.kuerzel` | Exaktes SVWS-Kürzel |
-| `fachKuerzel` | `fach.kuerzel` | Exaktes SVWS-Fachkürzel |
-| `studentenZahl` | `lerngruppe.schuelerzahl` | Optional |
-| `datumVon` / `datumBis` | abgeleitet aus `lerngruppe.epoche_halbjahr` | Für Epochenunterricht (1. HJ oder 2. HJ) |
-| `text` / `beschreibung` | `lerngruppe.kursart` / `lerngruppe.schiene` | Optional zur Orientierung in Untis |
+| `idUnterricht` | fortlaufende oder stabile Unterrichtsnummer | Ob Untis Doppelbesetzungen/Kopplungen über identische `idUnterricht` erwartet, ist an einer realen Untis-Installation zu prüfen (nicht aus `UntisGPU002.java` belegt). |
+| `wochenstunden` / `wochenstundenKlasse` / `wochenstundenLehrer` | `lerngruppe.wochenstunden` bzw. `zuteilung.wochenstunden` | **Achtung:** Die Stundenfelder in `UntisGPU002.java` sind **ganzzahlig (`long`)** – halbe Deputatsstunden (z. B. 0,5) lassen sich über `GPU002.txt` nicht darstellen und erscheinen in der Übergabeliste (Weg 1). |
+| `klasseKuerzel` | externer Schlüssel `Klassen.Klasse` (bei Kursen Jahrgang) | Muss exakt dem SVWS-Klassenkürzel entsprechen. |
+| `lehrerKuerzel` | `person.kuerzel` | Exaktes SVWS-Kürzel. |
+| `fachKuerzel` | bei Klassenverband `fach_extern.FachKrz`, **bei Kursen `Kurse.KurzBez`** | Wichtig für die Zuordnung in Untis und beim späteren `GPU001`-Stundenplanimport. |
+| `studentenZahl` | `lerngruppe.schuelerzahl` | Optional. |
+| `datumVon` / `datumBis` | aus `lerngruppe.gilt_in` und Halbjahresgrenzen | Format **`JJJJMMTT`** (für Epochenunterricht 1. HJ oder 2. HJ). |
+| `text` / `beschreibung` | `lerngruppe.kursart` / `lerngruppe.schiene` | Optional zur Orientierung in Untis. |
 
-*Offene Praxisprüfung (vor Umsetzung):* An einer realen Untis-Installation prüfen, welche Spalten der `GPU002.txt` beim Einlesen zwingend gefüllt sein müssen und wie Kopplungen/Kurse der Sek II (Schienen, `GPU015`/`GPU019`) am saubersten mit der eigenen Untis-Konfiguration zusammenspielen.
+*Offene Praxisprüfung (vor Umsetzung):* An einer realen Untis-Installation prüfen, welche Spalten Pflicht sind und wie Kopplungen/Oberstufenkurse (`GPU015`/`GPU019`) zusammenspielen.
 
-### Weg 3 (Perspektivisch / nach lokaler Prüfung)
+### Weg 3 – Perspektivische Schreibwege (für späteres Review)
 
-- **SchILD-NRW 3 Schnittstelle NRW (`Kurse.dat`):** Falls eine Schule ohne Untis arbeitet, vor Umsetzung an einer realen SchILD-NRW-3-Installation prüfen, ob der klassische Textimport für Kurse/Lehrkräfte gezielt und ohne Überschreiben von Schülerleistungsdaten nutzbar ist.
-- **SVWS-UV JSON v1:** Sobald das SVWS-Projekt neben `GET /unterrichtsverteilung/v1/export` ein passendes Datei-Importformat anbietet, lässt sich dafür ein kleiner Export-Adapter in Fachwerk ergänzen.
-- **Direkte SVWS-REST-API:** Bleibt als späterer, optionaler Adapter für Schulen mit direktem Netzzugriff auf den SVWS-Server offen (ohne Änderung am Fachwerk-Kernmodell).
+- **Direkte SVWS-REST-API (`PATCH`):** Sobald direkter API-Zugang besteht, sind `PATCH /kurse/{id}`, `PATCH /schueler/leistungsdaten/{id}` und die UV-Einzelendpunkte die einzigen sauberen programmatischen Schreibwege in die SVWS-Verwaltungsdaten.
+- **SchILD-NRW 3 Schnittstelle NRW (`Kurse.dat`):** An einer realen SchILD-NRW-3-Installation prüfen, ob Kurse und Kurslehrkräfte damit gezielt und ohne Risiko für Schülerdaten aktualisiert werden können.
+- **SVWS-UV JSON v1:** Falls das SVWS-Projekt künftig ein Gegenstück (`POST /v1/import`) zum bestehenden Export ergänzt, lässt sich ein entsprechender Adapter anschließen.

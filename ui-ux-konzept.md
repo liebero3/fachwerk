@@ -1,6 +1,6 @@
 # Fachwerk: Usability- und UI/UX-Konzept (Seitenplan und Abläufe)
 
-**Status:** Konzeptentwurf zu Roadmap-Schritt B2, Stand 17. Dezember 2026. Grundlage ist die vierte Fassung des Hauptentwurfs (`gesamtwerkzeug-hauptentwurf.md`). Die zugehörigen interaktiven Wireframe-Mockups liegen in `ui-ux-mockups.html` und nutzen ausschließlich die erfundenen Beispieldaten aus Abschnitt 3.
+**Status:** Konzeptentwurf zu Roadmap-Schritt B2 (bereinigt nach A4 und unabhängigem Review vor B5), Stand 17. Dezember 2026. Grundlage ist die vierte Fassung des Hauptentwurfs (`gesamtwerkzeug-hauptentwurf.md`). Die zugehörigen interaktiven Wireframe-Mockups in `ui-ux-mockups.html` zeigen den ersten B2-Stand (vor A4 und Review-Bereinigung) und werden zu Beginn von B5 nachgezogen; sie nutzen ausschließlich die erfundenen Beispieldaten aus Abschnitt 3.
 
 Das Konzept beschreibt Informationsarchitektur, Rollen-Einstiege, Arbeitsabläufe und Bedienlogik mit dem Ziel maximaler Alltagstauglichkeit (Usability). Visuelles Design, Farben und technische Komponentenbibliothek sind bewusst nachrangig.
 
@@ -28,15 +28,15 @@ Das Konzept beschreibt Informationsarchitektur, Rollen-Einstiege, Arbeitsabläuf
 
 ---
 
-## 2. Rollen-Einstiege (Anmeldung über offenes OIDC)
+## 2. Rollen-Einstiege (geteilte Netzarchitektur & offenes OIDC)
 
-Die Anmeldung erfolgt über eine erweiterbare OpenID-Connect-Schnittstelle (OIDC, zum Beispiel Keycloak als erster Provider). Die Rolle steuert nicht nur Zugriffsrechte, sondern auch die **Navigationskomplexität** – niemand sieht Menüpunkte, die er nicht braucht:
+Netz-Erreichbarkeit und Anmeldung sind bewusst getrennt: Der **Kern** (Schulleitung, Stellvertretung, Sekretariat) läuft abgeschirmt im **Verwaltungsnetz**. Für Lehrkräfte läuft außerhalb ein **schlanker Eingabeteil** nach dem Muster des externen Notenmanagers (Austausch über schmale, verschlüsselte Pakete). Die Anmeldung erfolgt über eine erweiterbare OpenID-Connect-Schnittstelle (OIDC, zum Beispiel Keycloak als erster Provider). Die Rolle steuert nicht nur Zugriffsrechte, sondern auch die **Navigationskomplexität** – niemand sieht Menüpunkte, die er nicht braucht:
 
 | Rolle | Einstieg nach Anmeldung | Sichtbare Bereiche | Schreibrechte |
 | --- | --- | --- | --- |
-| **Schulleitung / Stellvertretung** (besonders geschützt, z. B. 2FA / Netzschutz) | **Lagebild** | Alle 5 Arbeitsräume + Systembereich (SQLite-Import, Stundentafel/Kataloge, Einstellungen) | Alles außer Klasse 2 (Wünsche/Selbstauskunft sind schreibgeschützt für die SL); Klasse 3 nur gemeinsam bestätigt |
-| **Lehrkraft** | **Mein Personenblatt** (kein Schulleitungsmenü) | Genau 1 Arbeitsbereich mit 3 klaren Karten: *Daten prüfen*, *Meine Einsätze & Aufgaben*, *Meine Wünsche & Kenntnisse* | Eigene Wünsche (`wunsch` inkl. Sichtbarkeits-Schalter je Eintrag), eigene selbst gemeldete Kenntnisse, Bestätigung gemeinsamer Vereinbarungen, Korrekturhinweis bei fehlerhaften Stammdaten |
-| **Sekretariat** | **Nachweise & Fristen** | Fokussierte Arbeitsliste für Zertifikate/Pflichtnachweise und Stammdaten externer Beschäftigter (kein Zugriff auf Wünsche, Vereinbarungen oder Varianten) | Pflichtnachweise (`person_qualifikation` mit Ablaufdatum), Stammdaten/Vertragsende von Personal anderer Träger |
+| **Schulleitung / Stellvertretung** *(im Verwaltungsnetz)* | **Lagebild** | Alle 5 Arbeitsräume + Systembereich (SVWS-Importpaket, Stundentafel/Kataloge, Einstellungen) | Alles außer Klasse 2 (Wünsche/Selbstauskunft sind schreibgeschützt für die SL); Klasse 3 nur gemeinsam bestätigt |
+| **Lehrkraft** *(ausgelagerter OIDC-Eingabeteil)* | **Mein Personenblatt** (kein Schulleitungsmenü) | Genau 1 Arbeitsbereich mit 3 klaren Karten: *Daten prüfen*, *Meine Einsätze & Aufgaben*, *Meine Wünsche & Kenntnisse* | Eigene Wünsche (`wunsch` inkl. Sichtbarkeits-Schalter je Eintrag), eigene selbst gemeldete Kenntnisse, Bestätigung gemeinsamer Vereinbarungen, Korrekturhinweis bei fehlerhaften Stammdaten |
+| **Sekretariat** *(im Verwaltungsnetz)* | **Nachweise & Fristen** | Fokussierte Arbeitsliste für Zertifikate/Pflichtnachweise und – sofern von der Schulleitung delegiert (Abschnitt 7.3) – Vertragsdaten externer Beschäftigter (kein Zugriff auf Wünsche, Vereinbarungen oder Varianten) | Pflichtnachweise (`person_qualifikation` mit Ablaufdatum), optional Vertragsdaten von Personal anderer Träger |
 
 Fachschaften benötigen im Standardbetrieb **keine eigene Rolle und kein Schreibrecht** in Fachwerk: Ihre Vorschläge werden über strukturierte Vorlagen/Formulare eingeholt und von der Schulleitung importiert.
 
@@ -51,7 +51,7 @@ Fachschaften benötigen im Standardbetrieb **keine eigene Rolle und kein Schreib
 | **3. Fächer & Vorschau** | Fachbilanz je Planstand, Fachpotenzial, Variantenvergleich (Umbesetzungen), Vorschau (2–5 Jahre nach Abgangssicherheit + aufrückende Jahrgänge), Mehrjahres-Zügigkeitsvorschau nach Prognoseszenario mit Ganzkurs-Korridor, Grundlagen der Ausschreibung (Fach-Teil) | Laufende Fachkontrolle und mittel-/langfristige Personalplanung (Hauptzweck 2) |
 | **4. Aufgaben & GVP** | Aufgabenkatalog & Geschäftsverteilungsplan, Aufgabenblatt (mit Reserve & Wünschen), Ein-Personen-Aufgaben (4 Zustände), Anrechnungsbilanz je Topf, Schulprogramm-Deckung, Fristenliste (Pflichtnachweise, Wahlämter, Verträge), Abgleich rechtliche Prüfliste, Fortbildungsbedarf | Übersicht und Absicherung aller Aufgaben außerhalb des Unterrichts |
 | **5. Kollegium** | Kollegiumsliste (erzeugtes Personaltableau), Personenblatt (erzeugtes Portfolio inkl. Einsatzgeschichte, Wünsche, Vereinbarungen, Planungshinweis), Abgangsvorschau je Person, Liste befristeter Kapazität, Belastungsbilanz, ungenutzte Qualifikationen, Wunsch-Bedarf-Abgleich, Liste der Gesprächsanlässe | Personalüberblick, Übergaben und Gesprächsvorbereitung |
-| **System** *(dezent im Menüfuß)* | SVWS-SQLite-Import (mit Diff-Prüfliste und Summenprobe), Stundentafel & Jahrgangsgerüst, Prognoseszenarien, Kataloge (`fach`, `qualifikation`), OIDC-Einstellungen | 2–3× im Jahr beim Import und bei Stundentafel-Änderungen |
+| **System** *(dezent im Menüfuß)* | SVWS-Import (schmales Paket des lokalen Extraktors mit Diff-Prüfliste und Summenprobe), Stundentafel & Jahrgangsgerüst, Prognoseszenarien, Kataloge (`fach`, `qualifikation`), OIDC-/Paket-Einstellungen | 2–3× im Jahr beim Import und bei Stundentafel-Änderungen |
 
 ---
 
@@ -85,7 +85,7 @@ Die UV-Seite führt oben einen klaren **5-Schritte-Stepper**, zwischen dem jeder
      - 🟡 *Hinweise* (doppelte Schiene, geplante Klassenleitung ohne Unterricht in ihrer Klasse, hohe Zahl an Korrekturgruppen als neutraler Zählhinweis, Abweichung über Toleranz eines optionalen Fachrahmens).
    - **Gesamtmatrix (Lehrkräfte × Fächer):** Kreuztabelle mit Spalten für jedes Fach, Gesamtstunden, Unterrichtssoll, Saldo und Anzahl Lerngruppen. Ein Klick auf einen Konflikt oder eine Zelle öffnet rechts die **Entscheidungs-Schublade**: Dort ändert die Schulleitung Zuteilungen in der Ebene *Entscheidung* – Vorbelegung (📌) und Fachschaftsvorschlag bleiben als dezente Referenz daneben sichtbar, und der Saldo aktualisiert sich sofort live.
 5. **Entscheidung & Export:**  
-   Zusammenfassung aller Abweichungen zwischen Fachschaftsvorschlag und Entscheidung (als Gesprächsgrundlage für Rückmeldungen an die Fachschaften), Schaltfläche *„Entscheidung festschreiben“* sowie strukturierter **Export** (Übergabeliste CSV/Excel, nach Prüfung ggf. Untis-`GPU002.txt`). Änderungen aus der Stundenplan-Rückkopplung (etwa Freistunden oder rechtlich gesicherte freie Tage bei Teilzeit) können gezielt nachgezogen werden.
+   Zusammenfassung aller Abweichungen zwischen Fachschaftsvorschlag und Entscheidung (als Gesprächsgrundlage für Rückmeldungen an die Fachschaften), Schaltfläche *„Entscheidung festschreiben“* sowie zwei klar getrennte **Exporte**: **Weg 1** als strukturierte **Übergabeliste** in SVWS-Pflegereihenfolge (mit anschließendem Rückkontroll-Import als Abnahme für die Verwaltungsdaten) und **Weg 2** optional als **Untis-`GPU002.txt`** (nur für die Stundenplanung). Änderungen aus der Stundenplan-Rückkopplung (etwa Freistunden oder rechtlich gesicherte freie Tage bei Teilzeit) können gezielt nachgezogen werden.
 
 ### 4.3 Fächer & Vorschau (Fachbilanz, Mehrjahres-Korridor, Varianten)
 
@@ -107,9 +107,9 @@ Klassische **Master-Detail-Ansicht** mit direkter GVP-Ausgabe:
 - **Links:** Aufgabenliste mit GVP-Bereich, Zustands-Symbol, Soll/Ist-Köpfen und Anrechnungsstunden.
 - **Rechts (Aufgabenblatt):** GVP-Bereich, sachliche `aufgabenbeschreibung` (insbesondere für genehmigungspflichtige Funktionsstellen nach BASS 21-02 Nr. 5/7), Herkunft/Fundstelle/Besetzungsweg (klar getrennt: *Schulleitung* vs. *Wahlamt*), aktuelle Träger (Rolle, Erfahrung aus Einsatzgeschichte, Abgangswarnung), darunter **weitere qualifizierte Personen im Haus** (Reserve) und **freigegebene Wünsche** (mit neutralem Hinweis, falls bei einer Person `ruecksprache_bis` gesetzt ist).
 - **GVP-Ausgabe in drei synchronen Profilen (auf Knopfdruck):**
-  - **Funktionsbezogener GVP (ohne Namen):** nach `gvp_bereich` (am Gymnasium vorbelegt nach BASS 21-02 Nr. 7) gegliederte Aufgabenstruktur mit `funktionsart`, `aufgabenbeschreibung`, organisatorischer Anbindung (`uebergeordnete_aufgabe_id`) und offenen `NN`-Funktionen – für dauerhafte Veröffentlichung ohne Personenbezug.
-  - **Kollegiumsübersicht („Wer ist wofür zuständig?“):** erste Anlaufstellen und Zuständige (Leitung/Stellvertretung) – *ohne* Abgangsdaten, *ohne* Wünsche/Vereinbarungen und mit einem **Schalter „Anrechnungsstunden anzeigen / ausblenden“** (je nach Klärung mit Lehrerrat/Datenschutz).
-  - **Interne Namens-, Vertretungs- und Entlastungsanlage (Schulleitung / Schulaufsicht):** vollständig mit namentlicher Besetzung, Vertretung, `funktionsart`, Anrechnungsstunden je Topf, Befristungen/Übergabeterminen, Fundstellen, Wahlperioden und Ausschreibungsdaten offener `NN`-Funktionen (direkt nutzbar für die jährliche Überprüfung nach BASS 21-02 Nr. 7).
+  - **Funktionsbezogener GVP (ohne Namen):** nach `gvp_bereich` (am Gymnasium vorbelegt nach BASS 21-02 Nr. 7 mit 1.1–1.5 und 2, ergänzt um eine eigene Werkzeuggruppe „Weitere: Gremien und Wahlämter“ außerhalb von Nr. 7) gegliederte Aufgabenstruktur mit `funktionsart` (ohne Besoldungsgruppen), `aufgabenbeschreibung`, organisatorischer Anbindung (`uebergeordnete_aufgabe_id`) und offenen `NN`-Funktionen – für dauerhafte Veröffentlichung ohne Personenbezug.
+  - **Zuständigkeiten für das Kollegium:** erste Anlaufstellen und Zuständige (Leitung/Stellvertretung) – *ohne* Abgangsdaten, *ohne* Wünsche/Vereinbarungen und mit einem **Schalter „Anrechnungsstunden anzeigen / ausblenden“** (je nach Klärung mit Lehrerrat/Datenschutz).
+  - **Vollständige Fassung für Schulleitung und Schulaufsicht:** vollständig mit namentlicher Besetzung, Vertretung, `funktionsart`, Anrechnungsstunden je Topf, Befristungen/Übergabeterminen, Fundstellen, Wahlperioden und Ausschreibungsdaten offener `NN`-Funktionen (direkt nutzbar für die jährliche Überprüfung nach BASS 21-02 Nr. 7).
 
 ### 4.5 Personenblatt (Schulleitung & Lehrkraft-Selbstauskunft)
 
@@ -122,12 +122,12 @@ Dieselbe klare Drei-Zonen-Struktur für beide Rollen – bei der Lehrkraft ohne 
    - **Wünsche (Klasse 2):** ausschließlich durch die Lehrkraft bearbeitbar. Jeder Wunsch hat einen klaren, selbsterklärenden **Sichtbarkeits-Schalter** (*🔒 Nur Schulleitung* · *👥 Auch Aufgabenplanung* · *📘 Auch eigene Fachschaft*) und zeigt sein Ablaufdatum an. Eine leere Wunschliste hat keinerlei Warnung oder Mahnung (Freiwilligkeit!).
    - **Vereinbarungen (Klasse 3):** nur für Schulleitung und betroffene Lehrkraft sichtbar, mit Bestätigungsstatus von beiden, Rückblick-Termin und gemeinsam gesetztem `ruecksprache_bis`-Schalter.
 
-### 4.6 SVWS-SQLite-Import-Assistent (Systembereich)
+### 4.6 SVWS-Import-Assistent (zweistufig über lokalen Extraktor)
 
 Da der Import nur zwei- bis dreimal im Schuljahr läuft, muss er **selbsterklärend und angstfrei** sein:
-1. **Datei ablegen:** `.sqlite`- oder `.zip`-Sicherung aus dem SVWS auswählen; Fachwerk erkennt Schema-Revision und verfügbares Profil (klassisch oder zusätzlich `UV_*`) automatisch.
-2. **Prüfliste (Diff vor Übernahme):** Gruppiert nach *Neue Personen*, *Geänderte Kapazität*, *Geänderte Einsätze/Klassen* und *Konflikte mit geplanten Zeilen* (geplante Zeilen werden nie stillschweigend überschrieben).
-3. **Automatische Summenprobe:** Nach dem Import prüft das System sofort je Lehrkraft, ob die Summe der importierten Lerngruppenstunden mit den Abschnittsdaten übereinstimmt, und listet nur Abweichungen auf.
+1. **Schmales Importpaket ablegen:** Der lokale Extraktor erzeugt aus der SVWS-SQLite-Sicherung (`.sqlite`/`.zip`) vor Ort ein minimales, prüfsummengesichertes Paket (ohne Schüler-Einzeldaten, ohne `Credentials`/`Benutzer`). Nur dieses Paket wird in Fachwerk hochgeladen; der Assistent zeigt Schema-Revision und Profil (klassisch oder zusätzlich `UV_*`).
+2. **Prüfliste (Diff vor Übernahme):** Gruppiert nach *Neue Personen*, *Geänderte Kapazität*, *Abgleich mit geplanten Zeilen* (übereinstimmende Zeilen werden beim Wechsel auf „gültig“ bestätigt, echte Abweichungen vorgelegt; geplante Zeilen werden nie stillschweigend überschrieben) und *Datenqualitäts-Warnungen*.
+3. **Automatische Summenprobe & Rückkontrolle:** Nach dem Import prüft das System sofort je Lehrkraft gegen die Detailtabellen des Pakets (Kurse/Leistungsdaten, `LehrerAnrechnung`, `LehrerEntlastung`/`LehrerMehrleistung`) und zeigt bei einer Rückkontrolle zusätzlich jede Abweichung gegenüber dem entschiedenen UV-Plan.
 
 ---
 

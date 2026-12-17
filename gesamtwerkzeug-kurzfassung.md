@@ -1,6 +1,6 @@
 # Fachwerk – Gesamtwerkzeug Personal: Kurzfassung
 
-Stand 16. Dezember 2026. Die ausführliche Fassung mit Datenmodell, Rechnung und Fundstellen steht in `gesamtwerkzeug-hauptentwurf.md`.
+Stand 17. Dezember 2026. Die ausführliche Fassung mit Datenmodell, Rechnung und Fundstellen steht in `gesamtwerkzeug-hauptentwurf.md`.
 
 ## Die Idee
 
@@ -12,7 +12,7 @@ Fachwerk verfolgt zwei gleichrangige Hauptzwecke: **die jährliche Unterrichtsve
 | Portfolio | **tut** und **will** (Einsatz, Wunsch) |
 | Kompetenzmatrix | **steht wie** (Kompetenz, Engagement) |
 
-In allen dreien fehlt die Aufgabe als eigener Gegenstand und damit das Soll. Fachwerk stellt deshalb einen Aufgabenkatalog der Schule in die Mitte – Unterricht je Fach und Stufe (samt den einzelnen Lerngruppen für die Unterrichtsverteilung), Funktionen, Beauftragungen und Vorhaben aus dem Schulprogramm. An jeder Aufgabe hängen der Bedarf aus Stundentafel oder Schulprogramm und die Personen, die sie tragen, tragen dürfen oder tragen möchten. Tableau und Portfolio werden daraus erzeugt und nicht mehr doppelt gepflegt. Stammdaten und Unterrichtseinsatz kommen aus einer SVWS-SQLite-Sicherung (perspektivisch auch direkt aus dem SVWS-Server). Das Werkzeug ist eine Webanwendung für die Schule. Es gibt der Schulleitung Übersicht und trifft keine Entscheidung.
+In allen dreien fehlt die Aufgabe als eigener Gegenstand und damit das Soll. Fachwerk stellt deshalb einen Aufgabenkatalog der Schule in die Mitte – Unterricht je Fach und Stufe (samt den einzelnen Lerngruppen für die Unterrichtsverteilung), Funktionen, Beauftragungen und Vorhaben aus dem Schulprogramm. An jeder Aufgabe hängen der Bedarf aus Stundentafel oder Schulprogramm und die Personen, die sie tragen, tragen dürfen oder tragen möchten. Tableau, Portfolio und Geschäftsverteilungsplan (in drei synchronen Ausgaben) werden daraus erzeugt und nicht mehr doppelt gepflegt. Stammdaten und Unterrichtseinsatz kommen zweistufig und rein lesend über einen lokalen Extraktor aus der SVWS-SQLite-Sicherung (ohne Schüler-Einzeldaten; perspektivisch über die REST-API). Der Kern läuft abgeschirmt im Verwaltungsnetz, während Lehrkräfte ihr Personenblatt und freiwillige Wünsche über einen ausgelagerten Eingabeteil mit OIDC erreichen. Fachwerk gibt der Schulleitung Übersicht und trifft keine Entscheidung.
 
 ## Ein Beispiel
 

@@ -2,7 +2,7 @@
 
 Stand 17. Dezember 2026. Reihenfolge nach Abhängigkeit.
 
-## A. Dritte Fassung absichern
+## A. Konzeptgrundlage absichern
 
 - [x] A1. Die neuen Teile gegenlesen: Abschnitt 2.4, Abfrage 5, Abschnitt 7.9 und alle Stellen, die deshalb geändert wurden (erledigt am 16.12.2026; Schema- und Textkonsistenz bereinigt).
 - [x] A2. Unabhängige Kritik der neuen Teile durch ein anderes Modell (erledigt am 16.12.2026). Varianten-Kopie, Trennung von Planstand und Prognoseszenario sowie SVWS-SQLite-Sicherung als Standardweg eingearbeitet.
@@ -13,18 +13,20 @@ Stand 17. Dezember 2026. Reihenfolge nach Abhängigkeit.
 
 ## B. Vom Datenmodell zur Website (weiterhin Konzept)
 
-- [x] B1. Zugang der Lehrkräfte geklärt (17.12.2026): Standardweg ist eine erweiterbare OpenID-Connect-Anbindung (OIDC, z. B. Keycloak als erster Provider, offen für weitere Provider) für eigenes Personenblatt und freiwillige Selbstauskunft (mit besonders geschütztem Zugriff für Schulleitungssichten), während Fachschaftsvorschläge über Formulare und Import laufen. Datenschutz-Prüfung dazu bleibt Teil von D.
-- [x] B2. Seitenplan und Usability-Konzept erstellt (17.12.2026): `ui-ux-konzept.md` (5 Arbeitsräume für die Schulleitung, reduzierter Einstieg für Lehrkräfte und Sekretariat, Zuordnung aller 26 Sichten) samt interaktiven Wireframe-Mockups in `ui-ux-mockups.html`.
-- [x] B3. Ablauf des SVWS-SQLite-Imports und sichere Exportwege im Einzelnen ausgearbeitet (17.12.2026): `svws-import-export.md` (8-Schritt-Lesereihenfolge, Deduplizierung von `SchuelerLeistungsdaten`, Prüfliste, Summenprobe, Prüfung aller SVWS-Importformate, Verbot des SQLite-Rückspielens, sichere Exporte als Übergabeliste und Untis `GPU002.txt` → `GPU001.txt`).
-- [x] B4. Erfundener Datensatz einer ganzen Schule erstellt und geprüft (17.12.2026): `musterschule/` („Muster-Gymnasium Nordrhein“, 4–5-zügig, 78 Lehrkräfte + 6 nichtlehrende Beschäftigte, 20 Fächer, 105 Aufgaben inkl. 66 GVP-Aufgaben nach BASS 21-02 Nr. 7, 3.751 Datensätze über alle 22 Tabellen, eingebaute Integritäts-, Summen- und Lückenproben, optionaler SQLite-Export).
-- [ ] B5. Umsetzungsplan: Technik, Betrieb, Ausbaustufen nach Abschnitt 7.8. Erst danach Programmierung. Dann ist auch eine Lizenz für den Code festzulegen.
+- [x] B1. Zugang der Lehrkräfte und Netzarchitektur geklärt (17.12.2026, im Review vor B5 geschärft): **Geteilte Architektur** (Kern abgeschirmt im Verwaltungsnetz, schlanker Eingabeteil für Lehrkräfte außerhalb nach dem Muster des externen Notenmanagers mit verschlüsseltem Paketaustausch) kombiniert mit einer erweiterbaren **OpenID-Connect-Anbindung (OIDC)** (z. B. Keycloak als erster Provider). Fachschaftsvorschläge laufen über Formulare und Import. Betreiber/Hosting werden in B5 geklärt, Datenschutz bleibt Teil von D.
+- [x] B2. Seitenplan und Usability-Konzept erstellt (17.12.2026): `ui-ux-konzept.md` (5 Arbeitsräume für die Schulleitung, reduzierter Einstieg für Lehrkräfte und Sekretariat, Zuordnung aller 26 Sichten) samt interaktiven Wireframe-Mockups in `ui-ux-mockups.html` *(Mockups noch Stand vor A4/Review, Angleichung zu Beginn von B5)*.
+- [x] B3. Ablauf des SVWS-SQLite-Imports und sichere Exportwege im Einzelnen ausgearbeitet und im Review vor B5 berichtigt (17.12.2026): `svws-import-export.md` (**zweistufiger Import über lokalen Extraktor** ohne Schüler-Einzeldaten und ohne `Credentials`/`Benutzer`, 8-Schritt-Lesereihenfolge, vollständige Zuordnungstabelle der Mehr-/Minderleistungen 100–380, Deduplizierung von `SchuelerLeistungsdaten`, Prüfliste, Summenprobe gegen Detailtabellen, Verbot des SQLite-Rückspielens; getrennte Ausgaben: **Weg 1** strukturierte Übergabeliste + Rückkontroll-Import als einziger sicherer Rückweg in SVWS-Verwaltungsdaten ohne API, **Weg 2** Untis `GPU002.txt` rein als Übergabe an die Stundenplanung).
+- [x] B4. Erfundener Datensatz einer ganzen Schule erstellt, im Review vor B5 bereinigt und geprüft (17.12.2026): `musterschule/` (4–5-zügiges fiktives Gymnasium, 78 Lehrkräfte + 6 nichtlehrende Beschäftigte, 20 Fächer, alle 22 Tabellen, inkl. Variante, Vorjahresbezug, Halbjahres-Paarung, strengerer Integritäts-, Summen- und Lückenproben sowie optionalem SQLite-Export mit DDL).
+- [ ] B5. Umsetzungsplan: Technik, Betrieb und Hosting der geteilten Architektur, Ausbaustufen nach Abschnitt 7.8, maschinenlesbare Schemabeschreibung (als Quelle für Diagramm, DDL, externe Schlüssel, Ziel-6-Vorgänge und Prüfungen), Algorithmus Ganzkurs-Korridor, Querschnittsthemen (Änderungsprotokoll, optimistische Sperren, Barrierefreiheit, idempotenter Formular-Rücklauf), Lizenz für Code und BSD-3-Kataloge. Erst danach Programmierung.
 
 ## C. Kurzfassung
 
-- [ ] C1. Kurzfassung nach A3 noch einmal auf eine Seite kürzen. Sie hat rund 700 Wörter.
+- [ ] C1. Kurzfassung auf eine Seite kürzen (aktuell rund 820 Wörter).
 
-## D. Zurückgestellt
+## D. Zurückgestellt und für späteres Review vorgemerkt
 
+- **Rückweg in die SVWS-Verwaltungsdaten (für späteres Review vorgemerkt):** Die manuelle Übertragung über die Übergabeliste (Weg 1) samt Rückkontroll-Import ist zwar sicher, aber im Komfort noch nicht zufriedenstellend. Sobald Zugang zu realen Installationen besteht oder SVWS/SchILD neue Importwege anbieten, erneut prüfen (z. B. SchILD-NRW-3 `Kurse.dat`, direkter REST-`PATCH`-Adapter, künftiger SVWS-UV-JSON-Import).
+- **Betreiber und Hosting** für Kern (Verwaltungsnetz) und ausgelagerten OIDC-Eingabeteil (Schule vs. Schulträger).
 - Datenschutz und Beteiligung: Abschnitt 6.4 des Hauptentwurfs ist die Fragenliste für die Datenschutzbeauftragte und den Lehrerrat. Wieder aufnehmen vor dem ersten Einsatz mit echten Daten. Bis dahin bleiben im Konzept ausgeschaltet: die Vorbelegung des Abgangs aus dem Geburtsdatum und der Planungshinweis aus der Probezeit.
 - Rückmeldung an das SVWS-Projekt mit den Erweiterungswünschen (Abschnitt 7.9).
 
