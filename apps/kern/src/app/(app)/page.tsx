@@ -3,6 +3,7 @@ import {
   berechneAufgabenGvpWorkspace,
   berechneLagebild,
   berechneUvWorkspace,
+  bereinigeVerfalleneWuensche,
   ladePlanAbzugAusDb,
   lokalesDatumDe,
 } from "@fachwerk/fach";
@@ -50,10 +51,12 @@ export default async function LagebildPage({
 }) {
   await requireSchulleitung();
   const sp = await searchParams;
-  const { db } = getKernConnection();
-  const abzug = ladePlanAbzugAusDb(db);
-  const ctx = loesePlanKontext(abzug, sp.plan, sp.variante);
+  const conn = getKernConnection();
   const heute = lokalesDatumDe();
+  // P2-10: Verfallene Wünsche unabhängig vom Portal-Rücklauf endgültig bereinigen
+  bereinigeVerfalleneWuensche(conn, heute);
+  const abzug = ladePlanAbzugAusDb(conn.db);
+  const ctx = loesePlanKontext(abzug, sp.plan, sp.variante);
   const lagebild = berechneLagebild(abzug, ctx.planId, heute, ctx.zuteilungenOverride, ctx.varianteId);
   const gvpWs = ctx.planId ? berechneAufgabenGvpWorkspace(abzug, ctx.planId, heute) : null;
   const lauf = jahreslaufHinweis(ctx.plan?.halbjahr);

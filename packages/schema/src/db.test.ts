@@ -45,6 +45,7 @@ describe("@fachwerk/schema", () => {
     const conn = openFachwerkDb(dbPath);
     try {
       expect(conn.sqlite.pragma("foreign_keys", { simple: true })).toBe(1);
+      expect(conn.sqlite.pragma("secure_delete", { simple: true })).toBe(1);
       expect(String(conn.sqlite.pragma("journal_mode", { simple: true })).toLowerCase()).toBe("wal");
 
       withImmediateTransaction(conn.sqlite, () => {

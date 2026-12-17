@@ -100,6 +100,12 @@ function buildPortalAuth() {
     secret: resolvePortalSecret(),
     database: getPortalDb(),
     emailAndPassword: { enabled: false },
+    // P1-5: Konto-Verknüpfung zwischen verschiedenen OIDC-Providern strikt deaktivieren!
+    account: {
+      accountLinking: {
+        enabled: false,
+      },
+    },
     plugins,
   });
 }
@@ -163,7 +169,8 @@ export function destroyPortalSessionByCookie(cookieVal: string | undefined): voi
 
 /**
  * Ermittelt die aktuelle Portal-Sitzung (OIDC via Better Auth ODER doppelt verriegelte Demo-Sitzung).
- * Prüft bei Demo-Sitzungen bei JEDEM Aufruf erneut, dass `istDemoLoginErlaubt(db)` gilt!
+ * - P1-5: OIDC-Auflösung strikt über das Paar `(providerId, accountId)` ohne E-Mail-/ID-Rückfall!
+ * - Demo-Sitzungen werden bei JEDEM Aufruf erneut gegen `istDemoLoginErlaubt(db)` geprüft!
  */
 export async function getActivePortalSession(): Promise<AktivePortalSession | null> {
   const db = getPortalDb();
@@ -172,21 +179,25 @@ export async function getActivePortalSession(): Promise<AktivePortalSession | nu
   try {
     const ba = await portalAuth.api.getSession({ headers: await headers() });
     if (ba?.user) {
-      const acc = db
-        .prepare(`SELECT accountId, providerId FROM "account" WHERE userId = ? LIMIT 1`)
-        .get(ba.user.id) as { accountId: string; providerId: string } | undefined;
-      const oidcSub = acc?.accountId ?? ba.user.email ?? ba.user.id;
-      const providerId = acc?.providerId ?? "oidc";
-      const snap = db
-        .prepare(`SELECT person_id FROM portal_person_snapshot WHERE oidc_sub = ? LIMIT 1`)
-        .get(oidcSub) as { person_id: string } | undefined;
-      return {
-        modus: "oidc",
-        person_id: snap?.person_id ?? null,
-        oidc_sub: oidcSub,
-        provider_id: providerId,
-        anzeigename: ba.user.name || ba.user.email || oidcSub,
-      };
+      const accounts = db
+        .prepare(`SELECT accountId, providerId FROM "account" WHERE userId = ? ORDER BY updatedAt DESC`)
+        .all(ba.user.id) as Array<{ accountId: string; providerId: string }>;
+      // P1-5: Nur eindeutiges OIDC-Konto zulassen, KEIN Rückfall auf E-Mail oder user.id!
+      if (accounts.length === 1 && accounts[0]?.accountId && accounts[0]?.providerId) {
+        const oidcSub = accounts[0].accountId;
+        const providerId = accounts[0].providerId;
+        const snap = db
+          .prepare(`SELECT person_id FROM portal_person_snapshot WHERE oidc_provider = ? AND oidc_sub = ? LIMIT 1`)
+          .get(providerId, oidcSub) as { person_id: string } | undefined;
+        return {
+          modus: "oidc",
+          person_id: snap?.person_id ?? null,
+          oidc_sub: oidcSub,
+          provider_id: providerId,
+          anzeigename: ba.user.name || oidcSub,
+        };
+      }
+      return null;
     }
   } catch {
     // Keine Better-Auth-Session

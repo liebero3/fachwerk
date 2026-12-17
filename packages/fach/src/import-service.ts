@@ -46,6 +46,7 @@ import {
   type ImportPaketV1,
   type ImportWarnung,
 } from "@fachwerk/schema";
+import { berechneVereinbarungInhaltHash } from "@fachwerk/portal-paket";
 import { Fachfehler } from "./validierung.ts";
 import type { PlanAbzug } from "./types.ts";
 
@@ -2079,19 +2080,26 @@ export function importiereMusterschuleJson(
         .run();
     }
     for (const vb of data.vereinbarung ?? []) {
+      const vbObj = {
+        person_id: String(vb.person_id),
+        aufgabe_id: String(vb.aufgabe_id),
+        ziel: String(vb.ziel),
+        unterstuetzung: String(vb.unterstuetzung),
+        termin: (vb.termin as string | null) ?? null,
+        status: String(vb.status),
+        gespraech_am: String(vb.gespraech_am),
+        ruecksprache_bis: (vb.ruecksprache_bis as string | null) ?? null,
+      };
+      const vonBeiden = Boolean(vb.von_beiden_bestaetigt);
       conn.db
         .insert(vereinbarung)
         .values({
           vereinbarung_id: String(vb.vereinbarung_id),
-          person_id: String(vb.person_id),
-          aufgabe_id: String(vb.aufgabe_id),
-          ziel: String(vb.ziel),
-          unterstuetzung: String(vb.unterstuetzung),
-          termin: (vb.termin as string | null) ?? null,
-          status: String(vb.status),
-          gespraech_am: String(vb.gespraech_am),
-          von_beiden_bestaetigt: Boolean(vb.von_beiden_bestaetigt),
-          ruecksprache_bis: (vb.ruecksprache_bis as string | null) ?? null,
+          ...vbObj,
+          sl_bestaetigt_am: `${vbObj.gespraech_am}T00:00:00.000Z`,
+          lk_bestaetigt_am: vonBeiden ? `${vbObj.gespraech_am}T00:00:00.000Z` : null,
+          von_beiden_bestaetigt: vonBeiden,
+          inhalt_hash: berechneVereinbarungInhaltHash(vbObj),
           erfasst_quelle: String(vb.erfasst_quelle ?? "Gespräch"),
           stand: String(vb.stand ?? stand),
         })

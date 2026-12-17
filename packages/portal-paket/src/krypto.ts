@@ -29,7 +29,7 @@ const SIGN_ALG = "EdDSA";
 const ENC_ALG = "ECDH-ES+A256KW";
 const ENC_CONTENT = "A256GCM";
 
-/** Erzeugt getrennte Schlüsselpaare für Signatur (Ed25519) und Verschlüsselung (P-256). */
+/** Erzeugt getrennte Schlüsselpaare für Signatur (OKP/Ed25519) und Verschlüsselung (EC/P-256). */
 export async function erzeugePortalSchluesselSet(prefix: "kern" | "portal"): Promise<PortalSchluesselSet> {
   const suffix = crypto.randomBytes(6).toString("hex");
   const signKp = await generateKeyPair(SIGN_ALG, { crv: "Ed25519", extractable: true });
@@ -51,19 +51,75 @@ export async function erzeugePortalSchluesselSet(prefix: "kern" | "portal"): Pro
   };
 }
 
-/** Prüft, ob ein JWK ein gültiger öffentlicher Signatur- oder Verschlüsselungsschlüssel ohne Privatanteil ist. */
+/** Entfernt alle privaten JWK-Felder strikt vor Weitergabe oder Speicherung als Public Key. */
 export function extrahiereOeffentlichenJwk(jwk: JWK): JWK {
-  // Sicherheitsnetz: Private Felder (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`) strikt entfernen
   const { d: _d, p: _p, q: _q, dp: _dp, dq: _dq, qi: _qi, oth: _oth, ...pub } = jwk;
   return pub;
 }
 
+/** Prüft feste Kurven- & Typbindung: Signatur = OKP/Ed25519, Verschlüsselung = EC/P-256 (P2-1). */
 export async function pruefeOeffentlicheSchluessel(signPub: JWK, encPub: JWK): Promise<void> {
   if ("d" in signPub || "d" in encPub) {
     throw new Error("Öffentliche Schlüssel dürfen keinen privaten Schlüsselanteil (`d`) enthalten.");
   }
+  if (signPub.kty !== "OKP" || signPub.crv !== "Ed25519" || typeof signPub.x !== "string") {
+    throw new Error("Signaturschlüssel muss ein OKP/Ed25519-JWK sein.");
+  }
+  if (signPub.use && signPub.use !== "sig") {
+    throw new Error("Signaturschlüssel hat unzulässige Verwendung (`use`).");
+  }
+  if (
+    encPub.kty !== "EC" ||
+    encPub.crv !== "P-256" ||
+    typeof encPub.x !== "string" ||
+    typeof encPub.y !== "string"
+  ) {
+    throw new Error("Verschlüsselungsschlüssel muss ein EC/P-256-JWK sein.");
+  }
+  if (encPub.use && encPub.use !== "enc") {
+    throw new Error("Verschlüsselungsschlüssel hat unzulässige Verwendung (`use`).");
+  }
   await importJWK(signPub, SIGN_ALG);
   await importJWK(encPub, ENC_ALG);
+}
+
+/** Berechnet einen kanonischen SHA-256-Fingerabdruck (RFC 7638-kompatibel) über die öffentlichen JWK-Koordinaten. */
+export function berechneJwkFingerabdruck(jwk: JWK): string {
+  const pub = extrahiereOeffentlichenJwk(jwk);
+  let kanonisch: string;
+  if (pub.kty === "OKP") {
+    kanonisch = JSON.stringify({ crv: pub.crv ?? "", kty: "OKP", x: pub.x ?? "" });
+  } else if (pub.kty === "EC") {
+    kanonisch = JSON.stringify({ crv: pub.crv ?? "", kty: "EC", x: pub.x ?? "", y: pub.y ?? "" });
+  } else {
+    throw new Error(`Nicht unterstützter JWK-Typ für Fingerabdruck: ${String(pub.kty)}`);
+  }
+  return crypto.createHash("sha256").update(kanonisch, "utf8").digest("hex");
+}
+
+/** Formatiert einen 64-Hex-Fingerabdruck kompakt zum Sichtvergleich (z. B. AB12-CD34-EF56-7890). */
+export function formatiereFingerabdruckKurz(hex64: string): string {
+  const upper = hex64.slice(0, 16).toUpperCase();
+  return `${upper.slice(0, 4)}-${upper.slice(4, 8)}-${upper.slice(8, 12)}-${upper.slice(12, 16)}`;
+}
+
+/**
+ * Berechnet eine deterministische Kanal-ID (Epochenbindung, P1-3) über alle vier öffentlichen
+ * Schlüssel eines Kern↔Portal-Paars. Jeder Schlüsselwechsel erzeugt eine neue Kanal-ID.
+ */
+export function berechneKanalId(keys: {
+  kern_sign_pub_jwk: JWK;
+  kern_enc_pub_jwk: JWK;
+  portal_sign_pub_jwk: JWK;
+  portal_enc_pub_jwk: JWK;
+}): string {
+  const kanonisch = JSON.stringify({
+    ks: berechneJwkFingerabdruck(keys.kern_sign_pub_jwk),
+    ke: berechneJwkFingerabdruck(keys.kern_enc_pub_jwk),
+    ps: berechneJwkFingerabdruck(keys.portal_sign_pub_jwk),
+    pe: berechneJwkFingerabdruck(keys.portal_enc_pub_jwk),
+  });
+  return crypto.createHash("sha256").update(`fachwerk-kanal-v1:${kanonisch}`, "utf8").digest("hex");
 }
 
 /** Deterministischer Inhalts-Hash einer Vereinbarung (Klasse 3) für Zwei-Seiten-Bestätigung ohne Drift. */
@@ -90,20 +146,46 @@ export function berechneVereinbarungInhaltHash(v: {
   return crypto.createHash("sha256").update(kanonisch, "utf8").digest("hex");
 }
 
-/** Normalisiert und hasht einen Einmal-Kopplungscode (SHA-256) für offline OIDC-Erstkopplung. */
-export function hashKopplungscode(rawCode: string): string {
-  const normalized = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  return crypto.createHash("sha256").update(`fachwerk-oidc-kopplung-v1:${normalized}`, "utf8").digest("hex");
+/** Erzeugt ein zufälliges 16-Byte-Salz (32 Hex-Zeichen) für einen Einmal-Kopplungscode. */
+export function generiereKopplungscodeSalz(): string {
+  return crypto.randomBytes(16).toString("hex");
 }
 
-/** Erzeugt einen menschenlesbaren Einmal-Kopplungscode mit hoher Entropie (~60 Bit). */
+/**
+ * Normalisiert und hasht einen Einmal-Kopplungscode mit scrypt (N=16384, r=8, p=1) und individuellem Salz (P2-2).
+ */
+export function hashKopplungscode(rawCode: string, saltHex: string): string {
+  const normalized = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return crypto
+    .scryptSync(`fachwerk-oidc-kopplung-v2:${normalized}`, Buffer.from(saltHex, "hex"), 32, {
+      N: 16384,
+      r: 8,
+      p: 1,
+    })
+    .toString("hex");
+}
+
+/** Vergleicht zwei 64-Hex-Hashes konstantzeitig. */
+export function vergleicheHashKonstantzeit(aHex: string, bHex: string): boolean {
+  const a = Buffer.from(aHex, "utf8");
+  const b = Buffer.from(bHex, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/** Erzeugt einen menschenlesbaren Einmal-Kopplungscode mit Rejection-Sampling ohne Modulo-Bias (P2-2). */
 export function generiereKopplungscode(): string {
-  // Ohne verwechselbare Zeichen (0/O, 1/I/L)
+  // 31 Zeichen (ohne verwechselbare 0/O, 1/I/L); 31 * 8 = 248 -> Bytes >= 248 verwerfen
   const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
-  const bytes = crypto.randomBytes(12);
+  const maxUnbiased = 248;
   let chars = "";
-  for (let i = 0; i < 12; i++) {
-    chars += alphabet[bytes[i]! % alphabet.length];
+  while (chars.length < 12) {
+    const buf = crypto.randomBytes(16);
+    for (let i = 0; i < buf.length && chars.length < 12; i++) {
+      const b = buf[i]!;
+      if (b < maxUnbiased) {
+        chars += alphabet[b % alphabet.length];
+      }
+    }
   }
   return `FW-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
 }
@@ -120,8 +202,16 @@ async function verpackeIntern(
   senderSignPrivJwk: JWK,
   empfaengerEncPubJwk: JWK,
 ): Promise<PortalUmschlagV1> {
+  if (senderSignPrivJwk.kty !== "OKP" || senderSignPrivJwk.crv !== "Ed25519") {
+    throw new Error("Privater Signaturschlüssel muss OKP/Ed25519 sein.");
+  }
+  const cleanEncPub = extrahiereOeffentlichenJwk(empfaengerEncPubJwk);
+  if (cleanEncPub.kty !== "EC" || cleanEncPub.crv !== "P-256") {
+    throw new Error("Empfänger-Verschlüsselungsschlüssel muss EC/P-256 sein.");
+  }
+
   const signKey = await importJWK(senderSignPrivJwk, SIGN_ALG);
-  const encKey = await importJWK(extrahiereOeffentlichenJwk(empfaengerEncPubJwk), ENC_ALG);
+  const encKey = await importJWK(cleanEncPub, ENC_ALG);
 
   const jws = await new CompactSign(new TextEncoder().encode(payloadJson))
     .setProtectedHeader({
@@ -137,7 +227,7 @@ async function verpackeIntern(
       enc: ENC_CONTENT,
       typ: `fachwerk-${richtung}+jwe`,
       cty: "JWT",
-      kid: typeof empfaengerEncPubJwk.kid === "string" ? empfaengerEncPubJwk.kid : undefined,
+      kid: typeof cleanEncPub.kid === "string" ? cleanEncPub.kid : undefined,
     })
     .encrypt(encKey);
 
@@ -171,8 +261,16 @@ async function entpackeIntern(
     throw new Error("Prüfsumme (paket_sha256) des Portal-Pakets stimmt nicht überein.");
   }
 
+  const cleanSignPub = extrahiereOeffentlichenJwk(senderSignPubJwk);
+  if (cleanSignPub.kty !== "OKP" || cleanSignPub.crv !== "Ed25519") {
+    throw new Error("Absender-Signaturschlüssel muss OKP/Ed25519 sein.");
+  }
+  if (empfaengerEncPrivJwk.kty !== "EC" || empfaengerEncPrivJwk.crv !== "P-256") {
+    throw new Error("Empfänger-Entschlüsselungsschlüssel muss EC/P-256 sein.");
+  }
+
   const encKey = await importJWK(empfaengerEncPrivJwk, ENC_ALG);
-  const signKey = await importJWK(extrahiereOeffentlichenJwk(senderSignPubJwk), SIGN_ALG);
+  const signKey = await importJWK(cleanSignPub, SIGN_ALG);
 
   let jwsText: string;
   try {
@@ -240,6 +338,9 @@ export async function entpackeHinPaket(
   if (paket.paket_nr !== umschlag.paket_nr) {
     throw new Error("Paketnummer im Umschlag stimmt nicht mit der signierten Paketnummer überein.");
   }
+  if (paket.erstellt_am !== umschlag.erstellt_am) {
+    throw new Error("Zeitstempel im Umschlag stimmt nicht mit dem signierten Zeitstempel überein.");
+  }
   return { umschlag, paket };
 }
 
@@ -273,6 +374,9 @@ export async function entpackeRueckPaket(
   const paket = PortalRueckPaketSchema.parse(rawPayload);
   if (paket.paket_nr !== umschlag.paket_nr) {
     throw new Error("Paketnummer im Umschlag stimmt nicht mit der signierten Paketnummer überein.");
+  }
+  if (paket.erstellt_am !== umschlag.erstellt_am) {
+    throw new Error("Zeitstempel im Umschlag stimmt nicht mit dem signierten Zeitstempel überein.");
   }
   return { umschlag, paket };
 }

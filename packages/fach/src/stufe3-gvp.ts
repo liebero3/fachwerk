@@ -26,6 +26,7 @@ import {
   ermittleAktuellsteNachweise,
   hatEinsatzNachfolge,
   istEinsatzImPlanAktiv,
+  istFormaleQualifikation,
   lokalesDatumDe,
   stichtagFuerPlan,
 } from "./stufe3-helfer.ts";
@@ -1044,9 +1045,10 @@ export function berechneAufgabenGvpWorkspace(
     erfahrungMap.set(key, set);
   }
 
-  // Gültige Qualifikationen je Person (ohne abgelaufene Pflichtnachweise!)
+  // Gültige FORMALE Qualifikationen je Person (ohne abgelaufene Pflichtnachweise & ohne Selbstauskunft Klasse 2, P0-1!)
   const gueltigeQualsByPerson = new Map<string, Set<string>>();
   for (const pq of abzug.person_qualifikationen) {
+    if (!istFormaleQualifikation(pq)) continue;
     if (pq.gueltig_bis && pq.gueltig_bis < heuteIso) continue;
     const set = gueltigeQualsByPerson.get(pq.person_id) ?? new Set<string>();
     set.add(pq.qualifikation_id);
@@ -1579,8 +1581,10 @@ export function berechneAufgabenGvpWorkspace(
       }
     }
   }
-  // P1-11: Nur den jeweils aktuellsten Nachweis je (Person, Qualifikation) werten
-  const aktuellsteNachweise = ermittleAktuellsteNachweise(abzug.person_qualifikationen);
+  // P1-11 & P0-1: Nur aktuellste FORMALE Pflichtnachweise (ohne Selbstauskunft Klasse 2!)
+  const aktuellsteNachweise = ermittleAktuellsteNachweise(
+    abzug.person_qualifikationen.filter((pq) => istFormaleQualifikation(pq)),
+  );
   for (const { neuester: pq } of aktuellsteNachweise.values()) {
     if (!pq.gueltig_bis || !aktivePersonIds.has(pq.person_id) || pq.gueltig_bis > in12Monaten) continue;
     const p = personById.get(pq.person_id);
@@ -4288,6 +4292,7 @@ export function aktualisiereSchuleEinstellungen(
           selbstauskunft_aktiv: nextSelbst,
           probezeit_hinweis: nextProbe,
           geburtsdatum_abgang: nextGebAbg,
+          uebungsdaten_aktiv: false,
           stand,
         })
         .run();

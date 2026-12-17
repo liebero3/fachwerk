@@ -1,5 +1,5 @@
 import type { Centihours } from "@fachwerk/schema";
-import { berechneAnrechnungJePersonMap } from "./stufe3-helfer.ts";
+import { berechneAnrechnungJePersonMap, istFormaleQualifikation, lokalesDatumDe } from "./stufe3-helfer.ts";
 import { addDaysIso, Fachfehler } from "./validierung.ts";
 import type {
   FachbilanzZeile,
@@ -37,7 +37,7 @@ export function pruefeUnterrichtsQualifikation(
   const qualById = new Map(abzug.qualifikationen.map((q) => [q.qualifikation_id, q]));
   let best: QualifikationsRang = "fachfremd";
   for (const pq of abzug.person_qualifikationen) {
-    if (pq.person_id !== personId) continue;
+    if (pq.person_id !== personId || !istFormaleQualifikation(pq)) continue;
     const q = qualById.get(pq.qualifikation_id);
     if (!q || q.fach_id !== fachId) continue;
     if (stufe && q.stufe && q.stufe !== stufe) continue;
@@ -358,7 +358,10 @@ export function berechneAbgangsvorschau(
   },
 ) {
   const plan = abzug.planstaende.find((p) => p.plan_id === planId);
-  const stichtag = optionen?.heuteIso ?? plan?.gilt_ab ?? new Date().toISOString().slice(0, 10);
+  const heute = lokalesDatumDe();
+  // P2-31: Standardstichtag ist max(heute, plan.gilt_ab), damit zwischen Planbeginn und heute verfallene Wünsche ausscheiden
+  const stichtag =
+    optionen?.heuteIso ?? (plan && plan.gilt_ab > heute ? plan.gilt_ab : heute);
   const wuenscheErlaubt =
     !optionen?.nurWennSelbstauskunftAktiv || Boolean(abzug.schule_einstellung?.selbstauskunft_aktiv);
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
@@ -385,7 +388,13 @@ export function berechneAbgangsvorschau(
         .filter((p) => p.person_id !== personId && !weitereTraeger.includes(p.person_id))
         .filter((p) =>
           pflichtQuals.every((qid) =>
-            abzug.person_qualifikationen.some((pq) => pq.person_id === p.person_id && pq.qualifikation_id === qid),
+            abzug.person_qualifikationen.some(
+              (pq) =>
+                pq.person_id === p.person_id &&
+                pq.qualifikation_id === qid &&
+                istFormaleQualifikation(pq) &&
+                (!pq.gueltig_bis || pq.gueltig_bis >= stichtag),
+            ),
           ),
         )
         .map((p) => p.person_id);
@@ -863,7 +872,7 @@ export function berechneKollegiumListe(
 
     const faecherSet = new Set<string>();
     for (const pq of abzug.person_qualifikationen) {
-      if (pq.person_id !== p.person_id) continue;
+      if (pq.person_id !== p.person_id || !istFormaleQualifikation(pq)) continue;
       const q = qualById.get(pq.qualifikation_id);
       if (q?.fach_id && (q.art === "Lehrbefähigung" || q.art === "Unterrichtserlaubnis")) {
         const f = fachById.get(q.fach_id);

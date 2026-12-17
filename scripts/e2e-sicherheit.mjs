@@ -671,6 +671,32 @@ async function main() {
         });
         assert(pNoSyncAuth.status === 401, "Stufe 4 Portal: /api/sync/hin ohne Sync-Token -> 401");
 
+        // P2-18: Minimaler Healthcheck ohne interne Zähler oder Personenzahlen
+        const pHealth = await fetch(`${pBase}/api/health`);
+        const pHealthJson = await pHealth.json();
+        assert(
+          pHealth.status === 200 &&
+            pHealthJson.ok === true &&
+            !("personen" in pHealthJson) &&
+            !("letzte_hin_nr" in pHealthJson) &&
+            !("uebungsdaten_aktiv" in pHealthJson),
+          "Stufe 4 Portal (P2-18): /api/health liefert nur minimalen Status ohne interne Zähler",
+        );
+
+        // P1-6: /api/admin/keys ohne bzw. mit falschem Sync-Token -> 401
+        const pKeysNoAuth = await fetch(`${pBase}/api/admin/keys`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        assert(pKeysNoAuth.status === 401, "Stufe 4 Portal (P1-6): /api/admin/keys ohne Token -> 401");
+        const pKeysWrongAuth = await fetch(`${pBase}/api/admin/keys`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer falsches-token-00000000000000000000" },
+          body: JSON.stringify({}),
+        });
+        assert(pKeysWrongAuth.status === 401, "Stufe 4 Portal (P1-6): /api/admin/keys mit falschem Token -> 401");
+
         // Vor erstem signierten Hin-Paket MUSS Demo-Login 403 sein!
         const pEarlyDemo = await fetch(`${pBase}/api/demo-login`, {
           method: "POST",
@@ -731,8 +757,8 @@ async function main() {
         const newVerJson = await rNewVer.json();
         assert(rNewVer.status === 200 && Boolean(newVerJson.vereinbarung_id), "Stufe 4 Kern: Vereinbarung angelegt");
 
-        // Schlüsselkopplung: Kern holt Portal-Public-Keys & hinterlegt Kern-Public-Keys im Portal
-        const rKonfig = await fetch(`${base}/api/portal`, {
+        // P1-8: Blinder Abruf von Portal-Keys ohne Fingerabdruck-Bestätigung -> 400!
+        const rBlindFetch = await fetch(`${base}/api/portal`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
           body: JSON.stringify({
@@ -742,15 +768,65 @@ async function main() {
             public_keys_abrufen: true,
           }),
         });
-        const konfigJson = await rKonfig.json();
-        assert(rKonfig.status === 200 && konfigJson.status?.konfiguriert === true, "Stufe 4: Kern hat Portal-Public-Keys abgerufen");
+        assert(rBlindFetch.status === 400, "Stufe 4 (P1-8): Ungeprüfter Schlüsselabruf ohne Fingerabdruck -> 400");
 
+        // P1-8: Zweistufige Schlüsselkopplung (1. Vorschau + Fingerabdrücke -> 2. Bestätigen & speichern)
+        const rVorschau = await fetch(`${base}/api/portal`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({ aktion: "public_keys_vorschau", portal_url: pBase }),
+        });
+        const vorschauJson = await rVorschau.json();
+        assert(
+          rVorschau.status === 200 &&
+            vorschauJson.vorschau?.sign_fingerabdruck?.length === 64 &&
+            vorschauJson.vorschau?.enc_fingerabdruck?.length === 64,
+          "Stufe 4 (P1-8): Schritt 1 Schlüssel-Vorschau liefert SHA-256-Fingerabdrücke",
+        );
+
+        const rKonfig = await fetch(`${base}/api/portal`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({
+            aktion: "konfig_speichern",
+            portal_url: pBase,
+            sync_token: syncToken,
+            portal_sign_pub_jwk: vorschauJson.vorschau.sign_pub_jwk,
+            portal_enc_pub_jwk: vorschauJson.vorschau.enc_pub_jwk,
+            erwarteter_sign_fingerabdruck: vorschauJson.vorschau.sign_fingerabdruck,
+            erwarteter_enc_fingerabdruck: vorschauJson.vorschau.enc_fingerabdruck,
+          }),
+        });
+        const konfigJson = await rKonfig.json();
+        assert(
+          rKonfig.status === 200 && konfigJson.status?.konfiguriert === true,
+          "Stufe 4 (P1-8): Schritt 2 bestätigte Portal-Public-Keys gespeichert",
+        );
+
+        const kernPubBundle = {
+          sign_pub_jwk: konfigJson.status.kern_public_keys.sign_pub_jwk,
+          enc_pub_jwk: konfigJson.status.kern_public_keys.enc_pub_jwk,
+        };
         const rPushKeys = await fetch(`${pBase}/api/admin/keys`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${syncToken}` },
-          body: JSON.stringify(konfigJson.status.kern_public_keys),
+          body: JSON.stringify(kernPubBundle),
         });
-        assert(rPushKeys.status === 200, "Stufe 4: Portal hat Kern-Public-Keys gespeichert");
+        assert(rPushKeys.status === 200, "Stufe 4: Portal hat Kern-Public-Keys bei Erstkopplung gepinnt");
+
+        // P1-6: Zweiter Schreibversuch mit anderen Schlüsseln auf /api/admin/keys -> 409 (Pinning-Schutz)!
+        const rOverwriteKeys = await fetch(`${pBase}/api/admin/keys`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${syncToken}` },
+          body: JSON.stringify({
+            sign_pub_jwk: vorschauJson.vorschau.sign_pub_jwk,
+            enc_pub_jwk: vorschauJson.vorschau.enc_pub_jwk,
+          }),
+        });
+        assert(
+          rOverwriteKeys.status === 409,
+          "Stufe 4 (P1-6): Überschreiben bereits gepinnter Kern-Schlüssel per Sync-Token -> 409",
+        );
 
         // 1. Live-Sync: Kern sendet signiertes & verschlüsseltes Hin-Paket ans Portal
         const rSync1 = await fetch(`${base}/api/portal`, {
@@ -772,11 +848,38 @@ async function main() {
           .map((c) => c.split(";")[0])
           .join("; ");
 
-        // Portal-Startseite (Mein Personenblatt) prüfen: 200, eigene Daten sichtbar, KEINE Geburtsdaten!
+        // P2-36: Portal-HTML UND /api/me-JSON dürfen KEIN einziges der realen Geburtsdaten enthalten!
         const rPortalMePage = await fetch(`${pBase}/`, { headers: { Cookie: portalCookie } });
         const portalHtml = await rPortalMePage.text();
+        const rPortalMeJson = await fetch(`${pBase}/api/me`, { headers: { Cookie: portalCookie } });
+        const portalMeText = await rPortalMeJson.text();
         assert(rPortalMePage.status === 200 && portalHtml.includes("Mein Personenblatt"), "Stufe 4 Portal: / -> 200");
-        assert(!portalHtml.includes("geburtsdatum"), "Stufe 4 Portal: Keine Geburtsdaten im Portal-HTML");
+        const alleGeburtsdaten = (musterschuleJson.person ?? [])
+          .map((p) => p.geburtsdatum)
+          .filter((g) => typeof g === "string" && g.length >= 8);
+        assert(alleGeburtsdaten.length >= 50, `Stufe 4 (P2-36): ${alleGeburtsdaten.length} Geburtsdaten zur Prüfung geladen`);
+        const gebLeak = alleGeburtsdaten.find((g) => portalHtml.includes(g) || portalMeText.includes(g));
+        assert(!gebLeak, "Stufe 4 Portal (P2-36): Keines der Geburtsdaten erscheint im Portal-HTML oder /api/me");
+
+        // P2-36: Cross-Origin-POST auf /api/me -> 403!
+        const rCrossMe = await fetch(`${pBase}/api/me`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: portalCookie, Origin: "https://angreifer.example" },
+          body: JSON.stringify({ aktion: "rueckmeldung_senden", bezug_typ: "sonstiges", bezug_id: "x", text_inhalt: "csrf" }),
+        });
+        assert(rCrossMe.status === 403, "Stufe 4 Portal (P2-36): Cross-Origin-POST auf /api/me -> 403");
+
+        // P1-1: Poison-Pill ungültiges Datum auf /api/me -> 400!
+        const rPoisonDate = await fetch(`${pBase}/api/me`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: portalCookie, Origin: pBase },
+          body: JSON.stringify({
+            aktion: "qual_speichern",
+            qualifikation_id: "Q_ERSTHELFER",
+            erworben_am: "abcdefghij",
+          }),
+        });
+        assert(rPoisonDate.status === 400, "Stufe 4 Portal (P1-1): Ungültiges Datum (Poison-Pill) auf /api/me -> 400");
 
         // Lehrkraft HOF trägt Wunsch ein, meldet Unstimmigkeit und bestätigt die Vereinbarung
         const rWunsch = await fetch(`${pBase}/api/me`, {
@@ -797,7 +900,11 @@ async function main() {
             },
           }),
         });
-        assert(rWunsch.status === 200, "Stufe 4 Portal: Lehrkraft speichert Wunsch (Klasse 2) -> 200");
+        const wunschJson = await rWunsch.json();
+        const neuerWunschId = wunschJson.blatt?.person?.wuensche?.find(
+          (w) => w.text_inhalt === "E2E-Fortbildungswunsch Chemie",
+        )?.wunsch_id;
+        assert(rWunsch.status === 200 && Boolean(neuerWunschId), "Stufe 4 Portal: Lehrkraft speichert Wunsch (Klasse 2) -> 200");
 
         const rRm = await fetch(`${pBase}/api/me`, {
           method: "POST",
@@ -853,6 +960,69 @@ async function main() {
             persHtml.includes("Von beiden bestätigt") &&
             persHtml.includes("E2E-Unstimmigkeit gemeldet"),
           "Stufe 4 Kern: Personenblatt P_001 zeigt Wunsch (nur lesend), bestätigte Vereinbarung & Rückmeldung",
+        );
+
+        // P1-2 Live-Probe: Selbstauskunft ausschalten -> Sync -> Lehrkraft widerruft eigenen Wunsch -> Sync -> physisch gelöscht!
+        const rDisableSelbst = await fetch(`${base}/api/einstellungen`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({ selbstauskunft_aktiv: false }),
+        });
+        assert(rDisableSelbst.status === 200, "Stufe 4 (P1-2): selbstauskunft_aktiv = false gesetzt");
+        await fetch(`${base}/api/portal`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({ aktion: "sync_mit_portal" }),
+        });
+
+        const rDelWunschOff = await fetch(`${pBase}/api/me`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: portalCookie, Origin: pBase },
+          body: JSON.stringify({ aktion: "wunsch_loeschen", wunsch_id: neuerWunschId }),
+        });
+        assert(
+          rDelWunschOff.status === 200,
+          "Stufe 4 (P1-2): Widerruf eines bestehenden Wunschs im Portal auch bei Schalter AUS -> 200",
+        );
+        const rSync3 = await fetch(`${base}/api/portal`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({ aktion: "sync_mit_portal" }),
+        });
+        const sync3Json = await rSync3.json();
+        assert(
+          rSync3.status === 200 && sync3Json.import_ergebnis?.wuensche_geloescht === 1,
+          "Stufe 4 (P1-2): Kern löscht widerrufenen Wunsch physisch trotz selbstauskunft_aktiv = false",
+        );
+
+        // P2-36: Nach Umschalten auf Produktivdaten (uebungsdaten_aktiv = 0) & Sync -> Demo-Login & Demo-Sitzung sofort gesperrt!
+        const { default: Database } = await import("better-sqlite3");
+        const kernDirectDb = new Database(dbPath);
+        try {
+          kernDirectDb.prepare(`UPDATE schule_einstellung SET uebungsdaten_aktiv = 0`).run();
+        } finally {
+          kernDirectDb.close();
+        }
+        const rSyncProd = await fetch(`${base}/api/portal`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({ aktion: "sync_mit_portal" }),
+        });
+        assert(rSyncProd.status === 200, "Stufe 4 (P2-36): Produktiv-Hin-Paket ans Portal übertragen");
+
+        const rDemoBlocked = await fetch(`${pBase}/api/demo-login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: pBase },
+          body: JSON.stringify({ person_id: "P_001" }),
+        });
+        assert(
+          rDemoBlocked.status === 403,
+          "Stufe 4 (P2-36): Demo-Login nach Umschalten auf Produktivdaten sofort gesperrt (403)",
+        );
+        const rOldDemoSession = await fetch(`${pBase}/api/me`, { headers: { Cookie: portalCookie } });
+        assert(
+          rOldDemoSession.status === 401,
+          "Stufe 4 (P2-36): Bestehende Demo-Sitzung nach Wechsel auf Produktivdaten ungültig (401)",
         );
       } finally {
         await stopServer(portalSrv.proc);

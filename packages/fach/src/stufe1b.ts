@@ -687,8 +687,12 @@ export function berechneAusschreibungsgrundlagen(
   const kritisch: AusschreibungAufgabeBefund[] = [];
   const mitReserve: AusschreibungAufgabeBefund[] = [];
 
+  const heuteIso = new Date().toISOString().slice(0, 10);
   for (const abg of vorschau.abgaenge) {
-    const av = berechneAbgangsvorschau(abzug, basisPlanId, abg.person_id);
+    const av = berechneAbgangsvorschau(abzug, basisPlanId, abg.person_id, {
+      heuteIso,
+      nurWennSelbstauskunftAktiv: true,
+    });
     for (const a of av.aufgaben) {
       const befund: AusschreibungAufgabeBefund = {
         aufgabe_id: a.aufgabe_id,

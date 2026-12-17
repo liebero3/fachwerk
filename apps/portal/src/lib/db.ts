@@ -4,11 +4,12 @@ import Database from "better-sqlite3";
 
 const PORTAL_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS "portal_config" (
-  "id" INTEGER PRIMARY KEY NOT NULL,
+  "id" INTEGER PRIMARY KEY NOT NULL CHECK ("id" = 1),
   "portal_sign_jwk_json" TEXT NOT NULL,
   "portal_enc_jwk_json" TEXT NOT NULL,
   "kern_sign_pub_jwk_json" TEXT,
   "kern_enc_pub_jwk_json" TEXT,
+  "kanal_id" TEXT,
   "schulnummer" TEXT NOT NULL DEFAULT '',
   "schulname" TEXT NOT NULL DEFAULT 'Fachwerk Lehrkräfte-Portal',
   "uebungsdaten_aktiv" INTEGER NOT NULL DEFAULT 0,
@@ -27,13 +28,16 @@ CREATE TABLE IF NOT EXISTS "portal_person_snapshot" (
   "kuerzel" TEXT NOT NULL,
   "name" TEXT NOT NULL,
   "vorname" TEXT NOT NULL DEFAULT '',
+  "oidc_provider" TEXT,
   "oidc_sub" TEXT,
-  "kopplungscode_hashes_json" TEXT NOT NULL DEFAULT '[]',
+  "kopplungscodes_json" TEXT NOT NULL DEFAULT '[]',
   "snapshot_json" TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS "ix_portal_person_oidc_sub"
-  ON "portal_person_snapshot" ("oidc_sub");
+CREATE TABLE IF NOT EXISTS "portal_eingeloester_code" (
+  "code_id" TEXT PRIMARY KEY NOT NULL,
+  "eingeloest_am" TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS "portal_pending_mutation" (
   "mutation_id" TEXT PRIMARY KEY NOT NULL,
@@ -42,11 +46,9 @@ CREATE TABLE IF NOT EXISTS "portal_pending_mutation" (
   "payload_json" TEXT NOT NULL,
   "erstellt_am" TEXT NOT NULL,
   "gesendet_in_nr" INTEGER,
-  "quittiert" INTEGER NOT NULL DEFAULT 0
+  "quittiert" INTEGER NOT NULL DEFAULT 0,
+  "quarantaene" INTEGER NOT NULL DEFAULT 0
 );
-
-CREATE INDEX IF NOT EXISTS "ix_portal_pending_person"
-  ON "portal_pending_mutation" ("person_id", "quittiert");
 
 CREATE TABLE IF NOT EXISTS "portal_session" (
   "session_id" TEXT PRIMARY KEY NOT NULL,
@@ -124,10 +126,31 @@ export function openPortalDb(dbPath: string): Database.Database {
     }
   }
   sqlite.pragma("foreign_keys = ON");
+  sqlite.pragma("secure_delete = ON");
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("busy_timeout = 5000");
   sqlite.pragma("synchronous = FULL");
   sqlite.exec(PORTAL_SCHEMA_SQL);
+
+  // Idempotente Spalten-Nachrüstung für bereits bestehende Portal-Datenbanken
+  const ensureColumn = (table: string, col: string, ddl: string) => {
+    const cols = sqlite.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === col)) {
+      sqlite.exec(`ALTER TABLE "${table}" ADD COLUMN ${ddl}`);
+    }
+  };
+  ensureColumn("portal_config", "kanal_id", `"kanal_id" TEXT`);
+  ensureColumn("portal_person_snapshot", "oidc_provider", `"oidc_provider" TEXT`);
+  ensureColumn("portal_person_snapshot", "kopplungscodes_json", `"kopplungscodes_json" TEXT NOT NULL DEFAULT '[]'`);
+  ensureColumn("portal_pending_mutation", "quarantaene", `"quarantaene" INTEGER NOT NULL DEFAULT 0`);
+
+  sqlite.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS "ux_portal_person_oidc"
+      ON "portal_person_snapshot" ("oidc_provider", "oidc_sub")
+      WHERE "oidc_provider" IS NOT NULL AND "oidc_sub" IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS "ix_portal_pending_person"
+      ON "portal_pending_mutation" ("person_id", "quittiert", "quarantaene");
+  `);
   return sqlite;
 }
 

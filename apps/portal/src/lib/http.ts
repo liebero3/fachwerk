@@ -2,14 +2,59 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { PortalFehler } from "./portal-store";
 
+// In-Memory-Sliding-Window-Ratenbegrenzung gegen Brute-Force auf /api/koppeln und /api/sync/* (P1-4, P1-6)
+const rateBuckets = new Map<string, number[]>();
+
+export function pruefeRateLimit(key: string, maxVersuche: number, fensterMs: number): NextResponse | null {
+  const jetzt = Date.now();
+  const cutoff = jetzt - fensterMs;
+  const arr = (rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
+  if (arr.length >= maxVersuche) {
+    return NextResponse.json(
+      { error: "Zu viele Fehlversuche. Bitte später erneut versuchen.", code: "RATE_LIMIT" },
+      { status: 429 },
+    );
+  }
+  return null;
+}
+
+export function verbucheFehlversuch(key: string, fensterMs: number): void {
+  const jetzt = Date.now();
+  const cutoff = jetzt - fensterMs;
+  const arr = (rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
+  arr.push(jetzt);
+  rateBuckets.set(key, arr);
+}
+
+export function clientKeyAusRequest(req: Request, praefix: string): string {
+  const fwd = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "lokal";
+  return `${praefix}:${fwd}`;
+}
+
+/** P2-19: Prüft Same-Origin (Origin gegen konfigurierten Host + Sec-Fetch-Site). */
 export function assertSameOrigin(req: Request): NextResponse | null {
+  const secFetchSite = req.headers.get("sec-fetch-site")?.toLowerCase();
+  if (secFetchSite === "cross-site") {
+    return NextResponse.json({ error: "Cross-Site-Anfrage abgelehnt." }, { status: 403 });
+  }
   const origin = req.headers.get("origin");
   if (!origin) return null;
-  const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
-  if (!host) return null;
+
+  const allowedHosts = new Set<string>();
+  const rawBase = process.env.BETTER_AUTH_URL?.trim();
+  if (rawBase) {
+    try {
+      allowedHosts.add(new URL(rawBase).host);
+    } catch {
+      // ignorieren
+    }
+  }
+  const reqHost = req.headers.get("host");
+  if (reqHost) allowedHosts.add(reqHost);
+
   try {
     const o = new URL(origin);
-    if (o.host !== host) {
+    if (!allowedHosts.has(o.host)) {
       return NextResponse.json({ error: "Cross-Origin-Anfrage abgelehnt." }, { status: 403 });
     }
   } catch {
@@ -57,36 +102,46 @@ export async function readLimitedBody(
   return { ok: true, bytes: out };
 }
 
-/** Prüft das konfigurierte Transport-Secret für /api/sync/* und /api/admin/* (constant-time). */
+/**
+ * P1-6: Prüft das Transport-Secret für /api/sync/* und /api/admin/* (constant-time,
+ * Mindestlänge >= 32 Zeichen in Produktion, mit Ratenbegrenzung gegen Durchprobieren).
+ */
 export function assertSyncAuth(req: Request): NextResponse | null {
+  const rateKey = clientKeyAusRequest(req, "sync");
+  const rlErr = pruefeRateLimit(rateKey, 10, 15 * 60 * 1000);
+  if (rlErr) return rlErr;
+
   const expected = process.env.FACHWERK_PORTAL_SYNC_TOKEN?.trim() ?? "";
-  if (!expected) {
+  if (expected.length < 32) {
     if (process.env.NODE_ENV === "production") {
       return NextResponse.json(
-        { error: "FACHWERK_PORTAL_SYNC_TOKEN ist nicht gesetzt; Sync-/Admin-Endpunkte sind gesperrt." },
+        { error: "FACHWERK_PORTAL_SYNC_TOKEN fehlt oder ist kürzer als 32 Zeichen; Sync-/Admin-Endpunkte sind gesperrt." },
         { status: 503 },
       );
     }
-    return null;
+    if (!expected) return null;
   }
 
   const authHeader = req.headers.get("authorization") ?? "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
   if (!token) {
+    verbucheFehlversuch(rateKey, 15 * 60 * 1000);
     return NextResponse.json({ error: "Sync-Authentisierung erforderlich." }, { status: 401 });
   }
   const a = Buffer.from(token);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    verbucheFehlversuch(rateKey, 15 * 60 * 1000);
     return NextResponse.json({ error: "Ungültiges Sync-Token." }, { status: 401 });
   }
   return null;
 }
 
+/** P2-17: Gibt bei unerwarteten Fehlern niemals interne Details (z. B. SQLite-Meldungen) nach außen. */
 export function portalErrorResponse(err: unknown, fallback: string): NextResponse {
   if (err instanceof PortalFehler) {
     return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
   }
-  const msg = err instanceof Error ? err.message : fallback;
-  return NextResponse.json({ error: msg || fallback }, { status: 500 });
+  console.error("[fachwerk-portal] Unerwarteter Fehler:", err);
+  return NextResponse.json({ error: fallback }, { status: 500 });
 }

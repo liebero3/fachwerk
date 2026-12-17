@@ -25,7 +25,7 @@ import {
   pruefeUnterrichtsQualifikation,
 } from "./abfragen.ts";
 import { ladePlanAbzugAusDb } from "./import-service.ts";
-import { berechneAnrechnungJePersonMap } from "./stufe3-helfer.ts";
+import { berechneAnrechnungJePersonMap, istFormaleQualifikation } from "./stufe3-helfer.ts";
 import {
   addDaysIso,
   Fachfehler,
@@ -1335,6 +1335,7 @@ export function berechneUvWorkspace(
   const rangPrio = (r: QualifikationsRang | null) =>
     r === "Lehrbefähigung" ? 3 : r === "Unterrichtserlaubnis" ? 2 : r === "Unterrichtspraxis" ? 1 : 0;
   for (const pq of abzug.person_qualifikationen) {
+    if (!istFormaleQualifikation(pq)) continue;
     const q = qualById.get(pq.qualifikation_id);
     if (!q || !q.fach_id) continue;
     let rang: QualifikationsRang | null = null;

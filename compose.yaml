@@ -29,7 +29,8 @@ services:
       - fachwerk_data:/app/data
       - fachwerk_backups:/app/backups
     networks:
-      - fachwerk_lokal
+      # P2-28: Verwaltungsnetz-Kern liegt in einem eigenen internen Docker-Netz (getrennt vom DMZ-Portal).
+      - fachwerk_kern_intern
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -37,7 +38,8 @@ services:
       retries: 3
 
   # Optionaler Baustein 3 (ab Stufe 4, Start über: docker compose --profile portal up -d):
-  # Im Echtbetrieb typischerweise getrennt im Schul-Hosting / DMZ neben dem OIDC-Provider betrieben.
+  # Im Echtbetrieb getrennt im Schul-Hosting / DMZ neben dem OIDC-Provider betrieben.
+  # Im Standard-Setup erfolgt der Paketaustausch per Datei (/admin) oder über HTTPS über den Reverse-Proxy.
   fachwerk-portal:
     profiles: ["portal"]
     build:
@@ -54,19 +56,24 @@ services:
       - "127.0.0.1:3001:3001"
     environment:
       BETTER_AUTH_URL: "${PORTAL_BETTER_AUTH_URL:-https://portal.schule.example}"
-      BETTER_AUTH_SECRET: "${PORTAL_BETTER_AUTH_SECRET:-${BETTER_AUTH_SECRET}}"
+      # P2-27: Zwingend eigenes Secret für das Portal (KEIN Fallback auf das Kern-Secret!)
+      BETTER_AUTH_SECRET: "${PORTAL_BETTER_AUTH_SECRET:?Bitte ein eigenes zufälliges 32-Zeichen-Secret für das Portal in .env setzen}"
       FACHWERK_PORTAL_DB_PATH: "/app/data/portal.sqlite"
-      FACHWERK_PORTAL_SYNC_TOKEN: "${FACHWERK_PORTAL_SYNC_TOKEN:?Bitte ein zufälliges Sync-Token setzen}"
+      # P1-6 / P2-29: Mindestens 32 Zeichen langes Transport-Secret; /admin zusätzlich am Reverse-Proxy einschränken.
+      FACHWERK_PORTAL_SYNC_TOKEN: "${FACHWERK_PORTAL_SYNC_TOKEN:?Bitte ein zufälliges Sync-Token (mind. 32 Zeichen) setzen}"
       # OIDC-Anbindung (z. B. Keycloak, erweiterbar über FACHWERK_PORTAL_OIDC_PROVIDERS_JSON):
       # FACHWERK_PORTAL_OIDC_ISSUER: "https://sso.schule.example/realms/schule"
       # FACHWERK_PORTAL_OIDC_CLIENT_ID: "fachwerk-portal"
       # FACHWERK_PORTAL_OIDC_CLIENT_SECRET: "..."
+      # Optional bei Schlüsselrotation des Kerns (API-Überschreiben ist nach Erstkopplung gesperrt):
+      # FACHWERK_PORTAL_KERN_SIGN_PUB_JWK: '...'
+      # FACHWERK_PORTAL_KERN_ENC_PUB_JWK: '...'
       # Nur für reine Übungs-/Demodaten (bei echten Schuldaten automatisch gesperrt):
       FACHWERK_PORTAL_DEMO_LOGIN: "${FACHWERK_PORTAL_DEMO_LOGIN:-0}"
     volumes:
       - fachwerk_portal_data:/app/data
     networks:
-      - fachwerk_lokal
+      - fachwerk_portal_netz
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -79,5 +86,8 @@ volumes:
   fachwerk_portal_data:
 
 networks:
-  fachwerk_lokal:
+  fachwerk_kern_intern:
+    driver: bridge
+    internal: true
+  fachwerk_portal_netz:
     driver: bridge

@@ -260,8 +260,21 @@ export function MehrjahresVorschauPanel({
                     {formatHours(kap)}
                   </td>
                   <td className="px-3 py-2 text-right font-mono text-slate-600">
-                    {formatHours(j.wegfall_feststehend_ch)} / {formatHours(j.wegfall_angekuendigt_ch)} /{" "}
-                    {formatHours(j.wegfall_rechnerisch_ch)}
+                    <div>
+                      {formatHours(j.wegfall_feststehend_ch)} / {formatHours(j.wegfall_angekuendigt_ch)} /{" "}
+                      {formatHours(j.wegfall_rechnerisch_ch)}
+                    </div>
+                    {(j.unterjaehriger_wegfall_hj2_ch ?? 0) > 0 && (
+                      <div
+                        className="mt-0.5 text-[10px] font-semibold text-amber-900"
+                        title={(j.unterjaehrige_abgaenge_hj2 ?? [])
+                          .map((u) => `${u.kuerzel} (${u.datum}, ${u.sicherheit}): −${formatHours(u.stunden_ch)} Std.`)
+                          .join(" | ")}
+                      >
+                        ab 2. HJ: −{formatHours(j.unterjaehriger_wegfall_hj2_ch ?? 0)} Std. (
+                        {(j.unterjaehrige_abgaenge_hj2 ?? []).map((u) => u.kuerzel).join(", ")})
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right font-mono">
                     {lueckeMax > 0 ? (
@@ -278,6 +291,28 @@ export function MehrjahresVorschauPanel({
           </tbody>
         </table>
       </div>
+
+      {/* P2-33: Unterjährige Abgänge zum Halbjahreswechsel (z. B. 31.01.) sichtbar ausweisen */}
+      {daten.jahre.some((j) => (j.unterjaehriger_wegfall_hj2_ch ?? 0) > 0) && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-950 space-y-1.5">
+          <div className="font-semibold">
+            Unterjährige Abgänge ab 2. Halbjahr (z. B. zum 31.01.)
+          </div>
+          <ul className="space-y-0.5 font-mono text-[11px]">
+            {daten.jahre
+              .filter((j) => (j.unterjaehriger_wegfall_hj2_ch ?? 0) > 0)
+              .map((j) => (
+                <li key={`hj2-${j.schuljahr}`}>
+                  <strong>{j.schuljahr} (ab 2. HJ):</strong> −{formatHours(j.unterjaehriger_wegfall_hj2_ch ?? 0)} Std.
+                  {" – "}
+                  {(j.unterjaehrige_abgaenge_hj2 ?? [])
+                    .map((u) => `${u.kuerzel} (${u.datum}, ${u.sicherheit}: −${formatHours(u.stunden_ch)} Std.)`)
+                    .join(" · ")}
+                </li>
+              ))}
+          </ul>
+        </div>
+      )}
 
       {/* Abgängige Lehrkräfte im Fach (Klick -> Abgangsvorschau in Schublade) */}
       <div className="rounded-lg border border-slate-200 bg-white p-4">

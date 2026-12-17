@@ -2,6 +2,16 @@ import type { Centihours } from "@fachwerk/schema";
 import { addDaysIso } from "./validierung.ts";
 import type { EinsatzRec, PersonQualifikationRec, PlanAbzug, PlanstandRec } from "./types.ts";
 
+/**
+ * P0-1: Prüft, ob eine `person_qualifikation`-Zeile ein formaler Nachweis (Schutzklasse 1, SVWS/Schule)
+ * ist und NICHT aus der freiwilligen Selbstauskunft (Schutzklasse 2) stammt.
+ */
+export function istFormaleQualifikation(
+  pq: Pick<PersonQualifikationRec, "erfasst_quelle" | "nachweis">,
+): boolean {
+  return pq.erfasst_quelle !== "Selbstauskunft" && pq.nachweis !== "Selbstauskunft";
+}
+
 /** Liefert das aktuelle Kalenderdatum in deutscher Zeitzone (Europe/Berlin, YYYY-MM-DD). */
 export function lokalesDatumDe(date = new Date()): string {
   try {

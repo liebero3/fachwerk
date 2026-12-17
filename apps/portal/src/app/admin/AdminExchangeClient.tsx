@@ -2,14 +2,25 @@
 
 import { useState } from "react";
 
+interface FingerabdruckPaar {
+  sign: string;
+  sign_kurz: string;
+  enc: string;
+  enc_kurz: string;
+}
+
 export function AdminExchangeClient({
   portalPublicKeys,
+  portalFingerabdruecke,
+  kernFingerabdruecke,
   hatKernKeys: initialHatKernKeys,
   letzteHinNr,
   letzteRueckNr,
   stand,
 }: {
   portalPublicKeys: { sign_pub_jwk: Record<string, unknown>; enc_pub_jwk: Record<string, unknown> };
+  portalFingerabdruecke: FingerabdruckPaar;
+  kernFingerabdruecke: FingerabdruckPaar | null;
   hatKernKeys: boolean;
   letzteHinNr: number;
   letzteRueckNr: number;
@@ -164,6 +175,17 @@ export function AdminExchangeClient({
 
       <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2">
         <h2 className="text-sm font-semibold text-slate-900">Öffentliche Schlüssel dieses Portals (für den Kern)</h2>
+        <div className="rounded border border-blue-200 bg-blue-50/50 p-2.5 space-y-1 text-[11px]">
+          <div className="font-semibold text-blue-950">SHA-256 Fingerabdrücke zum Abgleich im Kern (Out-of-Band):</div>
+          <div className="font-mono">
+            Signatur (Ed25519): <strong>{portalFingerabdruecke.sign_kurz}</strong>
+            <div className="break-all text-[10px] text-slate-600">{portalFingerabdruecke.sign}</div>
+          </div>
+          <div className="font-mono">
+            Verschlüsselung (P-256): <strong>{portalFingerabdruecke.enc_kurz}</strong>
+            <div className="break-all text-[10px] text-slate-600">{portalFingerabdruecke.enc}</div>
+          </div>
+        </div>
         <textarea
           readOnly
           rows={8}
@@ -174,21 +196,36 @@ export function AdminExchangeClient({
 
       <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2">
         <h2 className="text-sm font-semibold text-slate-900">Öffentliche Schlüssel des Kerns hinterlegen</h2>
-        <textarea
-          rows={6}
-          value={kernKeysText}
-          onChange={(e) => setKernKeysText(e.target.value)}
-          placeholder='{"sign_pub_jwk": {...}, "enc_pub_jwk": {...}}'
-          className="w-full rounded border border-slate-300 p-2 font-mono text-[11px]"
-        />
-        <button
-          type="button"
-          disabled={busy || !kernKeysText.trim()}
-          onClick={handleSaveKernKeys}
-          className="rounded bg-slate-900 px-3.5 py-1.5 font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-        >
-          Kern-Schlüssel speichern
-        </button>
+        {kernFingerabdruecke ? (
+          <div className="rounded border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-1 text-[11px] text-emerald-950">
+            <div className="font-semibold">
+              Gepinnte Kern-Schlüssel aktiv (ein Überschreiben über die API ist gesperrt; Schlüsselrotation erfolgt
+              ausschließlich über <code>FACHWERK_PORTAL_KERN_*_PUB_JWK</code> + Neustart):
+            </div>
+            <div className="font-mono">
+              Signatur: <strong>{kernFingerabdruecke.sign_kurz}</strong> · Verschlüsselung:{" "}
+              <strong>{kernFingerabdruecke.enc_kurz}</strong>
+            </div>
+          </div>
+        ) : (
+          <>
+            <textarea
+              rows={6}
+              value={kernKeysText}
+              onChange={(e) => setKernKeysText(e.target.value)}
+              placeholder='{"sign_pub_jwk": {...}, "enc_pub_jwk": {...}}'
+              className="w-full rounded border border-slate-300 p-2 font-mono text-[11px]"
+            />
+            <button
+              type="button"
+              disabled={busy || !kernKeysText.trim()}
+              onClick={handleSaveKernKeys}
+              className="rounded bg-slate-900 px-3.5 py-1.5 font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              Kern-Schlüssel speichern (Erstkopplung)
+            </button>
+          </>
+        )}
       </div>
 
       <div className="rounded-lg border border-slate-200 bg-white p-4 flex flex-wrap items-center gap-3">

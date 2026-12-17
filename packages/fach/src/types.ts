@@ -74,6 +74,8 @@ export interface PersonQualifikationRec {
   nachweis: string;
   erworben_am?: string | null;
   gueltig_bis: string | null;
+  sichtbar_fuer?: string | null;
+  erfasst_quelle?: string;
 }
 
 export interface AufgabeRec {
@@ -611,6 +613,15 @@ export interface PersonenblattDaten {
     aufgaben: Array<{ bezeichnung: string; rolle: string; anrechnungsstunden_ch: Centihours }>;
   }>;
   selbstauskunft_aktiv?: boolean;
+  selbst_qualifikationen?: Array<{
+    id: string;
+    qualifikation_id: string;
+    bezeichnung: string;
+    art: string;
+    sichtbar_fuer: string;
+    erworben_am: string | null;
+    gueltig_bis: string | null;
+  }>;
   wuensche?: Array<{
     wunsch_id: string;
     ziel_label: string;

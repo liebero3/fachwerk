@@ -18,6 +18,7 @@ export function PersonenblattStufe4Panel({
   planId,
   selbstauskunftAktiv,
   wuensche,
+  selbstQualifikationen = [],
   rueckmeldungen,
   initialVereinbarungen,
   aufgabenOptionen,
@@ -28,6 +29,7 @@ export function PersonenblattStufe4Panel({
   planId: string;
   selbstauskunftAktiv: boolean;
   wuensche: NonNullable<PersonenblattDaten["wuensche"]>;
+  selbstQualifikationen?: NonNullable<PersonenblattDaten["selbst_qualifikationen"]>;
   rueckmeldungen: NonNullable<PersonenblattDaten["rueckmeldungen"]>;
   initialVereinbarungen: VereinbarungDetailRec[];
   aufgabenOptionen: Array<{ aufgabe_id: string; bezeichnung: string; art: string }>;
@@ -283,6 +285,13 @@ export function PersonenblattStufe4Panel({
                           />
                         </label>
                       </div>
+                      {antwortStatus === "im_svws_berichtigen" && (
+                        <p className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950">
+                          <strong>Hinweis (Schutzklasse 1):</strong> Dieser Antworttext erscheint auf der
+                          Sekretariatsliste „Im SVWS zu berichtigen“ – bitte nur sachliche Angaben, keine sensiblen
+                          Gründe eintragen.
+                        </p>
+                      )}
                       <button
                         type="submit"
                         disabled={busy}
@@ -339,6 +348,30 @@ export function PersonenblattStufe4Panel({
               ))}
             </ul>
           )}
+
+          {/* P0-1 & P2-32: Selbst gemeldete Kenntnisse getrennt von formalen Pflichtnachweisen (Zone 3) */}
+          <div className="border-t border-indigo-200/70 pt-3 space-y-2">
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-indigo-950">
+              Selbst gemeldete Kenntnisse &amp; Erfahrungen ({selbstQualifikationen.length})
+            </h4>
+            {selbstQualifikationen.length === 0 ? (
+              <p className="text-xs text-slate-600">Keine freiwillig gemeldeten Kenntnisse hinterlegt.</p>
+            ) : (
+              <ul className="flex flex-wrap gap-2 text-xs">
+                {selbstQualifikationen.map((q) => (
+                  <li
+                    key={q.id}
+                    className="rounded border border-indigo-200 bg-white px-2.5 py-1 text-slate-800"
+                  >
+                    <strong>{q.bezeichnung}</strong>{" "}
+                    <span className="text-slate-500">
+                      ({q.art} · Sichtbar: {q.sichtbar_fuer})
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       )}
 
@@ -520,6 +553,16 @@ export function PersonenblattStufe4Panel({
                   Gespräch: {v.gespraech_am}
                   {v.termin ? ` · Termin: ${v.termin}` : ""}
                   {v.ruecksprache_bis ? ` · Rücksprache-Hinweis aktiv bis ${v.ruecksprache_bis}` : ""}
+                  {v.von_beiden_bestaetigt && (
+                    <span>
+                      {" · "}
+                      {v.herkunft_paket_nr != null
+                        ? `Bestätigt über Rück-Paket #${v.herkunft_paket_nr}${
+                            v.herkunft_sign_fingerabdruck ? ` (${v.herkunft_sign_fingerabdruck.slice(0, 8)}…)` : ""
+                          }`
+                        : "Historisch übernommen (vor Portal-Nachweis)"}
+                    </span>
+                  )}
                 </div>
               </li>
             ))}

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 export function istValidesIsoDatum(val: string): boolean {
   if (!ISO_DATE_RE.test(val)) return false;
@@ -10,9 +11,32 @@ export function istValidesIsoDatum(val: string): boolean {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
+export function istValiderIsoZeitstempel(val: string): boolean {
+  if (!ISO_TIMESTAMP_RE.test(val)) return false;
+  return !Number.isNaN(Date.parse(val));
+}
+
 export const isoDateSchema = z.string().refine(istValidesIsoDatum, {
   message: "Ungültiges ISO-Datum (YYYY-MM-DD).",
 });
+
+export const isoTimestampSchema = z.string().refine(istValiderIsoZeitstempel, {
+  message: "Ungültiger ISO-8601-Zeitstempel.",
+});
+
+/** Positivliste für freiwillige Selbstauskunft (Schutzklasse 2). Pflichtnachweise & Lehrbefähigungen sind strikt ausgeschlossen (P0-1). */
+export const SELBSTAUSKUNFT_QUALIFIKATION_ARTEN = [
+  "besondere Kenntnis",
+  "Kenntnis",
+  "Erfahrung",
+  "Fortbildung",
+  "Zusatzqualifikation",
+] as const;
+
+export function istSelbstauskunftQualifikationArt(art: string | null | undefined): boolean {
+  if (!art) return false;
+  return (SELBSTAUSKUNFT_QUALIFIKATION_ARTEN as readonly string[]).includes(art.trim());
+}
 
 export const WunschSichtbarkeitSchema = z.enum([
   "nur Schulleitung",
@@ -151,6 +175,20 @@ export const PortalRueckmeldungRecSchema = z.object({
 });
 export type PortalRueckmeldungRec = z.infer<typeof PortalRueckmeldungRecSchema>;
 
+export const PortalKopplungscodeEintragSchema = z.object({
+  code_id: z.string().min(1).max(120),
+  code_salt: z.string().regex(/^[0-9a-f]{32}$/),
+  code_hash: z.string().regex(/^[0-9a-f]{64}$/),
+  gueltig_bis: isoDateSchema,
+});
+export type PortalKopplungscodeEintrag = z.infer<typeof PortalKopplungscodeEintragSchema>;
+
+export const PortalOidcBindungSchema = z.object({
+  provider_id: z.string().min(1).max(120),
+  oidc_sub: z.string().min(1).max(255),
+});
+export type PortalOidcBindung = z.infer<typeof PortalOidcBindungSchema>;
+
 export const PortalPersonAusschnittSchema = z.object({
   person_id: z.string().min(1).max(120),
   kuerzel: z.string().min(1).max(32),
@@ -162,8 +200,8 @@ export const PortalPersonAusschnittSchema = z.object({
   amt: z.string().nullable(),
   befristet_bis: isoDateSchema.nullable(),
   // Streng minimal: KEIN geburtsdatum, KEINE abgang_*-Daten!
-  oidc_sub: z.string().nullable(),
-  kopplungscode_hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(10),
+  oidc_bindung: PortalOidcBindungSchema.nullable(),
+  kopplungscodes: z.array(PortalKopplungscodeEintragSchema).max(10),
   kopfrechnung: z
     .object({
       einheit: z.string(),
@@ -221,6 +259,7 @@ export const PortalPersonAusschnittSchema = z.object({
       stufe: z.string().nullable(),
       nachweis: z.string(),
       erfasst_quelle: z.string(),
+      sichtbar_fuer: WunschSichtbarkeitSchema.nullable().optional(),
       erworben_am: z.string().nullable(),
       gueltig_bis: z.string().nullable(),
     }),
@@ -249,7 +288,7 @@ export const PortalKatalogeSchema = z.object({
       kuerzel: z.string(),
       bezeichnung: z.string(),
     }),
-  ),
+  ).max(200),
   aufgaben: z.array(
     z.object({
       aufgabe_id: z.string(),
@@ -257,7 +296,8 @@ export const PortalKatalogeSchema = z.object({
       art: z.string(),
       gvp_bereich: z.string().nullable(),
     }),
-  ),
+  ).max(1000),
+  /** Ausschließlich selbstauskunftsfähige Kenntnisse/Fortbildungen (KEINE Pflichtnachweise/Lehrbefähigungen, P0-1). */
   qualifikationen: z.array(
     z.object({
       qualifikation_id: z.string(),
@@ -266,7 +306,7 @@ export const PortalKatalogeSchema = z.object({
       fach_id: z.string().nullable(),
       stufe: z.string().nullable(),
     }),
-  ),
+  ).max(500),
   lerngruppen: z.array(
     z.object({
       lerngruppe_id: z.string(),
@@ -275,16 +315,17 @@ export const PortalKatalogeSchema = z.object({
       fach_kuerzel: z.string(),
       kursart: z.string(),
     }),
-  ),
+  ).max(1000),
 });
 export type PortalKataloge = z.infer<typeof PortalKatalogeSchema>;
 
 export const PortalHinPaketSchema = z.object({
   schema_version: z.literal("1.0"),
   richtung: z.literal("hin"),
+  kanal_id: z.string().regex(/^[0-9a-f]{64}$/),
   paket_nr: z.number().int().min(1),
   quittierte_ruecklauf_nr: z.number().int().min(0),
-  erstellt_am: z.string(),
+  erstellt_am: isoTimestampSchema,
   stand: isoDateSchema,
   schulnummer: z.string().max(32),
   schulname: z.string().min(1).max(160),
@@ -298,7 +339,7 @@ export const PortalHinPaketSchema = z.object({
     gilt_bis: isoDateSchema,
   }),
   kataloge: PortalKatalogeSchema,
-  personen: z.array(PortalPersonAusschnittSchema),
+  personen: z.array(PortalPersonAusschnittSchema).max(1000),
 });
 export type PortalHinPaketV1 = z.infer<typeof PortalHinPaketSchema>;
 
@@ -308,7 +349,7 @@ export const PortalWunschMutationSchema = z.discriminatedUnion("aktion", [
     person_id: z.string().min(1).max(120),
     aktion: z.literal("setzen"),
     wunsch_id: z.string().min(1).max(120),
-    zeitpunkt: z.string(),
+    zeitpunkt: isoTimestampSchema,
     daten: PortalWunschDatenSchema,
   }),
   z.object({
@@ -316,7 +357,7 @@ export const PortalWunschMutationSchema = z.discriminatedUnion("aktion", [
     person_id: z.string().min(1).max(120),
     aktion: z.literal("loeschen"),
     wunsch_id: z.string().min(1).max(120),
-    zeitpunkt: z.string(),
+    zeitpunkt: isoTimestampSchema,
   }),
 ]);
 export type PortalWunschMutation = z.infer<typeof PortalWunschMutationSchema>;
@@ -327,9 +368,10 @@ export const PortalQualifikationMutationSchema = z.discriminatedUnion("aktion", 
     person_id: z.string().min(1).max(120),
     aktion: z.literal("setzen"),
     id: z.string().min(1).max(120),
-    zeitpunkt: z.string(),
+    zeitpunkt: isoTimestampSchema,
     daten: z.object({
       qualifikation_id: z.string().min(1).max(120),
+      sichtbar_fuer: WunschSichtbarkeitSchema.default("nur Schulleitung"),
       erworben_am: isoDateSchema.nullable().optional(),
       gueltig_bis: isoDateSchema.nullable().optional(),
     }),
@@ -339,7 +381,7 @@ export const PortalQualifikationMutationSchema = z.discriminatedUnion("aktion", 
     person_id: z.string().min(1).max(120),
     aktion: z.literal("loeschen"),
     id: z.string().min(1).max(120),
-    zeitpunkt: z.string(),
+    zeitpunkt: isoTimestampSchema,
   }),
 ]);
 export type PortalQualifikationMutation = z.infer<typeof PortalQualifikationMutationSchema>;
@@ -350,7 +392,7 @@ export const PortalRueckmeldungNeuSchema = z.object({
   bezug_typ: RueckmeldungBezugTypSchema,
   bezug_id: z.string().min(1).max(120),
   text_inhalt: z.string().min(3).max(800),
-  erstellt_am: z.string(),
+  erstellt_am: isoTimestampSchema,
 });
 export type PortalRueckmeldungNeu = z.infer<typeof PortalRueckmeldungNeuSchema>;
 
@@ -359,7 +401,7 @@ export const PortalVereinbarungBestaetigungSchema = z.object({
   person_id: z.string().min(1).max(120),
   vereinbarung_id: z.string().min(1).max(120),
   inhalt_hash: z.string().min(16).max(128),
-  bestaetigt_am: z.string(),
+  bestaetigt_am: isoTimestampSchema,
 });
 export type PortalVereinbarungBestaetigung = z.infer<typeof PortalVereinbarungBestaetigungSchema>;
 
@@ -368,23 +410,25 @@ export const PortalOidcKopplungSchema = z.object({
   person_id: z.string().min(1).max(120),
   oidc_sub: z.string().min(1).max(255),
   provider_id: z.string().min(1).max(120),
+  code_id: z.string().min(1).max(120),
   code_hash: z.string().regex(/^[0-9a-f]{64}$/),
-  gekoppelt_am: z.string(),
+  gekoppelt_am: isoTimestampSchema,
 });
 export type PortalOidcKopplung = z.infer<typeof PortalOidcKopplungSchema>;
 
 export const PortalRueckPaketSchema = z.object({
   schema_version: z.literal("1.0"),
   richtung: z.literal("rueck"),
+  kanal_id: z.string().regex(/^[0-9a-f]{64}$/),
   paket_nr: z.number().int().min(1),
   quittierte_hin_nr: z.number().int().min(0),
-  erstellt_am: z.string(),
+  erstellt_am: isoTimestampSchema,
   schulnummer: z.string().max(32),
-  wunsch_mutationen: z.array(PortalWunschMutationSchema),
-  qualifikation_mutationen: z.array(PortalQualifikationMutationSchema),
-  rueckmeldungen: z.array(PortalRueckmeldungNeuSchema),
-  vereinbarung_bestaetigungen: z.array(PortalVereinbarungBestaetigungSchema),
-  oidc_kopplungen: z.array(PortalOidcKopplungSchema),
+  wunsch_mutationen: z.array(PortalWunschMutationSchema).max(5000),
+  qualifikation_mutationen: z.array(PortalQualifikationMutationSchema).max(2000),
+  rueckmeldungen: z.array(PortalRueckmeldungNeuSchema).max(1000),
+  vereinbarung_bestaetigungen: z.array(PortalVereinbarungBestaetigungSchema).max(1000),
+  oidc_kopplungen: z.array(PortalOidcKopplungSchema).max(500),
 });
 export type PortalRueckPaketV1 = z.infer<typeof PortalRueckPaketSchema>;
 
@@ -392,8 +436,9 @@ export const PortalUmschlagSchema = z.object({
   format: z.literal("fachwerk-portal-paket.v1"),
   richtung: z.enum(["hin", "rueck"]),
   paket_nr: z.number().int().min(1),
-  erstellt_am: z.string(),
+  erstellt_am: isoTimestampSchema,
   jwe: z.string().min(32),
+  /** Reine Transport-Integritätsprüfsumme über `jwe` (Authentizität liefert JWS-in-JWE). */
   paket_sha256: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type PortalUmschlagV1 = z.infer<typeof PortalUmschlagSchema>;
