@@ -100,10 +100,15 @@ Geteilt in eine schmale **Fachliste links** (mit Ampel, Ist/Soll, fachfremdem An
 
 ### 4.4 Aufgaben & Geschäftsverteilung (GVP)
 
-Klassische **Master-Detail-Ansicht**:
-- **Oben:** kompakte Filter-Chips (*Alle*, *Unbesetzt*, *Allein besetzt*, *Ohne Vertretung*, *Ohne 2. qualifizierte Person*, *Rechtspflicht*, *Schulprogramm*) + Reiter für **Anrechnungsbilanz je Topf** (Schulkontingent vs. Leitungszeit vs. zweckgebundene Zuweisungen), **Schulprogramm-Deckung** und **Fristenliste**.
-- **Links:** Aufgabenliste mit Zustands-Symbol, Soll/Ist-Köpfen und Anrechnungsstunden.
-- **Rechts (Aufgabenblatt):** Herkunft/Fundstelle/Besetzungsweg (klar getrennt: *Schulleitung* vs. *Wahlamt*), aktuelle Träger (Rolle, Erfahrung aus Einsatzgeschichte, Abgangswarnung), darunter **weitere qualifizierte Personen im Haus** (Reserve) und **freigegebene Wünsche** (mit neutralem Hinweis, falls bei einer Person `ruecksprache_bis` gesetzt ist).
+Nach der Einführung ersetzt dieser Arbeitsraum die separate Word- oder PDF-Datei des Geschäftsverteilungsplans vollständig: Der GVP ergibt sich unmittelbar aus `aufgabe` (`gvp_bereich`, `aufgabenbeschreibung`) und dem gültigen Planstand (`einsatz`).
+
+Klassische **Master-Detail-Ansicht** mit direkter GVP-Ausgabe:
+- **Oben:** kompakte Filter-Chips (*Alle*, *Unbesetzt*, *Allein besetzt*, *Ohne Vertretung*, *Ohne 2. qualifizierte Person*, *Rechtspflicht*, *Schulprogramm*), Reiter für **Anrechnungsbilanz je Topf** (Schulkontingent vs. Leitungszeit vs. zweckgebundene Zuweisungen), **Schulprogramm-Deckung** und **Fristenliste** sowie der primäre Knopf **„GVP erzeugen (Druck/PDF)“**.
+- **Links:** Aufgabenliste mit GVP-Bereich, Zustands-Symbol, Soll/Ist-Köpfen und Anrechnungsstunden.
+- **Rechts (Aufgabenblatt):** GVP-Bereich, sachliche `aufgabenbeschreibung` (insbesondere für genehmigungspflichtige Funktionsstellen nach BASS 21-02 Nr. 5/7), Herkunft/Fundstelle/Besetzungsweg (klar getrennt: *Schulleitung* vs. *Wahlamt*), aktuelle Träger (Rolle, Erfahrung aus Einsatzgeschichte, Abgangswarnung), darunter **weitere qualifizierte Personen im Haus** (Reserve) und **freigegebene Wünsche** (mit neutralem Hinweis, falls bei einer Person `ruecksprache_bis` gesetzt ist).
+- **GVP-Ausgabe in zwei Profilen (auf Knopfdruck):**
+  - **Kollegiums-Fassung:** nach `gvp_bereich` gegliedert mit Aufgabe, Beschreibung und Zuständigen (Leitung/Stellvertretung) – *ohne* Abgangsdaten, *ohne* Wünsche/Vereinbarungen und mit einem **Schalter „Anrechnungsstunden anzeigen / ausblenden“** (je nach Klärung mit Lehrerrat/Datenschutz).
+  - **Schulleitungs- / Schulaufsichtsfassung:** vollständig mit Anrechnungsstunden je Topf, Fundstellen, Wahlperioden und offenen Stellen (direkt nutzbar für die jährliche Überprüfung nach BASS 21-02 Nr. 7).
 
 ### 4.5 Personenblatt (Schulleitung & Lehrkraft-Selbstauskunft)
 

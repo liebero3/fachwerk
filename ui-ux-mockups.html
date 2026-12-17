@@ -656,16 +656,43 @@
 
         <!-- VIEW 4: AUFGABEN & GVP -->
         <div class="view-section" id="view-aufgaben">
-          <div class="chips" id="aufg-chips">
-            <button class="chip active" onclick="filterAufgaben('alle')">Alle (5 Beispielaufgaben)</button>
-            <button class="chip" onclick="filterAufgaben('unbesetzt')">Unbesetzt (1)</button>
-            <button class="chip" onclick="filterAufgaben('allein')">Allein besetzt (2)</button>
-            <button class="chip" onclick="filterAufgaben('ohne_vert')">Ohne Vertretung (2)</button>
-            <button class="chip" onclick="filterAufgaben('programm')">Schulprogramm (1)</button>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div class="subtabs" style="margin-bottom:0">
+              <button class="subtab active" id="gvp-mode-katalog" onclick="setGvpMode('katalog')">Katalog &amp; Aufgabenblatt</button>
+              <button class="subtab" id="gvp-mode-export" onclick="setGvpMode('export')">📄 GVP erzeugen (Druck/PDF)</button>
+            </div>
+            <span class="subtle">Führende Quelle – keine separate GVP-Datei mehr nötig (BASS 21-02 Nr. 7)</span>
           </div>
-          <div class="split-master">
-            <div class="panel" id="aufg-list"></div>
-            <div class="panel" id="aufg-detail"></div>
+
+          <div id="gvp-katalog-pane">
+            <div class="chips" id="aufg-chips">
+              <button class="chip active" onclick="filterAufgaben('alle')">Alle (5 Beispielaufgaben)</button>
+              <button class="chip" onclick="filterAufgaben('unbesetzt')">Unbesetzt (1)</button>
+              <button class="chip" onclick="filterAufgaben('allein')">Allein besetzt (2)</button>
+              <button class="chip" onclick="filterAufgaben('ohne_vert')">Ohne Vertretung (2)</button>
+              <button class="chip" onclick="filterAufgaben('programm')">Schulprogramm (1)</button>
+            </div>
+            <div class="split-master">
+              <div class="panel" id="aufg-list"></div>
+              <div class="panel" id="aufg-detail"></div>
+            </div>
+          </div>
+
+          <div id="gvp-export-pane" class="panel" style="display:none">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+              <div class="sim-group">
+                <span class="sim-label">Ausgabe-Profil:</span>
+                <button class="pill-btn active" id="gvp-prof-koll" onclick="setGvpProfile('kollegium')">Kollegiums-Fassung</button>
+                <button class="pill-btn" id="gvp-prof-sl" onclick="setGvpProfile('sl')">Schulleitung / Schulaufsicht</button>
+              </div>
+              <div class="sim-group">
+                <label id="gvp-anr-toggle-wrap" style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+                  <input type="checkbox" id="gvp-show-anr" onchange="renderGvpExport()"> Anrechnungsstunden im Kollegiums-GVP anzeigen
+                </label>
+                <button class="btn sm primary" onclick="alert('Demo: Geschäftsverteilungsplan wird im gewählten Profil als PDF/Druckansicht erzeugt.')">Als PDF drucken</button>
+              </div>
+            </div>
+            <div id="gvp-export-preview"></div>
           </div>
         </div>
 
@@ -814,10 +841,13 @@ let hofMa = 5;
 const AUFGABEN = [
   {
     id: 'gefahrstoff', titel: 'Gefahrstoffbeauftragung', art: 'Beauftragung mit Rechtspflicht',
+    gvp_bereich: 'Sicherheit & Gesundheit',
+    beschreibung: 'Gefahrstoffverzeichnis pflegen, Sicherheitsunterweisungen koordinieren, Entsorgung und Lagerung nach RISU-NRW prüfen.',
     zustand: 'allein', tags: ['allein', 'ohne_vert'],
     badge: '<span class="tag red">Allein · keine 2. Fachkunde</span>',
     herkunft: 'Pflicht der Schulleitung, übertragen mit Zustimmung (RISU-NRW)',
     besetzung: 'Schulleitung (schriftlich, mit Zustimmung)', anrechnung: 'Aus Leitungszeit (ohne feste Zahl)',
+    traeger_koll: 'HOF (Leitung)',
     traeger: 'HOF (Leitung · seit 6 J. · <strong style="color:var(--warn-txt)">Ruhestand 31.07.2028!</strong>)',
     reserve: 'Niemand im Haus besitzt die Fachkunde Gefahrstoffe.',
     wuensche: 'Keine Wünsche eingetragen.',
@@ -825,10 +855,13 @@ const AUFGABEN = [
   },
   {
     id: 'sammlung', titel: 'Sammlungsleitung Chemie', art: 'Organisation',
+    gvp_bereich: 'Sammlungen & Fachräume',
+    beschreibung: 'Verwaltung und Beschaffung der Chemiesammlung, Pflege des Inventars und Abstimmung der Laborausstattung.',
     zustand: 'ok', tags: ['ok'],
     badge: '<span class="tag amber">Abgabewunsch HOF</span>',
     herkunft: 'Geschäftsverteilungsplan (BASS 21-02 Nr. 7)',
-    besetzung: 'Schulleitung', anrechnung: '1,0 Std. aus Schulkontingent',
+    besetzung: 'Schulleitung', anrechnung: '1,0 Std. (Schulkontingent)',
+    traeger_koll: 'HOF (Leitung), DEM (Stellvertretung)',
     traeger: 'HOF (Leitung, möchte ab 2027/28 abgeben) · DEM (Stellvertretung)',
     reserve: 'NOW (Lehrbefähigung Chemie)',
     wuensche: 'HOF: abgeben ab 2027/28-1 (sichtbar für Schulleitung).',
@@ -836,10 +869,13 @@ const AUFGABEN = [
   },
   {
     id: 'jufo', titel: 'Betreuung „Jugend forscht“', art: 'Schulprogramm',
+    gvp_bereich: 'Schulprogramm & Wettbewerbe',
+    beschreibung: 'Begleitung von Schüler-Projektgruppen, Wettbewerbsanmeldung und Sicherheitsprüfung der Experimente.',
     zustand: 'unbesetzt', tags: ['unbesetzt', 'allein', 'ohne_vert', 'programm'],
     badge: '<span class="tag amber">Soll 2 · Ist 1 (Unterdeckung)</span>',
     herkunft: 'Schulprogrammziel „Forschendes Lernen in den Naturwissenschaften“',
     besetzung: 'Schulleitung', anrechnung: 'keine',
+    traeger_koll: 'HOF (1 von 2 Plätzen besetzt)',
     traeger: 'HOF (1 von 2 Personen · Ruhestand 2028)',
     reserve: 'Keine formale Pflichtvoraussetzung',
     wuensche: 'NOW (übernehmen ab 2027/28, Tandem-Vereinbarung offen) · YIL (übernehmen).',
@@ -847,10 +883,13 @@ const AUFGABEN = [
   },
   {
     id: 'fako', titel: 'Vorsitz der Fachkonferenz Chemie', art: 'Wahlamt',
+    gvp_bereich: 'Gremien & Wahlämter',
+    beschreibung: 'Einberufung und Leitung der Fachkonferenz Chemie, Vertretung der Fachschaft nach außen.',
     zustand: 'ok', tags: ['allein', 'ohne_vert'],
     badge: '<span class="tag blue">Wahlamt · 1 Schuljahr</span>',
     herkunft: 'Rechtspflicht (§ 70 Abs. 1 SchulG)',
     besetzung: 'Wahl durch Fachkonferenz (nicht durch Schulleitung!)', anrechnung: 'keine',
+    traeger_koll: 'HOF (gewählt)',
     traeger: 'HOF (Wahlperiode endet 31.07.2027)',
     reserve: 'Alle Mitglieder der Fachkonferenz Chemie',
     wuensche: 'Keine.',
@@ -858,10 +897,13 @@ const AUFGABEN = [
   },
   {
     id: 'soz', titel: 'Schulsozialarbeit', art: 'Nichtlehrendes Personal',
+    gvp_bereich: 'Beratung & Sozialarbeit',
+    beschreibung: 'Einzelfallberatung, Präventionsprojekte, Zusammenarbeit mit Jugendhilfe und Familien.',
     zustand: 'allein', tags: ['allein', 'ohne_vert'],
     badge: '<span class="tag amber">Vertrag endet 31.12.2027</span>',
     herkunft: 'Schulträger / Jugendhilfe',
     besetzung: 'Schulträger (Stadt)', anrechnung: '30 Zeitstunden (nicht in Unterrichtsbilanz)',
+    traeger_koll: 'SOM (Sommer)',
     traeger: 'SOM (Sommer · Vertrag befristet bis 31.12.2027)',
     reserve: 'Keine zweite Stelle an der Schule.',
     wuensche: 'Für Beschäftigte anderer Träger bewusst nicht geführt.',
@@ -1126,7 +1168,9 @@ function selectAufgabe(id) {
     <h3 class="panel-title">${a.titel} ${a.badge}</h3>
     <table class="tbl" style="margin-bottom:10px">
       <tbody>
-        <tr><td class="muted" style="width:150px">Herkunft / Fundstelle</td><td>${a.herkunft}</td></tr>
+        <tr><td class="muted" style="width:155px">GVP-Bereich</td><td><strong>${a.gvp_bereich}</strong></td></tr>
+        <tr><td class="muted">Aufgabenbeschreibung</td><td>${a.beschreibung}</td></tr>
+        <tr><td class="muted">Herkunft / Fundstelle</td><td>${a.herkunft}</td></tr>
         <tr><td class="muted">Besetzungsweg</td><td>${a.besetzung}</td></tr>
         <tr><td class="muted">Anrechnung / Topf</td><td>${a.anrechnung}</td></tr>
         <tr><td class="muted">Aktuelle Träger</td><td>${a.traeger}</td></tr>
@@ -1135,6 +1179,44 @@ function selectAufgabe(id) {
       </tbody>
     </table>
     <div class="callout" style="margin-bottom:0"><strong>Einordnung (nur Übersicht, keine Entscheidung):</strong> ${a.hinweis}</div>`;
+}
+
+let gvpProfile = 'kollegium';
+function setGvpMode(m) {
+  document.getElementById('gvp-mode-katalog').classList.toggle('active', m === 'katalog');
+  document.getElementById('gvp-mode-export').classList.toggle('active', m === 'export');
+  document.getElementById('gvp-katalog-pane').style.display = m === 'katalog' ? 'block' : 'none';
+  document.getElementById('gvp-export-pane').style.display = m === 'export' ? 'block' : 'none';
+  if (m === 'export') renderGvpExport();
+}
+function setGvpProfile(p) {
+  gvpProfile = p;
+  document.getElementById('gvp-prof-koll').classList.toggle('active', p === 'kollegium');
+  document.getElementById('gvp-prof-sl').classList.toggle('active', p === 'sl');
+  document.getElementById('gvp-anr-toggle-wrap').style.display = p === 'kollegium' ? 'inline-flex' : 'none';
+  renderGvpExport();
+}
+function renderGvpExport() {
+  const showAnr = gvpProfile === 'sl' || document.getElementById('gvp-show-anr').checked;
+  const isSL = gvpProfile === 'sl';
+  const note = isSL
+    ? '<strong>Schulleitungs- / Schulaufsichtsfassung (vollständig):</strong> Enthält Anrechnungsstunden je Topf, Rechtsgrundlagen/Fundstellen, offene Stellen und auslaufende Fristen/Wahlperioden.'
+    : '<strong>Kollegiums-Fassung (bereinigt):</strong> Gegliedert nach GVP-Bereichen. Bewusst <em>ohne</em> Abgangsdaten, <em>ohne</em> Wünsche/Vereinbarungen' + (showAnr ? ' – Anrechnungsstunden per Schalter eingeblendet.' : ' und <em>ohne</em> Anrechnungsstunden (Schalter oben).');
+  let html = `<div class="callout">${note}</div><table class="tbl"><thead><tr><th>GVP-Bereich &amp; Aufgabe</th><th>Aufgabenbeschreibung</th><th>Zuständig</th>`
+    + (showAnr ? '<th>Anrechnung / Topf</th>' : '')
+    + (isSL ? '<th>Fundstelle &amp; Status</th>' : '')
+    + '</tr></thead><tbody>';
+  for (const a of AUFGABEN) {
+    html += `<tr>
+      <td><div class="subtle">${a.gvp_bereich}</div><strong>${a.titel}</strong></td>
+      <td>${a.beschreibung}</td>
+      <td>${isSL ? a.traeger : a.traeger_koll}</td>`
+      + (showAnr ? `<td>${a.anrechnung}</td>` : '')
+      + (isSL ? `<td><div class="subtle">${a.herkunft}</div>${a.badge}</td>` : '')
+      + '</tr>';
+  }
+  html += '</tbody></table>';
+  document.getElementById('gvp-export-preview').innerHTML = html;
 }
 
 function selectPerson(id, showAbgang = false) {
