@@ -1257,8 +1257,39 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
       eocd.writeUInt32LE(cdStart, 16);
       const forgedBomb = Buffer.concat([lh, compBomb, cd, eocd]);
       expect(() => pruefeXlsxZipSicher(forgedBomb)).toThrow(/Limit|ZIP-Bomben|Größenangabe/i);
-      // Auch Präfix-Variante (h) sofort abgewiesen
+      // Auch Präfix-Variante (h) und EOCD-Kommentar (Z1) sofort abgewiesen
       expect(() => pruefeXlsxZipSicher(Buffer.concat([Buffer.from("KOEDER"), forgedBomb]))).toThrow();
+      const harmlessBody = zlib.deflateRawSync(Buffer.from("<ok/>"));
+      const lhOk = Buffer.alloc(30 + nameBuf.length);
+      lhOk.writeUInt32LE(0x04034b50, 0);
+      lhOk.writeUInt16LE(20, 4);
+      lhOk.writeUInt16LE(8, 8);
+      lhOk.writeUInt32LE(harmlessBody.length, 18);
+      lhOk.writeUInt32LE(5, 22);
+      lhOk.writeUInt16LE(nameBuf.length, 26);
+      nameBuf.copy(lhOk, 30);
+      const cdOk = Buffer.alloc(46 + nameBuf.length);
+      cdOk.writeUInt32LE(0x02014b50, 0);
+      cdOk.writeUInt16LE(20, 4);
+      cdOk.writeUInt16LE(20, 6);
+      cdOk.writeUInt16LE(8, 10);
+      cdOk.writeUInt32LE(harmlessBody.length, 20);
+      cdOk.writeUInt32LE(5, 24);
+      cdOk.writeUInt16LE(nameBuf.length, 28);
+      cdOk.writeUInt32LE(0, 42);
+      nameBuf.copy(cdOk, 46);
+      const commentBuf = Buffer.from("ZIP-Kommentar-Versteck");
+      const eocdWithComment = Buffer.alloc(22 + commentBuf.length);
+      eocdWithComment.writeUInt32LE(0x06054b50, 0);
+      eocdWithComment.writeUInt16LE(1, 8);
+      eocdWithComment.writeUInt16LE(1, 10);
+      eocdWithComment.writeUInt32LE(cdOk.length, 12);
+      eocdWithComment.writeUInt32LE(lhOk.length + harmlessBody.length, 16);
+      eocdWithComment.writeUInt16LE(commentBuf.length, 20);
+      commentBuf.copy(eocdWithComment, 22);
+      expect(() =>
+        pruefeXlsxZipSicher(Buffer.concat([lhOk, harmlessBody, cdOk, eocdWithComment])),
+      ).toThrow(/Kommentar/i);
 
       // R5: Neues Jahrespaar 2027/28 -> 2028/29 baut Sek I strikt aus Stundentafel (Jg 7 hat CH/F/L/SW, kein BI, CH Sek I = 34 Std.)
       erstellePlanungsJahrespaar(conn, {
@@ -1378,7 +1409,66 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
       const lgBNachR7 = wsNachR7.lerngruppen.find((l) => l.lerngruppe_id === lgB.lerngruppe_id)!;
       expect(lgBNachR7.doppelbesetzungen.some((d) => d.person_id === pE.person_id)).toBe(true);
       const diffR7 = berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2027/28-1", fassVorR7.fassung_id);
-      expect(diffR7.aenderungen.some((a) => a.lerngruppe_id === lgB.lerngruppe_id)).toBe(true);
+      const diffLgB = diffR7.aenderungen.find((a) => a.lerngruppe_id === lgB.lerngruppe_id);
+      expect(diffLgB).toBeDefined();
+      // Z5: Zeitraum der geänderten Doppelbesetzung erscheint auch in der Änderungsliste
+      expect(diffLgB!.detail).toContain("2027-11-01");
+      expect(diffLgB!.detail).toContain("2028-07-31");
+      // Z4: Identische Person auf zwei Ebenen (Entscheidung nur 1. HJ über ganzjährigem Vorschlag) erzeugt keinen Schein-Wechsel!
+      const lgZ4 = chPaar[3]!;
+      uebernehmeFachschaftsVorschlaege(conn, {
+        plan_id: "2027/28-1",
+        fach_id: lgZ4.fach_id,
+        quelle_formular: "Z4-Test",
+        eintraege: [{ lerngruppe_id: lgZ4.lerngruppe_id, person_id: pA.person_id }],
+        benutzer_kennung: "test@sl",
+      });
+      speichereUvEntscheidung(conn, {
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgZ4.lerngruppe_id,
+        aktion: "setzen",
+        person_id: pA.person_id,
+        gilt_ab: "2027-08-01",
+        gilt_bis: "2028-01-31",
+        benutzer_kennung: "test@sl",
+      });
+      const wsZ4 = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-1", "2027-05-15")!;
+      const lgZ4Nach = wsZ4.lerngruppen.find((l) => l.lerngruppe_id === lgZ4.lerngruppe_id)!;
+      expect(lgZ4Nach.hat_zeitwechsel).toBe(false);
+      expect(lgZ4Nach.zeitscheiben).toHaveLength(1);
+      // N1: Klärungsnotiz nach „geklaert_bleibt_so“ (mit Pflicht-Begründung) wird bei erneutem Rücklauf NICHT wieder geöffnet
+      const lgN1 = chPaar[4]!;
+      conn.sqlite
+        .prepare(`DELETE FROM zuteilung WHERE lerngruppe_id = ?`)
+        .run(lgN1.lerngruppe_id);
+      uebernehmeFachschaftsVorschlaege(conn, {
+        plan_id: "2027/28-1",
+        fach_id: lgN1.fach_id,
+        quelle_formular: "N1-Run1",
+        eintraege: [{ lerngruppe_id: lgN1.lerngruppe_id, person_id: null, bemerkung: "Noch offen in FS" }],
+        benutzer_kennung: "test@sl",
+      });
+      speichereKonfliktStatus(conn, {
+        plan_id: "2027/28-1",
+        konflikt_key: `UNBESETZTE_LERNGRUPPE|${lgN1.lerngruppe_id}|`,
+        lerngruppe_id: lgN1.lerngruppe_id,
+        status: "geklaert_bleibt_so",
+        notiz: "Bleibt bewusst offen bis Neueinstellung",
+        benutzer_kennung: "test@sl",
+      });
+      const resN1 = uebernehmeFachschaftsVorschlaege(conn, {
+        plan_id: "2027/28-1",
+        fach_id: lgN1.fach_id,
+        quelle_formular: "N1-Run2",
+        eintraege: [{ lerngruppe_id: lgN1.lerngruppe_id, person_id: null, bemerkung: "Noch offen in FS" }],
+        benutzer_kennung: "test@sl",
+      });
+      expect(resN1.neu_oder_geaendert).toBe(0);
+      expect(resN1.unveraendert).toBe(1);
+      const stN1 = (ladePlanAbzugAusDb(conn.db).uv_konflikt_status ?? []).find(
+        (s) => s.plan_id === "2027/28-1" && s.konflikt_key === `UNBESETZTE_LERNGRUPPE|${lgN1.lerngruppe_id}|`,
+      );
+      expect(stN1?.status).toBe("geklaert_bleibt_so");
       // N3: Doppelbesetzung für pB (Hauptbesetzung erst im 2. HJ) über das ganze Jahr -> 409!
       expect(() =>
         speichereUvEntscheidung(conn, {
@@ -1444,6 +1534,25 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
           benutzer_kennung: "test@sl",
         }),
       ).toThrow(/bereits vergeben/i);
+
+      // R9: Varianten-Delta mit Freitext-Begründung anlegen (muss vor Übergang HJ1 erfolgen)
+      const { variante_plan_id: varR9 } = erstelleDeltaVariante(conn, {
+        basis_plan_id: "2027/28-1",
+        bezeichnung: "R9 Variante",
+        benutzer_kennung: "test@sl",
+      });
+      speichereVarianteZuteilungDelta(conn, {
+        variante_plan_id: varR9,
+        lerngruppe_id: lgA.lerngruppe_id,
+        person_id: pB.person_id,
+        ersetzt_person_id: pE.person_id,
+        gilt_ab: "2027-08-01",
+        gilt_bis: "2028-07-31",
+        wochenstunden_ch: lgA.wochenstunden_ch,
+        deputat_stunden_ch: lgA.wochenstunden_ch,
+        begruendung: "Geheim-Grund Variante",
+        benutzer_kennung: "test@sl",
+      });
 
       // R1 + R3 + R9: CH entscheiden -> Übergang HJ1 -> Wiederöffnen im HJ2 -> Entscheidung im HJ2 möglich!
       // Platzhalter über HJ2 legt KEINE Kapazität im gültigen HJ1 an!
@@ -1515,7 +1624,7 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
         .all(nnHj2) as Array<{ plan_id: string }>;
       expect(kapsNnHj2).toEqual([{ plan_id: "2027/28-2" }]);
 
-      // R9: Übergang HJ2 -> auch im aenderungsprotokoll keine „Geheim-Grund“-Bemerkungen mehr!
+      // R9: Übergang HJ2 -> auch im aenderungsprotokoll (alt_wert_json UND neu_wert_json!) keine „Geheim-Grund“-Bemerkungen mehr!
       const pktHj2 = leerPaket("2027/28-2", "2028-02-01", "2028-07-31");
       const rk2 = vergleicheImportPaketMitUvPlan(ladePlanAbzugAusDb(conn.db), "2027/28-2", pktHj2);
       uebernehmePlanungZuGueltig(conn, pktHj2, {
@@ -1525,7 +1634,10 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
         bestaetige_abweichungen: rk2.eintraege.filter((e) => e.status !== "ok").map((e) => e.schluessel),
       });
       const protLeaks = conn.sqlite
-        .prepare(`SELECT COUNT(*) AS c FROM aenderungsprotokoll WHERE alt_wert_json LIKE '%Geheim-Grund%'`)
+        .prepare(
+          `SELECT COUNT(*) AS c FROM aenderungsprotokoll
+           WHERE alt_wert_json LIKE '%Geheim-Grund%' OR neu_wert_json LIKE '%Geheim-Grund%'`,
+        )
         .get() as { c: number };
       expect(protLeaks.c).toBe(0);
     } finally {

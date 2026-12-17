@@ -314,10 +314,10 @@ export function berechneUvFassungsDiff(
     if (alt.doppel_kuerzel.join(",") !== neu.doppel_kuerzel.join(",")) {
       gr.push(`Doppelbesetzung ${alt.doppel_kuerzel.join("/") || "–"} → ${neu.doppel_kuerzel.join("/") || "–"}`);
     }
-    // P1-14 & R7 & N9: Unterjährige Zeitscheiben (Haupt- & Doppelbesetzung) und Deputatsabweichungen vollständig vergleichen
+    // P1-14 & R7 & N9 & Z5: Unterjährige Zeitscheiben (Haupt- & Doppelbesetzung) und Deputatsabweichungen vollständig vergleichen
     if ((altZSig.get(neu.lerngruppe_id) ?? "") !== (neuZSig.get(neu.lerngruppe_id) ?? "")) {
-      const neuScheiben = (neuSnap.zuteilungen ?? [])
-        .filter((z) => z.lerngruppe_id === neu.lerngruppe_id)
+      const neuZList = (neuSnap.zuteilungen ?? []).filter((z) => z.lerngruppe_id === neu.lerngruppe_id);
+      const neuScheiben = neuZList
         .map(
           (z) =>
             `${z.doppelbesetzung ? "Doppel " : ""}${z.person_kuerzel} (${z.gilt_ab}–${z.gilt_bis}, ${(z.deputat_ch / 100).toFixed(1)} Std.)`,
@@ -328,13 +328,24 @@ export function berechneUvFassungsDiff(
         .map((z) => `${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`)
         .sort()
         .join(";");
-      const neuHauptSig = (neuSnap.zuteilungen ?? [])
-        .filter((z) => z.lerngruppe_id === neu.lerngruppe_id && !z.doppelbesetzung)
+      const neuHauptSig = neuZList
+        .filter((z) => !z.doppelbesetzung)
+        .map((z) => `${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`)
+        .sort()
+        .join(";");
+      const altDoppelSig = (altSnap.zuteilungen ?? [])
+        .filter((z) => z.lerngruppe_id === neu.lerngruppe_id && z.doppelbesetzung)
+        .map((z) => `${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`)
+        .sort()
+        .join(";");
+      const neuDoppelSig = neuZList
+        .filter((z) => z.doppelbesetzung)
         .map((z) => `${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`)
         .sort()
         .join(";");
       const hauptGeaendert = altHauptSig !== neuHauptSig;
-      if (hauptGeaendert || !gr.some((g) => g.startsWith("Lehrkraft") || g.startsWith("Doppelbesetzung"))) {
+      const doppelGeaendert = altDoppelSig !== neuDoppelSig;
+      if (hauptGeaendert || doppelGeaendert || !gr.some((g) => g.startsWith("Lehrkraft") || g.startsWith("Doppelbesetzung"))) {
         gr.push(`Zeitscheiben/Deputat geändert: ${neuScheiben || "unbesetzt"}`);
       }
     }
@@ -1536,11 +1547,23 @@ export function uebernehmePlanungZuGueltig(
       )
       .run(planId);
 
-    // P2-18: Offene Delta-Varianten, die auf diesem nun gültigen Planstand aufbauen, sauber entfernen
+    // P2-18 & R9: Offene Delta-Varianten, die auf diesem nun gültigen Planstand aufbauen, sauber entfernen
     const alteVarianten = conn.sqlite
       .prepare(`SELECT plan_id FROM planstand WHERE art = 'Variante' AND basis_plan_id = ?`)
       .all(planId) as Array<{ plan_id: string }>;
     for (const v of alteVarianten) {
+      const vaIds = conn.sqlite
+        .prepare(`SELECT aenderung_id FROM variante_aenderung WHERE variante_plan_id = ?`)
+        .all(v.plan_id) as Array<{ aenderung_id: string }>;
+      for (const va of vaIds) {
+        conn.sqlite
+          .prepare(
+            `UPDATE aenderungsprotokoll
+             SET neu_wert_json = json_remove(neu_wert_json, '$.begruendung')
+             WHERE aktion = 'variante_delta_hinzugefuegt' AND datensatz_id = ?`,
+          )
+          .run(va.aenderung_id);
+      }
       conn.sqlite.prepare(`DELETE FROM variante_aenderung WHERE variante_plan_id = ?`).run(v.plan_id);
       conn.sqlite.prepare(`DELETE FROM planstand WHERE plan_id = ?`).run(v.plan_id);
     }
@@ -1592,37 +1615,73 @@ export function uebernehmePlanungZuGueltig(
             // Ungültiges JSON nicht anfassen
           }
         }
-        // R9: Freitext-Bemerkungen aus Undo-Snapshots im aenderungsprotokoll dieses Planjahrs bereinigen
+        // R9: Freitext-Bemerkungen aus alt_wert_json UND neu_wert_json im aenderungsprotokoll dieses Planjahrs bereinigen
         const protRows = conn.sqlite
           .prepare(
-            `SELECT log_id, alt_wert_json FROM aenderungsprotokoll
+            `SELECT log_id, alt_wert_json, neu_wert_json FROM aenderungsprotokoll
              WHERE aktion IN ('uv_entscheidung', 'uv_tausch', 'uv_vorbelegung', 'uv_zurueck_auf_vorschlag')
-               AND alt_wert_json IS NOT NULL
                AND json_extract(neu_wert_json, '$.plan_id') = ?`,
           )
-          .all(pid) as Array<{ log_id: string; alt_wert_json: string }>;
+          .all(pid) as Array<{ log_id: string; alt_wert_json: string | null; neu_wert_json: string | null }>;
         for (const pr of protRows) {
-          try {
-            const snap = JSON.parse(pr.alt_wert_json) as Record<string, Array<{ bemerkung?: string | null }>>;
-            let changed = false;
-            for (const arr of Object.values(snap)) {
-              if (!Array.isArray(arr)) continue;
-              for (const z of arr) {
-                if (z && typeof z === "object" && z.bemerkung) {
-                  z.bemerkung = null;
-                  changed = true;
+          let newAlt = pr.alt_wert_json;
+          let altChanged = false;
+          if (pr.alt_wert_json) {
+            try {
+              const snap = JSON.parse(pr.alt_wert_json) as Record<string, Array<{ bemerkung?: string | null }>>;
+              for (const arr of Object.values(snap)) {
+                if (!Array.isArray(arr)) continue;
+                for (const z of arr) {
+                  if (z && typeof z === "object" && z.bemerkung) {
+                    z.bemerkung = null;
+                    altChanged = true;
+                  }
                 }
               }
+              if (altChanged) newAlt = JSON.stringify(snap);
+            } catch {
+              // Unstrukturiertes JSON nicht anfassen
             }
-            if (changed) {
-              conn.sqlite
-                .prepare(`UPDATE aenderungsprotokoll SET alt_wert_json = ? WHERE log_id = ?`)
-                .run(JSON.stringify(snap), pr.log_id);
+          }
+          let newNeu = pr.neu_wert_json;
+          let neuChanged = false;
+          if (pr.neu_wert_json) {
+            try {
+              const meta = JSON.parse(pr.neu_wert_json) as Record<string, unknown>;
+              if ("nachher_signatur" in meta) {
+                delete meta.nachher_signatur;
+                neuChanged = true;
+              }
+              if ("bemerkung" in meta) {
+                delete meta.bemerkung;
+                neuChanged = true;
+              }
+              if (neuChanged) newNeu = JSON.stringify(meta);
+            } catch {
+              // Unstrukturiertes JSON nicht anfassen
             }
-          } catch {
-            // Unstrukturiertes JSON nicht anfassen
+          }
+          if (altChanged || neuChanged) {
+            conn.sqlite
+              .prepare(`UPDATE aenderungsprotokoll SET alt_wert_json = ?, neu_wert_json = ? WHERE log_id = ?`)
+              .run(newAlt, newNeu, pr.log_id);
           }
         }
+        // R9: Auch eventuelle Begründungen aus früheren Varianten-Deltas dieses Planstands aus dem Protokoll entfernen
+        conn.sqlite
+          .prepare(
+            `UPDATE aenderungsprotokoll
+             SET neu_wert_json = json_remove(neu_wert_json, '$.begruendung')
+             WHERE aktion = 'variante_delta_hinzugefuegt'
+               AND json_extract(neu_wert_json, '$.begruendung') IS NOT NULL
+               AND (
+                 json_extract(neu_wert_json, '$.basis_plan_id') = ?
+                 OR json_extract(neu_wert_json, '$.lerngruppe_id') IN (
+                   SELECT lerngruppe_id FROM lerngruppe WHERE plan_id = ?
+                 )
+               )`,
+          )
+          .run(pid, pid);
       }
     }
 

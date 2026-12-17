@@ -1209,6 +1209,8 @@ export function speichereVarianteZuteilungDelta(
       })
       .run();
 
+    // R9: Temporäre Freitext-Begründung nur im Varianten-Delta halten, nicht dauerhaft im Änderungsprotokoll
+    const { begruendung: _omitBegruendung, ...auditPayload } = payload;
     conn.db
       .insert(aenderungsprotokoll)
       .values({
@@ -1219,7 +1221,7 @@ export function speichereVarianteZuteilungDelta(
         datensatz_id: aenderungId,
         aktion: "variante_delta_hinzugefuegt",
         alt_wert_json: null,
-        neu_wert_json: JSON.stringify(payload),
+        neu_wert_json: JSON.stringify({ ...auditPayload, basis_plan_id: vPlan.basis_plan_id }),
       })
       .run();
 

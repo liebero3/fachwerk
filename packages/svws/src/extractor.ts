@@ -904,7 +904,7 @@ export async function extrahiereImportPaket(
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
   };
-  // R8: Deterministischer, anonymer 128-Bit-Bloom-Filter (pure JS, node:sqlite + WASM-identisch, ohne Schüler-IDs!)
+  // R8/Z3: Deterministischer, pseudonymer 128-Bit-Bloom-Filter (pure JS, node:sqlite + WASM-identisch, ohne Klartext-Schüler-IDs)
   const bloomFilterSchuelerMenge = (klassenId: number, fachId: number, ids: Set<number>): string => {
     const bytes = new Uint8Array(16);
     const fnvBit = (seed: number, str: string): number => {
