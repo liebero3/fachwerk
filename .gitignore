@@ -1,2 +1,6 @@
 # Arbeitsverzeichnisse der Agenten
 .claude/
+
+# Lokal erzeugte SQLite-Testdatenbanken (erzeuge_musterschule.py --sqlite)
+*.sqlite
+*.sqlite3

@@ -1,6 +1,6 @@
 # Roadmap
 
-Stand 16. Dezember 2026. Reihenfolge nach Abhängigkeit.
+Stand 17. Dezember 2026. Reihenfolge nach Abhängigkeit.
 
 ## A. Dritte Fassung absichern
 
@@ -16,7 +16,7 @@ Stand 16. Dezember 2026. Reihenfolge nach Abhängigkeit.
 - [x] B1. Zugang der Lehrkräfte geklärt (17.12.2026): Standardweg ist eine erweiterbare OpenID-Connect-Anbindung (OIDC, z. B. Keycloak als erster Provider, offen für weitere Provider) für eigenes Personenblatt und freiwillige Selbstauskunft (mit besonders geschütztem Zugriff für Schulleitungssichten), während Fachschaftsvorschläge über Formulare und Import laufen. Datenschutz-Prüfung dazu bleibt Teil von D.
 - [x] B2. Seitenplan und Usability-Konzept erstellt (17.12.2026): `ui-ux-konzept.md` (5 Arbeitsräume für die Schulleitung, reduzierter Einstieg für Lehrkräfte und Sekretariat, Zuordnung aller 26 Sichten) samt interaktiven Wireframe-Mockups in `ui-ux-mockups.html`.
 - [x] B3. Ablauf des SVWS-SQLite-Imports und sichere Exportwege im Einzelnen ausgearbeitet (17.12.2026): `svws-import-export.md` (8-Schritt-Lesereihenfolge, Deduplizierung von `SchuelerLeistungsdaten`, Prüfliste, Summenprobe, Prüfung aller SVWS-Importformate, Verbot des SQLite-Rückspielens, sichere Exporte als Übergabeliste und Untis `GPU002.txt` → `GPU001.txt`).
-- [ ] B4. Erfundener Datensatz einer ganzen Schule (etwa 80 Lehrkräfte, alle Fächer) für Lückenprobe und Vorführung. Das Beispiel im Entwurf hat nur wenige Personen und ein Fach.
+- [x] B4. Erfundener Datensatz einer ganzen Schule erstellt und geprüft (17.12.2026): `musterschule/` („Muster-Gymnasium Nordrhein“, 4–5-zügig, 78 Lehrkräfte + 6 nichtlehrende Beschäftigte, 20 Fächer, 105 Aufgaben inkl. 66 GVP-Aufgaben nach BASS 21-02 Nr. 7, 3.751 Datensätze über alle 22 Tabellen, eingebaute Integritäts-, Summen- und Lückenproben, optionaler SQLite-Export).
 - [ ] B5. Umsetzungsplan: Technik, Betrieb, Ausbaustufen nach Abschnitt 7.8. Erst danach Programmierung. Dann ist auch eine Lizenz für den Code festzulegen.
 
 ## C. Kurzfassung

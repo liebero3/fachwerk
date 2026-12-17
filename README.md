@@ -51,7 +51,7 @@ Die Schulleitung weiß damit zwei Jahre vorher, was in der Stellenausschreibung 
 | --- | --- |
 | Den Plan als Text, in einer kurzen und einer ausführlichen Fassung | Ein Programm oder eine Website |
 | Eine Beschreibung, welche Angaben das Werkzeug braucht und wie sie zusammenhängen | Einen Probelauf mit den Daten einer Schule |
-| Ein durchgerechnetes Beispiel mit erfundenen Personen | Eine Klärung von Datenschutz und Mitbestimmung |
+| Ein durchgerechnetes Beispiel mit erfundenen Personen sowie ein vollständiger synthetischer Musterschul-Datensatz (`musterschule/`) | Eine Klärung von Datenschutz und Mitbestimmung |
 | Recherchen zu Rechtsgrundlagen, Terminen im Schuljahr und zur Schulverwaltungssoftware | Gemessene Zahlen zum Aufwand. Bisher ist alles geschätzt |
 
 ## Wie das Werkzeug einmal aussehen soll
@@ -85,6 +85,7 @@ Die ausführliche Liste steht in `ROADMAP.md`. Dort steht auch, welche Stellen d
 | wissen wollen, wie die Daten aufgebaut sind und woher sie kommen | `gesamtwerkzeug-hauptentwurf.md`, Abschnitte 2 und 7. Das Schaubild steht dort in Abschnitt 2.1 |
 | wissen wollen, wie die Oberfläche aufgebaut ist und bedient wird | `ui-ux-konzept.md` und die interaktiven Wireframe-Mockups in `ui-ux-mockups.html` (im Browser öffnen) |
 | wissen wollen, wie der SVWS-Import und sichere Exporte ablaufen | `svws-import-export.md` |
+| einen vollständigen, erfundenen Schuldatensatz (alle 22 Tabellen, 78 Lehrkräfte, GVP & UV) prüfen möchten | `musterschule/README.md` (`musterschule.json` und Generator `erzeuge_musterschule.py`) |
 | eine Rechtsaussage nachprüfen wollen | die acht Berichte in `recherche/`, jeweils mit Fundstellen |
 
 Die Dateien mit der Endung `.md` sind einfache Textdateien. Ein Klick darauf genügt, die Seite zeigt sie fertig formatiert an. Die Datei `gesamtwerkzeug-datenmodell.html` enthält dasselbe Schaubild für den Browser, wenn man die Dateien heruntergeladen hat.
