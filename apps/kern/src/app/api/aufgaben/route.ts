@@ -61,7 +61,7 @@ const actionSchema = z.discriminatedUnion("aktion", [
   z.object({
     aktion: z.literal("verschiebe_sortierung"),
     aufgabe_id: z.string().min(1).max(80),
-    plan_id: z.string().min(1).max(60).optional(),
+    plan_id: z.string().min(1).max(60),
     richtung: z.enum(["hoch", "runter"]),
   }),
   z.object({

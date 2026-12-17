@@ -107,6 +107,7 @@ export default async function SystemPage({
         showSchulleitungCards={istSchulleitung && !twoFactorPending}
         initialGvpAnrechnungKollegium={gvpAnrechnungKollegium}
         initialKonten={benutzerKonten}
+        currentUserId={session.user.id}
       />
     </section>
   );

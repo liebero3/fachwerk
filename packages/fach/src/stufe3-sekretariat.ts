@@ -470,20 +470,29 @@ export function aktualisiereExternenVertrag(
   const jetzt = new Date().toISOString();
   const stand = lokalesDatumDe();
 
+  const istLandDienstherr = (wert: string): boolean => /^land(?:\b|\s|[-/]|$)/i.test(wert.trim());
+
   return withImmediateTransaction(conn.sqlite, () => {
     const alt = conn.db.select().from(person).where(eq(person.person_id, params.person_id)).all()[0];
     if (!alt) throw new Fachfehler(`Person nicht gefunden: ${params.person_id}`, 404);
-    if (alt.ist_platzhalter || (alt.dienstherr === "Land" && alt.personalgruppe === "Lehrkraft")) {
+    if (alt.ist_platzhalter || (istLandDienstherr(alt.dienstherr) && alt.personalgruppe === "Lehrkraft")) {
       throw new Fachfehler(
         "Vertragsdaten von Landes-Lehrkräften oder Platzhaltern werden nicht über den Externen-Vertragsbereich gepflegt.",
         403,
         "NUR_EXTERNE_VERTRAGSDATEN",
       );
     }
-    // P2-23: Externe Beschäftigte nicht still auf Dienstherr „Land“ umhängen
-    if (alt.dienstherr.toLowerCase() !== "land" && dienstherr.toLowerCase() === "land") {
+    // P2-23 / P2-g: Weder Wechsel zu „Land“/„Land NRW“ noch Weg-Umstellung eines Landesbeschäftigten zulassen
+    if (istLandDienstherr(alt.dienstherr) && !istLandDienstherr(dienstherr)) {
       throw new Fachfehler(
-        "Dienstherr „Land“ wird ausschließlich über den SVWS geführt und kann hier nicht gesetzt werden.",
+        "Landesbeschäftigte können hier nicht auf einen anderen Dienstherrn umgestellt werden (SVWS-geführt).",
+        403,
+        "DIENSTHERR_LAND_GESPERRT",
+      );
+    }
+    if (!istLandDienstherr(alt.dienstherr) && istLandDienstherr(dienstherr)) {
+      throw new Fachfehler(
+        "Dienstherr „Land“ (inkl. Land NRW) wird ausschließlich über den SVWS geführt und kann hier nicht gesetzt werden.",
         400,
         "DIENSTHERR_LAND_GESPERRT",
       );

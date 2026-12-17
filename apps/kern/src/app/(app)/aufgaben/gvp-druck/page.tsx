@@ -207,6 +207,7 @@ export default async function GvpDruckPage({
                                 <strong>{t.name}{t.vorname ? `, ${t.vorname}` : ""}</strong> ({t.kuerzel}) –{" "}
                                 {t.rolle}
                                 {t.detail ? ` (${t.detail})` : ""}
+                                {t.beginnt_am && <span className="text-slate-500"> · ab {t.beginnt_am}</span>}
                               </li>
                             ))}
                           </ul>
@@ -244,9 +245,7 @@ export default async function GvpDruckPage({
                       </td>
                       <td className="border border-slate-300 px-2 py-1.5 text-right font-mono">
                         {(() => {
-                          const verg = z.zustaendige
-                            .filter((t) => t.wirksam_am_stichtag !== false)
-                            .reduce((s, t) => s + (t.anrechnungsstunden_ch ?? 0), 0);
+                          const verg = z.zustaendige.reduce((s, t) => s + (t.anrechnungsstunden_ch ?? 0), 0);
                           const vorg = z.anrechnung_vorgesehen_ch ?? 0;
                           if (verg === 0 && vorg === 0) return "–";
                           return (
