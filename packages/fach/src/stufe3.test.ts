@@ -10,7 +10,9 @@ import {
   aktualisiereSchuleEinstellungen,
   berechneAufgabenGvpWorkspace,
   berechneKollegiumStufe3Daten,
+  berechneLagebild,
   berechneSekretariatWorkspace,
+  berechneUnterrichtssollMap,
   erstelleAufgabeAusPruefliste,
   erstelleGvpFassung,
   erstelleSvwsBerichtigung,
@@ -20,6 +22,7 @@ import {
   importiereMusterschuleJson,
   ladePlanAbzugAusDb,
   parseGvpTabellenText,
+  setzeAufgabeAktiv,
   setzeSvwsBerichtigungStatus,
   speichereAufgabe,
   speichereAufgabeEinsatz,
@@ -247,9 +250,10 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       expect(() =>
         speichereAufgabe(conn, {
           aufgabe_id: "A_GVP_LEITUNG",
-          plan_id: "2026/27-1",
+          plan_id: "2027/28-1",
+          erwartete_version: 1,
           benutzer_kennung: "sl@test",
-          bezeichnung: "Schulleitung",
+          bezeichnung: "Schulleitung (Gesamtleitung)",
           art: "Funktion",
           funktionsart: "Schulleitungsmitglied",
           gvp_bereich: "1.1 Schulleitung",
@@ -304,10 +308,12 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
         }),
       ).toThrow(/variante/i);
 
-      // 1-Klick-Anlage aus Rechtlicher Prüfliste + Sortierung verschieben
+      // 1-Klick-Anlage aus Rechtlicher Prüfliste (fehlenden Eintrag suchen) + Sortierung verschieben
+      const wsVorPl = berechneAufgabenGvpWorkspace(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-10-15")!;
+      const fehlenderPl = wsVorPl.pruefliste.find((p) => p.status === "fehlt")?.eintrag.schluessel ?? "RP_SCHULKONFERENZ";
       const plRes = erstelleAufgabeAusPruefliste(conn, {
         plan_id: "2026/27-1",
-        schluessel: "RP_SCHUTZKONZEPT",
+        schluessel: fehlenderPl,
         benutzer_kennung: "sl@test",
       });
       expect(plRes.aufgabe_id).toMatch(/^A_GVP_/);
@@ -569,6 +575,545 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       // Schutzklasse 2: Solange selbstauskunft_aktiv === false, strikt leer!
       expect(k3.selbstauskunft_aktiv).toBe(false);
       expect(k3.wunsch_bedarf_abgleich).toEqual([]);
+    } finally {
+      conn.sqlite.close();
+    }
+  });
+
+  it("Review-Regression P1-1, P1-2, P1-3, P2-8, P2-9, P2-10, P2-11, P2-12: SVWS-Sperre, Tabellen-Parser & Aufgaben-Schutz", () => {
+    const conn = openFachwerkDb(":memory:");
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+      const abzug = ladePlanAbzugAusDb(conn.db);
+
+      const svwsAufgabe = abzug.aufgaben.find((a) => a.art !== "Unterricht" && a.fuehrende_quelle === "SVWS")!;
+      const werkzeugAufgabe = abzug.aufgaben.find((a) => a.art !== "Unterricht" && a.fuehrende_quelle === "Werkzeug")!;
+      const svwsEinsatz = abzug.einsaetze.find(
+        (e) => e.plan_id === "2026/27-1" && e.aufgabe_id === svwsAufgabe.aufgabe_id,
+      )!;
+      const unterrichtAufgabe = abzug.aufgaben.find((a) => a.art === "Unterricht")!;
+
+      // P1-1: Fremde aufgabe_id darf SVWS-Einsatz nicht ändern!
+      expect(() =>
+        speichereAufgabeEinsatz(conn, {
+          einsatz_id: svwsEinsatz.einsatz_id,
+          plan_id: "2026/27-1",
+          aufgabe_id: werkzeugAufgabe.aufgabe_id,
+          person_id: svwsEinsatz.person_id,
+          rolle: "Leitung",
+          anrechnungsstunden_std: 5,
+          anrechnung_aus: "Anrechnungsstunden der Schule",
+          beginnt_am: null,
+          endet_am: null,
+          benutzer_kennung: "sl@test",
+        }),
+      ).toThrow(/anderen Aufgabe/);
+
+      // P1-3: SVWS-Aufgabe im gültigen Plan darf nicht umbenannt, umklassifiziert oder deaktiviert werden
+      expect(() =>
+        speichereAufgabe(conn, {
+          aufgabe_id: svwsAufgabe.aufgabe_id,
+          plan_id: "2026/27-1",
+          erwartete_version: svwsAufgabe.version,
+          benutzer_kennung: "sl@test",
+          bezeichnung: "Umbenannt trotz SVWS",
+          art: svwsAufgabe.art,
+          funktionsart: svwsAufgabe.funktionsart,
+          gvp_bereich: svwsAufgabe.gvp_bereich,
+          gvp_sortierung: svwsAufgabe.gvp_sortierung,
+          aufgabenbeschreibung: svwsAufgabe.aufgabenbeschreibung ?? null,
+          uebergeordnete_aufgabe_id: svwsAufgabe.uebergeordnete_aufgabe_id ?? null,
+          ziel_id: svwsAufgabe.ziel_id,
+          fundstelle: svwsAufgabe.fundstelle ?? "§ 18 ADO",
+          besetzung_durch: svwsAufgabe.besetzung_durch,
+          aktiv: true,
+          herkunft: "Organisation",
+          soll_personen: 1,
+          soll_vertretung: 0,
+          anrechnung_vorgesehen_std: 0,
+          anrechnung_aus: null,
+        }),
+      ).toThrow(/SVWS/);
+
+      expect(() =>
+        setzeAufgabeAktiv(conn, {
+          aufgabe_id: svwsAufgabe.aufgabe_id,
+          plan_id: "2026/27-1",
+          aktiv: false,
+          erwartete_version: svwsAufgabe.version ?? 1,
+          benutzer_kennung: "sl@test",
+        }),
+      ).toThrow(/SVWS/);
+
+      // P2-10: setzeAufgabeAktiv ändert NUR aktiv & version, fasst bedarf.soll_personen nicht an
+      const klNeu = speichereAufgabe(conn, {
+        plan_id: "2026/27-1",
+        benutzer_kennung: "sl@test",
+        bezeichnung: "Test-Sonderaufgabe AktivToggle",
+        art: "organisatorische Sonderaufgabe",
+        funktionsart: "dauerhaft übertragen",
+        gvp_bereich: "2 Schulspezifische Schwerpunkte",
+        gvp_sortierung: null,
+        aufgabenbeschreibung: null,
+        uebergeordnete_aufgabe_id: null,
+        ziel_id: null,
+        fundstelle: null,
+        besetzung_durch: "Schulleitung",
+        aktiv: true,
+        herkunft: "Organisation",
+        soll_personen: 3,
+        soll_vertretung: 1,
+        anrechnung_vorgesehen_std: 0,
+        anrechnung_aus: null,
+      });
+      setzeAufgabeAktiv(conn, {
+        aufgabe_id: klNeu.aufgabe_id,
+        plan_id: "2026/27-1",
+        aktiv: false,
+        erwartete_version: klNeu.version,
+        benutzer_kennung: "sl@test",
+      });
+      const bedarfDanach = ladePlanAbzugAusDb(conn.db).bedarfe.find(
+        (b) => b.aufgabe_id === klNeu.aufgabe_id && b.plan_id === "2026/27-1",
+      );
+      expect(bedarfDanach?.soll_personen).toBe(3);
+
+      // P1-2: Tabellen-Einfügen lehnt SVWS-Aufgabe auf gültig, Unterrichtsaufgabe & deaktivierte Aufgabe ab
+      expect(() =>
+        importiereGvpTabelle(conn, {
+          plan_id: "2026/27-1",
+          text: `${svwsAufgabe.bezeichnung}\t1.3 Stufenkoordination\tHOF\tLeitung\t0\t\tOrganisation\t`,
+          benutzer_kennung: "sl@test",
+        }),
+      ).toThrow(/SVWS/);
+
+      expect(() =>
+        importiereGvpTabelle(conn, {
+          plan_id: "2026/27-1",
+          text: `${unterrichtAufgabe.bezeichnung}\t2 Schulspezifische Schwerpunkte\tHOF\tLeitung\t0\t\tOrganisation\t`,
+          benutzer_kennung: "sl@test",
+        }),
+      ).toThrow(/Unterricht/);
+
+      expect(() =>
+        importiereGvpTabelle(conn, {
+          plan_id: "2026/27-1",
+          text: `Test-Sonderaufgabe AktivToggle\t2 Schulspezifische Schwerpunkte\tHOF\tLeitung\t0\t\tOrganisation\t`,
+          benutzer_kennung: "sl@test",
+        }),
+      ).toThrow(/deaktiviert/);
+
+      // P2-9: Parser kennt Anführungszeichen mit Semikolon innen und lehnt „2 Std“ strikt ab
+      const parsedQuote = parseGvpTabellenText(
+        `"Koordination; MINT & Technik";2 Schulspezifische Schwerpunkte;HOF;Leitung;1,5;Anrechnungsstunden der Schule;Organisation;`,
+      );
+      expect(parsedQuote[0]?.bezeichnung).toBe("Koordination; MINT & Technik");
+      expect(parsedQuote[0]?.anrechnung_std).toBe(1.5);
+      expect(parsedQuote[0]?.fehler).toBeNull();
+
+      const parsedBadNum = parseGvpTabellenText(
+        `Ungültige Zahl;2 Schulspezifische Schwerpunkte;HOF;Leitung;2 Std;Anrechnungsstunden der Schule;Organisation;`,
+      );
+      expect(parsedBadNum[0]?.fehler).toMatch(/Ungültige Anrechnung/);
+
+      // P2-12: Unterricht darf nicht uebergeordnete_aufgabe_id sein
+      expect(() =>
+        speichereAufgabe(conn, {
+          plan_id: "2026/27-1",
+          benutzer_kennung: "sl@test",
+          bezeichnung: "Ungültiger Parent",
+          art: "organisatorische Sonderaufgabe",
+          funktionsart: "dauerhaft übertragen",
+          gvp_bereich: "2 Schulspezifische Schwerpunkte",
+          gvp_sortierung: null,
+          aufgabenbeschreibung: null,
+          uebergeordnete_aufgabe_id: unterrichtAufgabe.aufgabe_id,
+          ziel_id: null,
+          fundstelle: null,
+          besetzung_durch: "Schulleitung",
+          aktiv: true,
+          herkunft: "Organisation",
+          soll_personen: 1,
+          soll_vertretung: 0,
+          anrechnung_vorgesehen_std: 0,
+          anrechnung_aus: null,
+        }),
+      ).toThrow(/Unterricht/);
+
+      // P2-7: Zweiter Klick auf bereits vorhandenen Prüflisten-Eintrag wirft 409
+      const wsPl = berechneAufgabenGvpWorkspace(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-10-15")!;
+      const fehlend = wsPl.pruefliste.find((p) => p.status === "fehlt")?.eintrag.schluessel;
+      if (fehlend) {
+        erstelleAufgabeAusPruefliste(conn, {
+          plan_id: "2026/27-1",
+          schluessel: fehlend,
+          benutzer_kennung: "sl@test",
+        });
+      }
+      expect(() =>
+        erstelleAufgabeAusPruefliste(conn, {
+          plan_id: "2026/27-1",
+          schluessel: fehlend ?? "RP_SCHUTZKONZEPT",
+          benutzer_kennung: "sl@test",
+        }),
+      ).toThrow(/bereits/);
+    } finally {
+      conn.sqlite.close();
+    }
+  });
+
+  it("Review-Regression P1-4, P1-5, P2-5, P2-6: Wechsel ab Datum mit Partner-Nachzug, keine Doppelzählung & keine Schein-Fristen", () => {
+    const conn = openFachwerkDb(":memory:");
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+
+      // Neue Aufgabe mit 2 Std. Anrechnung im 1. UND 2. Planungs-HJ anlegen
+      const aufg = speichereAufgabe(conn, {
+        plan_id: "2027/28-1",
+        benutzer_kennung: "sl@test",
+        bezeichnung: "Stichtag-Test Aufgabe",
+        art: "organisatorische Sonderaufgabe",
+        funktionsart: "dauerhaft übertragen",
+        gvp_bereich: "2 Schulspezifische Schwerpunkte",
+        gvp_sortierung: null,
+        aufgabenbeschreibung: null,
+        uebergeordnete_aufgabe_id: null,
+        ziel_id: null,
+        fundstelle: null,
+        besetzung_durch: "Schulleitung",
+        aktiv: true,
+        herkunft: "Organisation",
+        soll_personen: 1,
+        soll_vertretung: 0,
+        anrechnung_vorgesehen_std: 2,
+        anrechnung_aus: "Anrechnungsstunden der Schule",
+      });
+      const ein1 = speichereAufgabeEinsatz(conn, {
+        plan_id: "2027/28-1",
+        aufgabe_id: aufg.aufgabe_id,
+        person_id: "P_004",
+        rolle: "Leitung",
+        anrechnungsstunden_std: 2,
+        anrechnung_aus: "Anrechnungsstunden der Schule",
+        beginnt_am: "2027-08-01",
+        endet_am: null,
+        benutzer_kennung: "sl@test",
+      });
+      // Im Partner-Halbjahr 2027/28-2 steht zunächst noch P_004
+      speichereAufgabeEinsatz(conn, {
+        plan_id: "2027/28-2",
+        aufgabe_id: aufg.aufgabe_id,
+        person_id: "P_004",
+        rolle: "Leitung",
+        anrechnungsstunden_std: 2,
+        anrechnung_aus: "Anrechnungsstunden der Schule",
+        beginnt_am: "2028-02-01",
+        endet_am: null,
+        benutzer_kennung: "sl@test",
+      });
+
+      // P1-4: Datum außerhalb des Schuljahres -> 400
+      expect(() =>
+        wechselAufgabeEinsatzAbDatum(conn, {
+          einsatz_id: ein1.einsatz_id,
+          nachfolge_person_id: "P_005",
+          ab_datum: "2030-05-01",
+          benutzer_kennung: "sl@test",
+        }),
+      ).toThrow(/außerhalb/);
+
+      // P2-6: Tag 1 -> verständliche Meldung
+      expect(() =>
+        wechselAufgabeEinsatzAbDatum(conn, {
+          einsatz_id: ein1.einsatz_id,
+          nachfolge_person_id: "P_005",
+          ab_datum: "2027-08-01",
+          benutzer_kennung: "sl@test",
+        }),
+      ).toThrow(/ersten Geltungstag/);
+
+      // Unterjähriger Wechsel am 2027-11-01 im 1. HJ -> Partner-2.-HJ wird automatisch auf P_005 nachgezogen!
+      const wechsel = wechselAufgabeEinsatzAbDatum(conn, {
+        einsatz_id: ein1.einsatz_id,
+        nachfolge_person_id: "P_005",
+        ab_datum: "2027-11-01",
+        benutzer_kennung: "sl@test",
+      });
+      expect(wechsel.partner_nachgezogen).toBe(true);
+
+      const abzugNach = ladePlanAbzugAusDb(conn.db);
+      const hj2Einsaetze = abzugNach.einsaetze.filter(
+        (e) => e.plan_id === "2027/28-2" && e.aufgabe_id === aufg.aufgabe_id,
+      );
+      expect(hj2Einsaetze).toHaveLength(1);
+      expect(hj2Einsaetze[0]?.person_id).toBe("P_005");
+
+      // P1-4: Bereits beendeter Einsatz darf nicht nochmals gewechselt / verlängert werden
+      expect(() =>
+        wechselAufgabeEinsatzAbDatum(conn, {
+          einsatz_id: ein1.einsatz_id,
+          nachfolge_person_id: "P_006",
+          ab_datum: "2027-12-01",
+          benutzer_kennung: "sl@test",
+        }),
+      ).toThrow(/bereits/);
+
+      // P1-5: Am Stichtag 2027-11-15 zählt die Anrechnung NUR EINMAL (200 ch, nicht 400 ch) in Bilanz, Soll, Kollegium & Ausgabe 2!
+      const wsNov = berechneAufgabenGvpWorkspace(abzugNach, "2027/28-1", "2027-11-15")!;
+      const knotenNov = wsNov.bereiche.flatMap((b) => b.aufgaben).find((a) => a.aufgabe_id === aufg.aufgabe_id)!;
+      expect(knotenNov.anrechnung_vergeben_ch).toBe(200);
+      expect(knotenNov.ist_personen).toBe(1);
+      const schulePos = wsNov.anrechnungsbilanz
+        .find((t) => t.topf === "Anrechnungsstunden der Schule")
+        ?.positionen.find((p) => p.aufgabe_id === aufg.aufgabe_id);
+      expect(schulePos?.vergeben_ch).toBe(200);
+
+      const sollMap = berechneUnterrichtssollMap(abzugNach, "2027/28-1", "2027-11-15");
+      // P_004 hat die 200 ch nicht mehr am 15.11., P_005 hat sie!
+      const sollVor = berechneUnterrichtssollMap(abzugNach, "2027/28-1", "2027-09-15");
+      expect((sollVor.get("P_004")?.anrechnung_ch ?? 0) - (sollMap.get("P_004")?.anrechnung_ch ?? 0)).toBe(200);
+      expect((sollMap.get("P_005")?.anrechnung_ch ?? 0) - (sollVor.get("P_005")?.anrechnung_ch ?? 0)).toBe(200);
+
+      // Ausgabe 2 (Kollegium) zeigt am 2027-11-15 nur P_005, nicht mehr den abgelösten P_004
+      const kolAusgabe = erzeugeGvpAusgabeDaten(abzugNach, "2027/28-1", "kollegium", { heuteIso: "2027-11-15" });
+      const kolZeile = kolAusgabe.bereiche.flatMap((b) => b.zeilen).find((z) => z.aufgabe_id === aufg.aufgabe_id)!;
+      expect(kolZeile.zustaendige).toHaveLength(1);
+
+      // P2-5: Der abgelöste Einsatz ein1 erzeugt am 2027-10-01 und 2027-11-15 KEINE dringende Frist in GVP, Lagebild oder Kollegium!
+      const wsOkt = berechneAufgabenGvpWorkspace(abzugNach, "2027/28-1", "2027-10-01")!;
+      expect(wsOkt.fristen.some((f) => f.id === `wahl_${ein1.einsatz_id}`)).toBe(false);
+      const lbNov = berechneLagebild(abzugNach, "2027/28-1", "2027-11-15");
+      expect(lbNov.fristen.some((f) => f.id === `wahl_${ein1.einsatz_id}`)).toBe(false);
+      const k3Nov = berechneKollegiumStufe3Daten(abzugNach, "2027/28-1", "2027-11-15")!;
+      expect(k3Nov.gespraechsanlaesse.some((g) => g.person_id === "P_004" && g.titel.includes("Stichtag-Test Aufgabe"))).toBe(false);
+    } finally {
+      conn.sqlite.close();
+    }
+  });
+
+  it("Review-Regression P1-6, P1-7, P1-8, P1-10, P2-15: Ausgabe-1-Schwärzung, verbindliches gvp_anrechnung_kollegium, CSV-Kennzeichnung & Fassungs-Sortierung", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-stufe3-reg-"));
+    const dbPath = path.join(tmp, "kern.sqlite");
+    const backupDir = path.join(tmp, "backups");
+    const conn = openFachwerkDb(dbPath);
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+      const p1 = ladePlanAbzugAusDb(conn.db).personen[0]!;
+
+      // P1-6: Aufgabe mit Name + Kürzel im Freitext
+      const mitNamen = speichereAufgabe(conn, {
+        plan_id: "2026/27-1",
+        benutzer_kennung: "sl@test",
+        bezeichnung: `Betreuung Bibliothek (${p1.name} / ${p1.kuerzel})`,
+        art: "organisatorische Sonderaufgabe",
+        funktionsart: "dauerhaft übertragen",
+        gvp_bereich: "1.4 Büchereien/Sammlungen",
+        gvp_sortierung: null,
+        aufgabenbeschreibung: `Ansprechperson ist Frau ${p1.name} (${p1.kuerzel}), Vertretung ${p1.vorname}.`,
+        uebergeordnete_aufgabe_id: null,
+        ziel_id: null,
+        fundstelle: `Aktennotiz ${p1.name}`,
+        besetzung_durch: "Schulleitung",
+        aktiv: true,
+        herkunft: "Organisation",
+        soll_personen: 1,
+        soll_vertretung: 0,
+        anrechnung_vorgesehen_std: 0,
+        anrechnung_aus: null,
+      });
+
+      const abzugMitNamen = ladePlanAbzugAusDb(conn.db);
+      const ws = berechneAufgabenGvpWorkspace(abzugMitNamen, "2026/27-1", "2026-10-15")!;
+      expect(ws.vorab_pruefung.some((h) => h.code === "PERSONENDATEN_IN_FREITEXT" && h.aufgabe_id === mitNamen.aufgabe_id)).toBe(true);
+
+      const f1 = erstelleGvpFassung(conn, abzugMitNamen, {
+        plan_id: "2026/27-1",
+        versionsnummer: "2026/27-v9",
+        bemerkung: `Abgestimmt mit ${p1.name} (${p1.kuerzel})`,
+        benutzer_kennung: "sl@test",
+        backupDir,
+      });
+
+      // P1-6: Ausgabe 1 schwärzt Personennamen & Kürzel auch aus Freitexten und liefert keine Bemerkung/Aktenzeichen
+      const strAusgabe = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "struktur", {
+        fassungId: f1.fassung_id,
+      });
+      const strJson = JSON.stringify(strAusgabe);
+      const strCsv = erzeugeGvpCsv(strAusgabe);
+      expect(strAusgabe.nachweise?.bemerkung).toBeNull();
+      expect(strJson).not.toContain(p1.name);
+      expect(strJson).not.toContain(p1.kuerzel);
+      expect(strCsv).not.toContain(p1.name);
+      expect(strCsv).not.toContain(p1.kuerzel);
+
+      // P1-7: gvp_anrechnung_kollegium = false darf durch anrechnungAnzeigen: true NICHT umgangen werden!
+      const kolBypass = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "kollegium", {
+        anrechnungAnzeigen: true,
+        heuteIso: "2026-10-15",
+      });
+      expect(kolBypass.anrechnung_angezeigt).toBe(false);
+      expect(JSON.stringify(kolBypass)).not.toContain("anrechnungsstunden_ch");
+
+      // P1-8: CSV enthält Metadaten-Kopfzeilen, Vertraulichkeitshinweis und Spalte „Ausgabe“
+      const vollAusgabe = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "vollfassung", {
+        fassungId: f1.fassung_id,
+      });
+      const vollCsv = erzeugeGvpCsv(vollAusgabe);
+      expect(vollCsv).toContain("# Vertraulichkeit;VERTRAULICH – NICHT ZUR VERÖFFENTLICHUNG");
+      expect(vollCsv).toContain("# Fassung / Stand;2026/27-v9");
+      expect(vollCsv).toContain("VERTRAULICH – Vollfassung");
+
+      // P1-10: Doppelte Versionsnummer wird VOR dem Backup abgelehnt (409)
+      const backupsVorher = fs.readdirSync(backupDir).length;
+      expect(() =>
+        erstelleGvpFassung(conn, ladePlanAbzugAusDb(conn.db), {
+          plan_id: "2026/27-1",
+          versionsnummer: "2026/27-v9",
+          benutzer_kennung: "sl@test",
+          backupDir,
+        }),
+      ).toThrow(/bereits/);
+      expect(fs.readdirSync(backupDir).length).toBe(backupsVorher);
+
+      // P1-10: Chronologische Sortierung v9 vor v10 (nicht lexikografisch!)
+      // Sicherstellen, dass f2 mindestens 2 ms nach f1 liegt (für deterministisches erstellt_am)
+      const waitUntil = Date.now() + 3;
+      while (Date.now() < waitUntil) {
+        // kurzer Taktabstand für ISO-Millisekundenstempel
+      }
+      const f2 = erstelleGvpFassung(conn, ladePlanAbzugAusDb(conn.db), {
+        plan_id: "2026/27-1",
+        versionsnummer: "2026/27-v10",
+        benutzer_kennung: "sl@test",
+      });
+      expect(f2.versionsnummer).toBe("2026/27-v10");
+      const wsFass = berechneAufgabenGvpWorkspace(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-10-15")!;
+      // Neueste zuerst: v10 vor v9!
+      expect(wsFass.fassungen[0]?.versionsnummer).toBe("2026/27-v10");
+      expect(wsFass.fassungen[1]?.versionsnummer).toBe("2026/27-v9");
+
+      // P2-15: DB-Trigger blockiert nachträgliche Manipulation von abzug_json!
+      expect(() =>
+        conn.sqlite.prepare(`UPDATE gvp_fassung SET abzug_json = '{}' WHERE fassung_id = ?`).run(f1.fassung_id),
+      ).toThrow(/unveraenderlich/);
+    } finally {
+      conn.sqlite.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("Review-Regression P1-11, P1-12, P2-19, P2-21, P2-22, P2-23, P2-24: Erneuerte Nachweise, Lehrbefähigungs-Sperre & Sekretariat-Grenzen", () => {
+    const conn = openFachwerkDb(":memory:");
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+      const abzug1 = ladePlanAbzugAusDb(conn.db);
+
+      // P1-12: Fach-Lehrbefähigung darf im Sekretariat nicht eingetragen werden (403)
+      const lehrbefaehigung = abzug1.qualifikationen.find((q) => q.art === "Lehrbefähigung")!;
+      expect(() =>
+        trageNeuenNachweisEin(conn, {
+          person_id: "P_001",
+          qualifikation_id: lehrbefaehigung.qualifikation_id,
+          nachweis: "Unzulässiger Eintrag",
+          erworben_am: "2026-09-01",
+          gueltig_bis: null,
+          benutzer_kennung: "sek@test",
+        }),
+      ).toThrow(/Pflichtnachweise/);
+
+      // P2-22: Künftiges Ausstellungsdatum wird abgelehnt
+      const pflichtQual = abzug1.qualifikationen.find((q) => q.fach_id === null)!;
+      expect(() =>
+        trageNeuenNachweisEin(conn, {
+          person_id: "P_001",
+          qualifikation_id: pflichtQual.qualifikation_id,
+          nachweis: "Zukunft",
+          erworben_am: "2099-01-01",
+          gueltig_bis: null,
+          benutzer_kennung: "sek@test",
+        }),
+      ).toThrow(/Zukunft/);
+
+      // P1-11: Abgelaufenen Pflichtnachweis anlegen (muss überall gemeldet werden), dann erneuern -> weder Lagebild, GVP-Fristen, Gesprächsanlässe noch Sekretariat melden „abgelaufen“!
+      trageNeuenNachweisEin(conn, {
+        person_id: "P_002",
+        qualifikation_id: pflichtQual.qualifikation_id,
+        nachweis: "Alter Kurs 2024",
+        erworben_am: "2024-01-10",
+        gueltig_bis: "2026-01-10",
+        benutzer_kennung: "sek@test",
+      });
+      const lbVorher = berechneLagebild(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-10-15");
+      expect(
+        lbVorher.fristen.some((f) => f.id.startsWith(`nachw_P_002_${pflichtQual.qualifikation_id}_`)),
+      ).toBe(true);
+
+      trageNeuenNachweisEin(conn, {
+        person_id: "P_002",
+        qualifikation_id: pflichtQual.qualifikation_id,
+        nachweis: "Auffrischung 2026",
+        erworben_am: "2026-10-01",
+        gueltig_bis: "2028-10-01",
+        benutzer_kennung: "sek@test",
+      });
+      const abzugErneuert = ladePlanAbzugAusDb(conn.db);
+      const lb = berechneLagebild(abzugErneuert, "2026/27-1", "2026-10-15");
+      expect(
+        lb.fristen.some(
+          (f) => f.id.startsWith(`nachw_P_002_${pflichtQual.qualifikation_id}_`),
+        ),
+      ).toBe(false);
+      const k3 = berechneKollegiumStufe3Daten(abzugErneuert, "2026/27-1", "2026-10-15")!;
+      expect(
+        k3.gespraechsanlaesse.some(
+          (g) =>
+            g.person_id === "P_002" &&
+            g.titel.includes("abgelaufen") &&
+            g.detail.includes("2026-01-10"),
+        ),
+      ).toBe(false);
+      const gvpWs = berechneAufgabenGvpWorkspace(abzugErneuert, "2026/27-1", "2026-10-15")!;
+      expect(
+        gvpWs.fristen.some(
+          (f) => f.id.startsWith(`nw_P_002_${pflichtQual.qualifikation_id}_`),
+        ),
+      ).toBe(false);
+
+      // P2-19: Varianten-ID im Sekretariat abgewiesen (400)
+      expect(() => berechneSekretariatWorkspace(abzugErneuert, "2027/28-1-V1", "2026-10-15")).toThrow(/Arbeitsvariante/);
+
+      // P2-23: Externe Person darf nicht auf dienstherr="Land" umgestellt werden
+      const extPers = abzugErneuert.personen.find((p) => p.dienstherr !== "Land" && !p.ist_platzhalter)!;
+      expect(() =>
+        aktualisiereExternenVertrag(conn, {
+          person_id: extPers.person_id,
+          dienstherr: "Land",
+          befristet_bis: null,
+          benutzer_kennung: "sek@test",
+        }),
+      ).toThrow(/Land/);
+
+      // P2-24: Idempotentes Abhaken bewahrt erledigt_am / erledigt_von
+      const ber = erstelleSvwsBerichtigung(conn, {
+        plan_id: "2026/27-1",
+        text_inhalt: "Prüfpunkt Test",
+        bezug: "TEST",
+        benutzer_kennung: "sek1@test",
+      });
+      setzeSvwsBerichtigungStatus(conn, {
+        berichtigung_id: ber.berichtigung_id,
+        status: "erledigt",
+        benutzer_kennung: "sek1@test",
+      });
+      const nach1 = ladePlanAbzugAusDb(conn.db).svws_berichtigungen!.find((b) => b.berichtigung_id === ber.berichtigung_id)!;
+      setzeSvwsBerichtigungStatus(conn, {
+        berichtigung_id: ber.berichtigung_id,
+        status: "erledigt",
+        benutzer_kennung: "sek2@test",
+      });
+      const nach2 = ladePlanAbzugAusDb(conn.db).svws_berichtigungen!.find((b) => b.berichtigung_id === ber.berichtigung_id)!;
+      expect(nach2.erledigt_von).toBe(nach1.erledigt_von);
+      expect(nach2.erledigt_am).toBe(nach1.erledigt_am);
     } finally {
       conn.sqlite.close();
     }

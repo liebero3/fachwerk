@@ -3,6 +3,7 @@ import {
   erzeugeGvpAusgabeDaten,
   erzeugeGvpCsv,
   ladePlanAbzugAusDb,
+  lokalesDatumDe,
   type GvpAusgabeProfil,
 } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
@@ -33,9 +34,14 @@ export async function GET(req: Request) {
 
     const conn = getKernConnection();
     const abzug = ladePlanAbzugAusDb(conn.db);
+    const fassungObj = fassungId
+      ? (abzug.gvp_fassungen ?? []).find((f) => f.fassung_id === fassungId) ?? null
+      : null;
     const planId =
       url.searchParams.get("plan") ||
+      fassungObj?.plan_id ||
       abzug.planstaende.find((p) => p.art === "gültig")?.plan_id ||
+      abzug.planstaende.find((p) => p.art !== "Variante")?.plan_id ||
       abzug.planstaende[0]?.plan_id;
     if (!planId && !fassungId) {
       return NextResponse.json({ error: "Kein Planstand vorhanden." }, { status: 404 });
@@ -44,12 +50,14 @@ export async function GET(req: Request) {
     const ausgabe = erzeugeGvpAusgabeDaten(abzug, planId ?? "", profil, {
       fassungId,
       anrechnungAnzeigen,
-      heuteIso: new Date().toISOString().slice(0, 10),
+      heuteIso: lokalesDatumDe(),
     });
 
     if (format === "csv") {
       const csv = erzeugeGvpCsv(ausgabe);
-      const safeName = `gvp-${profil}-${ausgabe.halbjahr.replace(/[^a-zA-Z0-9_-]/g, "_")}.csv`;
+      const slug = (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/_+/g, "_");
+      const vertraulichSuffix = profil === "vollfassung" ? "-VERTRAULICH" : "";
+      const safeName = `gvp-${profil}${vertraulichSuffix}-${slug(ausgabe.halbjahr)}-${slug(ausgabe.versionsnummer)}-${slug(ausgabe.stand)}.csv`;
       return new NextResponse(csv, {
         status: 200,
         headers: {

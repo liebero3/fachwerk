@@ -1,4 +1,5 @@
 import type { Centihours } from "@fachwerk/schema";
+import { ermittleWirksameAufgabenEinsaetze } from "./stufe3-helfer.ts";
 import { addDaysIso, Fachfehler } from "./validierung.ts";
 import type {
   FachbilanzZeile,
@@ -125,14 +126,14 @@ export function ermittleWirksameZuteilungen(
   return result;
 }
 
-/** Berechnet das Unterrichtssoll (verfügbare Kapazität minus Anrechnungsstunden) je Person. */
+/** Berechnet das Unterrichtssoll (verfügbare Kapazität minus wirksame Anrechnungsstunden zum Stichtag) je Person (P1-5). */
 export function berechneUnterrichtssollMap(
   abzug: PlanAbzug,
   zielPlanId: string,
+  stichtagIso?: string,
 ): Map<string, { verfuegbar_ch: Centihours; anrechnung_ch: Centihours; soll_ch: Centihours }> {
   const anrMap = new Map<string, Centihours>();
-  for (const e of abzug.einsaetze) {
-    if (e.plan_id !== zielPlanId) continue;
+  for (const e of ermittleWirksameAufgabenEinsaetze(abzug, zielPlanId, stichtagIso)) {
     anrMap.set(e.person_id, (anrMap.get(e.person_id) ?? 0) + e.anrechnungsstunden_ch);
   }
   const res = new Map<string, { verfuegbar_ch: Centihours; anrechnung_ch: Centihours; soll_ch: Centihours }>();

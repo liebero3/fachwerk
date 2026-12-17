@@ -34,4 +34,23 @@ body {
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  /* P1-9: Durchgängige Kopf- und Fußzeile (Verwechslungsschutz / Vertraulichkeit) auf jeder Druckseite */
+  table.gvp-print-frame {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  table.gvp-print-frame > thead {
+    display: table-header-group;
+  }
+
+  table.gvp-print-frame > tfoot {
+    display: table-footer-group;
+  }
+
+  table.gvp-print-frame > thead td,
+  table.gvp-print-frame > tfoot td {
+    padding: 0;
+  }
 }

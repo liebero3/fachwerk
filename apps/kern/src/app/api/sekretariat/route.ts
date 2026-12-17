@@ -5,6 +5,7 @@ import {
   berechneSekretariatWorkspace,
   erstelleSvwsBerichtigung,
   ladePlanAbzugAusDb,
+  lokalesDatumDe,
   setzeSvwsBerichtigungStatus,
   trageNeuenNachweisEin,
 } from "@fachwerk/fach";
@@ -57,10 +58,13 @@ export async function GET(req: Request) {
     const planId =
       url.searchParams.get("plan") ||
       abzug.planstaende.find((p) => p.art === "gültig")?.plan_id ||
-      abzug.planstaende[0]?.plan_id ||
+      abzug.planstaende.find((p) => p.art !== "Variante")?.plan_id ||
       null;
-    const heute = new Date().toISOString().slice(0, 10);
-    const workspace = berechneSekretariatWorkspace(abzug, planId, heute);
+    const heute = lokalesDatumDe();
+    const role = (authCheck.session.user as { role?: string }).role ?? "schulleitung";
+    const workspace = berechneSekretariatWorkspace(abzug, planId, heute, {
+      nurGueltigeAufgaben: role === "sekretariat",
+    });
     return NextResponse.json({ ok: true, workspace });
   } catch (err) {
     return fachErrorResponse(err, "Sekretariatsdaten konnten nicht geladen werden.");

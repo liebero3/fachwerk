@@ -596,20 +596,25 @@ export const besetzungsvorgang = sqliteTable("besetzungsvorgang", {
   stand: text("stand").notNull(),
 });
 
-export const gvp_fassung = sqliteTable("gvp_fassung", {
-  fassung_id: text("fassung_id").primaryKey(),
-  plan_id: text("plan_id")
-    .notNull()
-    .references(() => planstand.plan_id, { onDelete: "cascade" }),
-  versionsnummer: text("versionsnummer").notNull(),
-  stand: text("stand").notNull(),
-  abzug_json: text("abzug_json").notNull(),
-  geprueft_am: text("geprueft_am"),
-  benehmen_am: text("benehmen_am"),
-  genehmigung_am: text("genehmigung_am"),
-  aktenzeichen: text("aktenzeichen"),
-  bemerkung: text("bemerkung"),
-});
+export const gvp_fassung = sqliteTable(
+  "gvp_fassung",
+  {
+    fassung_id: text("fassung_id").primaryKey(),
+    plan_id: text("plan_id")
+      .notNull()
+      .references(() => planstand.plan_id, { onDelete: "cascade" }),
+    versionsnummer: text("versionsnummer").notNull(),
+    stand: text("stand").notNull(),
+    erstellt_am: text("erstellt_am"),
+    abzug_json: text("abzug_json").notNull(),
+    geprueft_am: text("geprueft_am"),
+    benehmen_am: text("benehmen_am"),
+    genehmigung_am: text("genehmigung_am"),
+    aktenzeichen: text("aktenzeichen"),
+    bemerkung: text("bemerkung"),
+  },
+  (t) => [uniqueIndex("ux_gvp_fassung_plan_version").on(t.plan_id, t.versionsnummer)],
+);
 
 export const rueckmeldung = sqliteTable("rueckmeldung", {
   rueckmeldung_id: text("rueckmeldung_id").primaryKey(),

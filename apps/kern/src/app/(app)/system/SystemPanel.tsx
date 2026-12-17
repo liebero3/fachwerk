@@ -9,24 +9,43 @@ interface BackupItem {
   modifiedAt: string;
 }
 
+interface BenutzerKontoItem {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  twoFactorEnabled: boolean;
+  createdAt: string;
+}
+
 export function SystemPanel({
   initialBackups,
   twoFactorEnabled: initialTwoFactor,
   backupsDisabled = false,
   showSchulleitungCards = true,
   initialGvpAnrechnungKollegium = false,
+  initialKonten = [],
 }: {
   initialBackups: BackupItem[];
   twoFactorEnabled: boolean;
   backupsDisabled?: boolean;
   showSchulleitungCards?: boolean;
   initialGvpAnrechnungKollegium?: boolean;
+  initialKonten?: BenutzerKontoItem[];
 }) {
   const [backups, setBackups] = useState<BackupItem[]>(initialBackups);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [gvpAnrKollegium, setGvpAnrKollegium] = useState(initialGvpAnrechnungKollegium);
   const [einstMsg, setEinstMsg] = useState<string | null>(null);
+
+  const [konten, setKonten] = useState<BenutzerKontoItem[]>(initialKonten);
+  const [neuName, setNeuName] = useState("");
+  const [neuEmail, setNeuEmail] = useState("");
+  const [neuPassword, setNeuPassword] = useState("");
+  const [neuRole, setNeuRole] = useState<"sekretariat" | "schulleitung">("sekretariat");
+  const [kontoMsg, setKontoMsg] = useState<string | null>(null);
+  const [kontoErr, setKontoErr] = useState<string | null>(null);
 
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(initialTwoFactor);
   const [password, setPassword] = useState("");
@@ -108,9 +127,43 @@ export function SystemPanel({
       setGvpAnrKollegium(next);
       setEinstMsg(
         next
-          ? "Standard für Kollegiums-GVP auf „Anrechnungsstunden anzeigen“ gesetzt."
-          : "Standard für Kollegiums-GVP auf „Anrechnungsstunden ausblenden“ (Vorgabe) gesetzt.",
+          ? "Kollegiums-GVP: Anrechnungsstunden freigegeben (optional einblendbar)."
+          : "Kollegiums-GVP: Anrechnungsstunden verbindlich ausgeblendet (Standard).",
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateKonto(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setKontoMsg(null);
+    setKontoErr(null);
+    try {
+      const res = await fetch("/api/benutzer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: neuName,
+          email: neuEmail,
+          password: neuPassword,
+          role: neuRole,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; konto?: BenutzerKontoItem; error?: string };
+      if (!res.ok || !json.ok || !json.konto) {
+        setKontoErr(json.error || "Konto konnte nicht angelegt werden.");
+        return;
+      }
+      setKonten((prev) => [...prev, json.konto!]);
+      setKontoMsg(
+        `Benutzerkonto „${json.konto.email}“ (${json.konto.role === "sekretariat" ? "Sekretariat" : "Schulleitung"}) angelegt.`,
+      );
+      setNeuName("");
+      setNeuEmail("");
+      setNeuPassword("");
+      setNeuRole("sekretariat");
     } finally {
       setBusy(false);
     }
@@ -254,6 +307,100 @@ export function SystemPanel({
               {einstMsg}
             </p>
           )}
+        </div>
+      )}
+
+      {showSchulleitungCards && (
+        <div className="rounded-lg border border-slate-200 bg-white p-5 md:col-span-2 space-y-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Benutzerkonten (Schulleitung & Sekretariat)</h2>
+            <p className="mt-1 text-xs text-slate-600">
+              Die öffentliche Selbstregistrierung ist gesperrt. Weitere Konten für Sekretariat (nur Schutzklasse 1:
+              Nachweise & SVWS-Berichtigungsliste) oder Schulleitung werden ausschließlich hier angelegt.
+            </p>
+          </div>
+
+          <ul className="divide-y divide-slate-100 rounded border border-slate-200 text-xs">
+            {konten.map((k) => (
+              <li key={k.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                <div>
+                  <strong className="text-slate-900">{k.name}</strong>{" "}
+                  <span className="font-mono text-slate-600">({k.email})</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                      k.role === "sekretariat"
+                        ? "bg-blue-100 text-blue-900"
+                        : "bg-slate-200 text-slate-800"
+                    }`}
+                  >
+                    {k.role === "sekretariat" ? "Sekretariat" : "Schulleitung"}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    2FA: {k.twoFactorEnabled ? "aktiv" : "offen"}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          <form onSubmit={handleCreateKonto} className="grid gap-2.5 rounded border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-4">
+            <label className="block">
+              <span className="font-medium text-slate-700">Name *</span>
+              <input
+                required
+                value={neuName}
+                onChange={(e) => setNeuName(e.target.value)}
+                placeholder="z. B. Sekretariat Muster-Schule"
+                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+              />
+            </label>
+            <label className="block">
+              <span className="font-medium text-slate-700">E-Mail *</span>
+              <input
+                type="email"
+                required
+                value={neuEmail}
+                onChange={(e) => setNeuEmail(e.target.value)}
+                placeholder="sekretariat@schule.nrw.de"
+                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+              />
+            </label>
+            <label className="block">
+              <span className="font-medium text-slate-700">Startpasswort (ab 10 Zeichen) *</span>
+              <input
+                type="password"
+                required
+                minLength={10}
+                value={neuPassword}
+                onChange={(e) => setNeuPassword(e.target.value)}
+                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+              />
+            </label>
+            <label className="block">
+              <span className="font-medium text-slate-700">Rolle *</span>
+              <select
+                value={neuRole}
+                onChange={(e) => setNeuRole(e.target.value as "sekretariat" | "schulleitung")}
+                className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+              >
+                <option value="sekretariat">Sekretariat (nur Kl. 1)</option>
+                <option value="schulleitung">Schulleitung</option>
+              </select>
+            </label>
+            <div className="sm:col-span-4 flex items-center gap-3">
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded bg-slate-900 px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {busy ? "Legt an…" : "Benutzerkonto anlegen"}
+              </button>
+              {kontoMsg && <span role="status" className="text-emerald-800">{kontoMsg}</span>}
+              {kontoErr && <span role="alert" className="text-red-800">{kontoErr}</span>}
+            </div>
+          </form>
         </div>
       )}
     </div>

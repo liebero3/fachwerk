@@ -1,5 +1,5 @@
 import path from "node:path";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import {
   aenderungsprotokoll,
   aufgabe,
@@ -9,7 +9,9 @@ import {
   einsatz,
   gvp_fassung,
   newId,
+  person,
   planstand,
+  qualifikation,
   schule_einstellung,
   schulprogrammziel,
   toCentihours,
@@ -19,6 +21,13 @@ import {
   type FachwerkConnection,
 } from "@fachwerk/schema";
 import { ermittleWirksameZuteilungen } from "./abfragen.ts";
+import {
+  ermittleAktuellsteNachweise,
+  hatEinsatzNachfolge,
+  istEinsatzWirksamAmStichtag,
+  lokalesDatumDe,
+  stichtagFuerPlan,
+} from "./stufe3-helfer.ts";
 import { addDaysIso, Fachfehler, istGueltigesIsoDatum } from "./validierung.ts";
 import type { AufgabeRec, BesetzungsvorgangRec, PlanAbzug } from "./types.ts";
 
@@ -464,6 +473,7 @@ export interface GvpTraegerItem {
   anrechnung_aus: string | null;
   beginnt_am: string | null;
   endet_am: string | null;
+  wirksam_am_stichtag: boolean;
   zeilenart?: string;
   abgang_voraussichtlich: string | null;
   abgang_sicherheit: string | null;
@@ -685,6 +695,7 @@ export interface GvpFassungAbzug {
       beginnt_am: string | null;
       endet_am: string | null;
       befristet_bis: string | null;
+      wirksam_am_stichtag?: boolean;
     }>;
   }>;
 }
@@ -709,6 +720,7 @@ export interface AufgabenGvpWorkspaceDaten {
     partner_plan_id: string | null;
   };
   schreibgeschuetzt: boolean;
+  stichtag: string;
   selbstauskunft_aktiv: boolean;
   gvp_anrechnung_kollegium: boolean;
   zaehler: {
@@ -751,6 +763,7 @@ export interface AufgabenGvpWorkspaceDaten {
     plan_id: string;
     versionsnummer: string;
     stand: string;
+    erstellt_am?: string | null;
     geprueft_am: string | null;
     benehmen_am: string | null;
     genehmigung_am: string | null;
@@ -760,16 +773,108 @@ export interface AufgabenGvpWorkspaceDaten {
   }>;
 }
 
+function escapeRegex(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+interface PersonenTextMuster {
+  begriff: string;
+  regex: RegExp;
+}
+
+/**
+ * Erstellt Wortgrenzen-Muster für alle bekannten Personennamen und Kürzel (P1-6),
+ * damit Ausgabe 1 („Aufgabenstruktur ohne Namen“) auch in Freitexten keine Namen oder Kürzel enthält.
+ */
+function bauePersonenTextMuster(abzug: PlanAbzug): PersonenTextMuster[] {
+  const muster: PersonenTextMuster[] = [];
+  const seen = new Set<string>();
+
+  const addCaseInsensitive = (term: string) => {
+    const t = term.trim();
+    if (t.length < 3) return;
+    const key = `i::${t.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    muster.push({
+      begriff: t,
+      regex: new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(t)}(?![\\p{L}\\p{N}])`, "giu"),
+    });
+  };
+
+  const addKuerzel = (krz: string) => {
+    const t = krz.trim();
+    if (t.length < 2) return;
+    const upper = t.toUpperCase();
+    for (const variant of new Set([t, upper])) {
+      const key = `s::${variant}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      muster.push({
+        begriff: t,
+        regex: new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(variant)}(?![\\p{L}\\p{N}])`, "gu"),
+      });
+    }
+  };
+
+  for (const p of abzug.personen) {
+    if (p.ist_platzhalter) continue;
+    addCaseInsensitive(p.name);
+    for (const teil of p.name.split(/[\s-]+/)) {
+      if (teil.trim().length >= 3) addCaseInsensitive(teil);
+    }
+    addCaseInsensitive(p.vorname);
+    for (const teil of p.vorname.split(/[\s-]+/)) {
+      if (teil.trim().length >= 3) addCaseInsensitive(teil);
+    }
+    addKuerzel(p.kuerzel);
+  }
+
+  // Längere Begriffe zuerst, damit „Müller-Schmitz“ vor „Müller“ ersetzt wird
+  return muster.sort((a, b) => b.begriff.length - a.begriff.length);
+}
+
+function findePersonenNennungenImText(
+  text: string | null | undefined,
+  muster: PersonenTextMuster[],
+): string[] {
+  if (!text) return [];
+  const treffer = new Set<string>();
+  for (const m of muster) {
+    m.regex.lastIndex = 0;
+    if (m.regex.test(text)) {
+      treffer.add(m.begriff);
+    }
+  }
+  return [...treffer];
+}
+
+function bereinigeTextFuerStrukturAusgabe(
+  text: string | null | undefined,
+  muster: PersonenTextMuster[],
+): string | null {
+  if (text === null || text === undefined) return null;
+  let out = text;
+  for (const m of muster) {
+    m.regex.lastIndex = 0;
+    out = out.replace(m.regex, "[geschwärzt]");
+  }
+  out = out.replace(/\b(?:Herrn?|Frau)\s+(?:Dr\.\s+)?\[geschwärzt\]/gi, "[geschwärzt]");
+  out = out.replace(/(?:\[geschwärzt\](?:\s*[,;/]\s*|\s+)){2,}/g, "[geschwärzt] ");
+  return out.trim();
+}
+
 /**
  * Berechnet die vollständigen Daten für den Arbeitsraum „4. Aufgaben & GVP“ (Stufe 3).
  */
 export function berechneAufgabenGvpWorkspace(
   abzug: PlanAbzug,
   zielPlanId: string,
-  heuteIso = new Date().toISOString().slice(0, 10),
+  heuteIso = lokalesDatumDe(),
 ): AufgabenGvpWorkspaceDaten | null {
   const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
   if (!plan) return null;
+  const stichtag = stichtagFuerPlan(plan, heuteIso);
 
   const einstellung = abzug.schule_einstellung;
   const selbstauskunftAktiv = Boolean(einstellung?.selbstauskunft_aktiv);
@@ -848,7 +953,7 @@ export function berechneAufgabenGvpWorkspace(
   const in6Monaten = addMonthsIso(heuteIso, 6);
   const in12Monaten = addMonthsIso(heuteIso, 12);
 
-  // Hilfsfunktion: NN-Rückfallzuständigkeit über uebergeordnete_aufgabe_id auflösen (zyklussicher)
+  // Hilfsfunktion: NN-Rückfallzuständigkeit über uebergeordnete_aufgabe_id auflösen (zyklussicher, nur am Stichtag wirksame Träger)
   const resolveNnRueckfall = (aufg: AufgabeRec): GvpAufgabeKnoten["nn_rueckfall"] => {
     const visited = new Set<string>([aufg.aufgabe_id]);
     let curId = aufg.uebergeordnete_aufgabe_id ?? null;
@@ -856,7 +961,9 @@ export function berechneAufgabenGvpWorkspace(
       visited.add(curId);
       const parent = aufgabeById.get(curId);
       if (!parent) break;
-      const parentEinsaetze = einsaetzeByAufgabe.get(parent.aufgabe_id) ?? [];
+      const parentEinsaetze = (einsaetzeByAufgabe.get(parent.aufgabe_id) ?? []).filter((e) =>
+        istEinsatzWirksamAmStichtag(e, stichtag),
+      );
       if (parentEinsaetze.length > 0) {
         const kuerzel = [
           ...new Set(
@@ -911,6 +1018,7 @@ export function berechneAufgabenGvpWorkspace(
           anrechnung_aus: e.anrechnung_aus,
           beginnt_am: e.beginnt_am,
           endet_am: e.endet_am,
+          wirksam_am_stichtag: istEinsatzWirksamAmStichtag(e, stichtag),
           abgang_voraussichtlich: p?.abgang_voraussichtlich ?? null,
           abgang_sicherheit: p?.abgang_sicherheit ?? null,
           befristet_bis: p?.befristet_bis ?? null,
@@ -920,16 +1028,19 @@ export function berechneAufgabenGvpWorkspace(
       })
       .sort(
         (x, y) =>
+          Number(y.wirksam_am_stichtag) - Number(x.wirksam_am_stichtag) ||
           (x.rolle === "Leitung" ? 0 : x.rolle === "Stellvertretung" ? 1 : 2) -
             (y.rolle === "Leitung" ? 0 : y.rolle === "Stellvertretung" ? 1 : 2) ||
           x.detail.localeCompare(y.detail, "de") ||
           x.kuerzel.localeCompare(y.kuerzel, "de"),
       );
 
-    const uniquePersonIds = new Set(traeger.map((t) => t.person_id));
+    // P1-5: Zählung, Ein-Personen-Zustände & Anrechnungssummen nur über am Stichtag wirksame Einsätze
+    const wirksameTraeger = traeger.filter((t) => t.wirksam_am_stichtag);
+    const uniquePersonIds = new Set(wirksameTraeger.map((t) => t.person_id));
     const istPersonen = uniquePersonIds.size;
     const istVertretung = new Set(
-      traeger.filter((t) => t.rolle.toLowerCase().includes("vertret")).map((t) => t.person_id),
+      wirksameTraeger.filter((t) => t.rolle.toLowerCase().includes("vertret")).map((t) => t.person_id),
     ).size;
 
     const sollPersonen =
@@ -993,7 +1104,7 @@ export function berechneAufgabenGvpWorkspace(
           })
       : [];
 
-    const baldigAbgang = traeger.some(
+    const baldigAbgang = wirksameTraeger.some(
       (t) =>
         t.abgang_voraussichtlich !== null &&
         t.abgang_voraussichtlich <= in18Monaten &&
@@ -1025,7 +1136,7 @@ export function berechneAufgabenGvpWorkspace(
           qualifikation_id: v.qualifikation_id,
           qualifikation_bezeichnung: v.bezeichnung,
           qualifizierte_personen_gesamt: qualCount,
-          aktuelle_traeger_kuerzel: traeger.map((t) => t.kuerzel),
+          aktuelle_traeger_kuerzel: wirksameTraeger.map((t) => t.kuerzel),
           abgang_betroffen: baldigAbgang,
           begruendung:
             qualCount === 0
@@ -1039,7 +1150,7 @@ export function berechneAufgabenGvpWorkspace(
       }
     }
 
-    const anrVergeben = traeger.reduce((s, t) => s + t.anrechnungsstunden_ch, 0);
+    const anrVergeben = wirksameTraeger.reduce((s, t) => s + t.anrechnungsstunden_ch, 0);
     const parent = a.uebergeordnete_aufgabe_id ? aufgabeById.get(a.uebergeordnete_aufgabe_id) : undefined;
 
     knotenAlle.push({
@@ -1114,8 +1225,9 @@ export function berechneAufgabenGvpWorkspace(
       };
     });
 
-  // Klassenleitungen (Kompakttabelle)
-  const klAufgabe = aktiveKnoten.find((k) => k.art === "Klassenleitung") ?? null;
+  // Klassenleitungen (Kompakttabelle: P2-10 alle aktiven Klassenleitungs-Aufgaben zusammenführen)
+  const klAufgaben = aktiveKnoten.filter((k) => k.art === "Klassenleitung");
+  const klAufgabe = klAufgaben[0] ?? null;
   const wirksamUnterricht = ermittleWirksameZuteilungen(abzug, zielPlanId);
   const unterrichtendePersonenJeKlasse = new Map<string, Set<string>>();
   const bekannteKlassen = new Map<string, string>(); // klasse -> jahrgang
@@ -1127,7 +1239,7 @@ export function berechneAufgabenGvpWorkspace(
     set.add(w.zuteilung.person_id);
     unterrichtendePersonenJeKlasse.set(kl, set);
   }
-  const klEinsaetze = klAufgabe ? klAufgabe.traeger : [];
+  const klEinsaetze = klAufgaben.flatMap((a) => a.traeger.filter((t) => t.wirksam_am_stichtag));
   for (const e of klEinsaetze) {
     if (e.detail && !bekannteKlassen.has(e.detail)) {
       const m = /^0?(\d+)/.exec(e.detail);
@@ -1189,7 +1301,8 @@ export function berechneAufgabenGvpWorkspace(
 
   const normTopf = (t: string | null | undefined): string => {
     const v = (t ?? "").trim();
-    if (v === "Anrechnungsstunden der Schule" || v === "Leitungszeit" || v === "zweckgebunden") return v;
+    if (v === "Anrechnungsstunden der Schule" || v === "Leitungszeit") return v;
+    if (v === "zweckgebunden" || v === "zweckgebundene Zuweisung") return "zweckgebunden";
     return "Ohne Topf";
   };
 
@@ -1209,7 +1322,7 @@ export function berechneAufgabenGvpWorkspace(
       bucket.set(k.aufgabe_id, entry);
     }
     for (const t of k.traeger) {
-      if (t.anrechnungsstunden_ch <= 0) continue;
+      if (!t.wirksam_am_stichtag || t.anrechnungsstunden_ch <= 0) continue;
       const tk = normTopf(t.anrechnung_aus ?? k.anrechnung_aus);
       const bucket = topfBuckets.get(tk)!;
       const entry = bucket.get(k.aufgabe_id) ?? {
@@ -1287,7 +1400,7 @@ export function berechneAufgabenGvpWorkspace(
           ist_personen: k.ist_personen,
           anrechnung_vorgesehen_ch: k.anrechnung_vorgesehen_ch,
           anrechnung_vergeben_ch: k.anrechnung_vergeben_ch,
-          traeger_kuerzel: k.traeger.map((t) => t.kuerzel),
+          traeger_kuerzel: k.traeger.filter((t) => t.wirksam_am_stichtag).map((t) => t.kuerzel),
         })),
         summe_anrechnung_vorgesehen_ch: verknuepft.reduce((s, k) => s + k.anrechnung_vorgesehen_ch, 0),
         summe_anrechnung_vergeben_ch: verknuepft.reduce((s, k) => s + k.anrechnung_vergeben_ch, 0),
@@ -1299,21 +1412,25 @@ export function berechneAufgabenGvpWorkspace(
     });
 
   // Fristenliste (Wahlämter, Nachweise, Besetzungsvorgänge, Befristungen, Schulprogramm)
+  const einsatzById = new Map(abzug.einsaetze.map((e) => [e.einsatz_id, e]));
   const fristen: AufgabenFristEintrag[] = [];
   for (const k of aktiveKnoten) {
     for (const t of k.traeger) {
-      if (t.endet_am && t.endet_am <= in18Monaten) {
-        fristen.push({
-          id: `wahl_${t.einsatz_id}`,
-          datum: t.endet_am,
-          kategorie: "wahlamt",
-          dringlichkeit: t.endet_am <= in6Monaten ? "hoch" : "mittel",
-          titel: `${k.ist_wahlamt ? "Wahlamt endet" : "Aufgabe befristet"}: ${k.bezeichnung} (${t.kuerzel})`,
-          detail: `Rolle: ${t.rolle}${t.detail ? ` (${t.detail})` : ""} · endet am ${t.endet_am}`,
-          aufgabe_id: k.aufgabe_id,
-          person_id: t.person_id,
-        });
+      if (!t.endet_am || t.endet_am < heuteIso || t.endet_am > in18Monaten) continue;
+      const rawEinsatz = einsatzById.get(t.einsatz_id);
+      if (rawEinsatz && hatEinsatzNachfolge(abzug.einsaetze, rawEinsatz, plan.partner_plan_id)) {
+        continue;
       }
+      fristen.push({
+        id: `wahl_${t.einsatz_id}`,
+        datum: t.endet_am,
+        kategorie: "wahlamt",
+        dringlichkeit: t.endet_am <= in6Monaten ? "hoch" : "mittel",
+        titel: `${k.ist_wahlamt ? "Wahlamt endet" : "Aufgabe befristet"}: ${k.bezeichnung} (${t.kuerzel})`,
+        detail: `Rolle: ${t.rolle}${t.detail ? ` (${t.detail})` : ""} · endet am ${t.endet_am}`,
+        aufgabe_id: k.aufgabe_id,
+        person_id: t.person_id,
+      });
     }
     if (k.besetzungsvorgang) {
       const bv = k.besetzungsvorgang;
@@ -1338,7 +1455,9 @@ export function berechneAufgabenGvpWorkspace(
       }
     }
   }
-  for (const pq of abzug.person_qualifikationen) {
+  // P1-11: Nur den jeweils aktuellsten Nachweis je (Person, Qualifikation) werten
+  const aktuellsteNachweise = ermittleAktuellsteNachweise(abzug.person_qualifikationen);
+  for (const { neuester: pq } of aktuellsteNachweise.values()) {
     if (!pq.gueltig_bis || !aktivePersonIds.has(pq.person_id) || pq.gueltig_bis > in12Monaten) continue;
     const p = personById.get(pq.person_id);
     const q = qualById.get(pq.qualifikation_id);
@@ -1348,7 +1467,7 @@ export function berechneAufgabenGvpWorkspace(
       datum: pq.gueltig_bis,
       kategorie: "nachweis",
       dringlichkeit: pq.gueltig_bis <= in6Monaten ? "hoch" : "info",
-      titel: `Pflichtnachweis läuft ab: ${q.bezeichnung} (${p.kuerzel})`,
+      titel: `${pq.gueltig_bis < heuteIso ? "Pflichtnachweis abgelaufen" : "Pflichtnachweis läuft ab"}: ${q.bezeichnung} (${p.kuerzel})`,
       detail: `Gültig bis ${pq.gueltig_bis} · ${pq.nachweis}`,
       person_id: p.person_id,
     });
@@ -1391,6 +1510,7 @@ export function berechneAufgabenGvpWorkspace(
   });
 
   // Vorab-Prüfliste vor GVP-Ausgabe (Hinweise, keine Sperre – UI/UX 4.4)
+  const personenMuster = bauePersonenTextMuster(abzug);
   const vorabPruefung: GvpPruefHinweis[] = [];
   for (const k of aktiveKnoten) {
     if (!k.gvp_bereich) {
@@ -1425,16 +1545,45 @@ export function berechneAufgabenGvpWorkspace(
           : "Aktuell N. N. ohne hinterlegte Rückfallzuständigkeit.",
       });
     }
-    if (k.baldig_abgang_traeger && k.traeger.some((t) => t.rolle === "Leitung" || t.rolle === "Inhaber")) {
+    if (
+      k.baldig_abgang_traeger &&
+      k.traeger.some((t) => t.wirksam_am_stichtag && (t.rolle === "Leitung" || t.rolle === "Inhaber"))
+    ) {
       vorabPruefung.push({
         code: "LEITUNG_BALD_ABGANG",
         schwere: "hinweis",
         aufgabe_id: k.aufgabe_id,
         titel: `Baldiger Abgang in Leitungsrolle: ${k.bezeichnung}`,
         detail: `Betroffen: ${k.traeger
-          .filter((t) => t.abgang_voraussichtlich && t.abgang_voraussichtlich <= in18Monaten)
+          .filter((t) => t.wirksam_am_stichtag && t.abgang_voraussichtlich && t.abgang_voraussichtlich <= in18Monaten)
           .map((t) => `${t.kuerzel} (${t.abgang_voraussichtlich})`)
           .join(", ")}.`,
+      });
+    }
+    // P1-6: Personenbezogene Freitexte für Ausgabe 1 warnen (werden in Ausgabe 1 zusätzlich automatisch geschwärzt)
+    const freitextTreffer = findePersonenNennungenImText(
+      [k.bezeichnung, k.aufgabenbeschreibung, k.fundstelle].filter(Boolean).join(" "),
+      personenMuster,
+    );
+    if (freitextTreffer.length > 0) {
+      vorabPruefung.push({
+        code: "PERSONENDATEN_IN_FREITEXT",
+        schwere: "warnung",
+        aufgabe_id: k.aufgabe_id,
+        titel: `Name oder Kürzel im Freitext: ${k.bezeichnung}`,
+        detail: `In Bezeichnung/Beschreibung/Fundstelle wurden mögliche Personendaten gefunden (${freitextTreffer.slice(0, 4).join(", ")}). Ausgabe 1 schwärzt diese automatisch; bitte für sauberen Struktur-GVP sachlich formulieren.`,
+      });
+    }
+  }
+  // P1-5: Deaktivierte Aufgaben mit noch zugeordneten Anrechnungsstunden transparent melden
+  for (const k of inaktiveKnoten) {
+    if (k.anrechnung_vergeben_ch > 0) {
+      vorabPruefung.push({
+        code: "INAKTIVE_AUFGABE_MIT_ANRECHNUNG",
+        schwere: "warnung",
+        aufgabe_id: k.aufgabe_id,
+        titel: `Deaktivierte Aufgabe mit Rest-Anrechnung: ${k.bezeichnung}`,
+        detail: `${(k.anrechnung_vergeben_ch / 100).toFixed(1)} Std. sind noch auf einer deaktivierten Aufgabe eingetragen (nicht in Bilanz und Soll gezählt). Bitte Einsätze prüfen oder entfernen.`,
       });
     }
   }
@@ -1449,10 +1598,15 @@ export function berechneAufgabenGvpWorkspace(
     }
   }
 
-  // Gespeicherte GVP-Fassungen inkl. automatischer Änderungsliste zur Vorfassung
+  // Gespeicherte GVP-Fassungen inkl. automatischer Änderungsliste zur Vorfassung (P1-10: chronologisch nach erstellt_am, nicht lexikografisch nach versionsnummer)
   const alleFassungen = [...(abzug.gvp_fassungen ?? [])]
     .filter((f) => f.plan_id === zielPlanId)
-    .sort((a, b) => a.stand.localeCompare(b.stand) || a.versionsnummer.localeCompare(b.versionsnummer, "de"));
+    .sort(
+      (a, b) =>
+        (a.erstellt_am ?? `${a.stand}T00:00:00.000Z`).localeCompare(
+          b.erstellt_am ?? `${b.stand}T00:00:00.000Z`,
+        ) || a.fassung_id.localeCompare(b.fassung_id),
+    );
 
   const fassungenMitDiff = alleFassungen
     .map((f, idx) => {
@@ -1471,6 +1625,7 @@ export function berechneAufgabenGvpWorkspace(
         plan_id: f.plan_id,
         versionsnummer: f.versionsnummer,
         stand: f.stand,
+        erstellt_am: f.erstellt_am ?? null,
         geprueft_am: f.geprueft_am,
         benehmen_am: f.benehmen_am,
         genehmigung_am: f.genehmigung_am,
@@ -1493,6 +1648,7 @@ export function berechneAufgabenGvpWorkspace(
       partner_plan_id: plan.partner_plan_id,
     },
     schreibgeschuetzt: plan.art === "abgeschlossen" || plan.art === "Variante",
+    stichtag,
     selbstauskunft_aktiv: selbstauskunftAktiv,
     gvp_anrechnung_kollegium: gvpAnrechnungKollegium,
     zaehler: {
@@ -1688,6 +1844,7 @@ export function baueGvpFassungAbzug(
         beginnt_am: t.beginnt_am,
         endet_am: t.endet_am,
         befristet_bis: t.befristet_bis,
+        wirksam_am_stichtag: t.wirksam_am_stichtag,
       })),
     })),
   };
@@ -1732,8 +1889,10 @@ export interface GvpAusgabeDaten {
         detail: string;
         anrechnungsstunden_ch?: Centihours;
         anrechnung_aus?: string | null;
+        beginnt_am?: string | null;
         endet_am?: string | null;
         befristet_bis?: string | null;
+        wirksam_am_stichtag?: boolean;
       }>;
       /** Nur in "vollfassung" und "struktur" (Fundstelle) */
       fundstelle: string | null;
@@ -1770,7 +1929,8 @@ export function erzeugeGvpAusgabeDaten(
     heuteIso?: string;
   },
 ): GvpAusgabeDaten {
-  const heuteIso = options?.heuteIso ?? new Date().toISOString().slice(0, 10);
+  const heuteIso = options?.heuteIso ?? lokalesDatumDe();
+  const personenMuster = profil === "struktur" ? bauePersonenTextMuster(abzug) : [];
   let snapshot: GvpFassungAbzug;
   let nachweise: GvpAusgabeDaten["nachweise"] = null;
 
@@ -1779,15 +1939,43 @@ export function erzeugeGvpAusgabeDaten(
     if (!f) {
       throw new Fachfehler(`GVP-Fassung nicht gefunden: ${options.fassungId}`, 404);
     }
+    if (f.plan_id !== planId) {
+      throw new Fachfehler(
+        `GVP-Fassung „${f.versionsnummer}“ gehört zu Planstand ${f.plan_id}, nicht zu ${planId}.`,
+        400,
+        "GVP_FASSUNG_FALSCHER_PLAN",
+      );
+    }
     snapshot = JSON.parse(f.abzug_json) as GvpFassungAbzug;
-    nachweise = {
-      geprueft_am: f.geprueft_am,
-      benehmen_am: f.benehmen_am,
-      genehmigung_am: f.genehmigung_am,
-      aktenzeichen: f.aktenzeichen,
-      bemerkung: f.bemerkung,
-    };
+    // P1-6: In Ausgabe 1 („struktur“) keine Freitextfelder aus Nachweisen ausgeben
+    nachweise =
+      profil === "struktur"
+        ? {
+            geprueft_am: f.geprueft_am,
+            benehmen_am: f.benehmen_am,
+            genehmigung_am: f.genehmigung_am,
+            aktenzeichen: null,
+            bemerkung: null,
+          }
+        : {
+            geprueft_am: f.geprueft_am,
+            benehmen_am: f.benehmen_am,
+            genehmigung_am: f.genehmigung_am,
+            aktenzeichen: f.aktenzeichen,
+            bemerkung: f.bemerkung,
+          };
   } else {
+    const zielPlan = abzug.planstaende.find((p) => p.plan_id === planId);
+    if (!zielPlan) {
+      throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
+    }
+    if (zielPlan.art === "Variante") {
+      throw new Fachfehler(
+        "GVP-Ausgaben beziehen sich immer auf den Hauptplan, nicht auf eine Arbeitsvariante.",
+        400,
+        "GVP_IN_VARIANTE_NICHT_ZULAESSIG",
+      );
+    }
     snapshot = baueGvpFassungAbzug(abzug, planId, "Arbeitsstand", heuteIso);
   }
 
@@ -1799,12 +1987,13 @@ export function erzeugeGvpAusgabeDaten(
     .filter(Boolean)
     .join(" · ") || null;
 
-  // Für Kollegiums-GVP: Anrechnungsstunden nur anzeigen, wenn explizit gewünscht ODER per Einstellung aktiviert (Standard: false!)
+  // P1-7: Datenschutz-Schalter gvp_anrechnung_kollegium ist verbindlich – URL-Parameter kann „aus“ nicht übersteuern
+  const anrechnungFreigegeben = Boolean(abzug.schule_einstellung?.gvp_anrechnung_kollegium);
   const anrechnungAngezeigt =
     profil === "vollfassung"
       ? true
       : profil === "kollegium"
-        ? (options?.anrechnungAnzeigen ?? Boolean(abzug.schule_einstellung?.gvp_anrechnung_kollegium))
+        ? anrechnungFreigegeben && (options?.anrechnungAnzeigen ?? true)
         : false;
 
   const titel =
@@ -1854,7 +2043,8 @@ export function erzeugeGvpAusgabeDaten(
             a.bezeichnung.localeCompare(b.bezeichnung, "de"),
         )
         .map((a) => {
-          const istBesetzt = a.traeger.length > 0;
+          const wirksameTraeger = a.traeger.filter((t) => t.wirksam_am_stichtag !== false);
+          const istBesetzt = wirksameTraeger.length > 0;
           const besetzungsstatus = istBesetzt
             ? "besetzt"
             : a.besetzungsvorgang?.status === "in_ausschreibung"
@@ -1864,17 +2054,18 @@ export function erzeugeGvpAusgabeDaten(
           if (profil === "struktur") {
             return {
               aufgabe_id: a.aufgabe_id,
-              bezeichnung: a.bezeichnung,
+              bezeichnung: bereinigeTextFuerStrukturAusgabe(a.bezeichnung, personenMuster) ?? a.bezeichnung,
               funktionsart: a.funktionsart,
-              aufgabenbeschreibung: a.aufgabenbeschreibung,
-              uebergeordnete_bezeichnung: a.uebergeordnete_bezeichnung,
+              aufgabenbeschreibung: bereinigeTextFuerStrukturAusgabe(a.aufgabenbeschreibung, personenMuster),
+              uebergeordnete_bezeichnung: bereinigeTextFuerStrukturAusgabe(a.uebergeordnete_bezeichnung, personenMuster),
               besetzungsstatus,
               zustaendige: [],
-              fundstelle: a.fundstelle,
+              fundstelle: bereinigeTextFuerStrukturAusgabe(a.fundstelle, personenMuster),
             };
           }
 
           if (profil === "kollegium") {
+            // P1-5: Ausgabe 2 zeigt nur am Stichtag wirksame Zuständigkeiten (keine abgelösten Vorgänger doppelt)
             return {
               aufgabe_id: a.aufgabe_id,
               bezeichnung: a.bezeichnung,
@@ -1882,7 +2073,7 @@ export function erzeugeGvpAusgabeDaten(
               aufgabenbeschreibung: a.aufgabenbeschreibung,
               uebergeordnete_bezeichnung: a.uebergeordnete_bezeichnung,
               besetzungsstatus,
-              zustaendige: a.traeger.map((t) => ({
+              zustaendige: wirksameTraeger.map((t) => ({
                 kuerzel: t.kuerzel,
                 name: t.name,
                 vorname: t.vorname,
@@ -1924,8 +2115,10 @@ export function erzeugeGvpAusgabeDaten(
               detail: t.detail,
               anrechnungsstunden_ch: t.anrechnungsstunden_ch,
               anrechnung_aus: t.anrechnung_aus,
+              beginnt_am: t.beginnt_am,
               endet_am: t.endet_am,
               befristet_bis: t.befristet_bis,
+              wirksam_am_stichtag: t.wirksam_am_stichtag !== false,
             })),
             fundstelle: a.fundstelle,
             anrechnung_vorgesehen_ch: a.anrechnung_vorgesehen_ch,
@@ -1943,10 +2136,11 @@ export function erzeugeGvpAusgabeDaten(
     let zweck = 0;
     for (const a of snapshot.aufgaben) {
       for (const t of a.traeger) {
+        if (t.wirksam_am_stichtag === false) continue;
         const topf = t.anrechnung_aus ?? a.anrechnung_aus;
         if (topf === "Anrechnungsstunden der Schule") schule += t.anrechnungsstunden_ch;
         else if (topf === "Leitungszeit") leitung += t.anrechnungsstunden_ch;
-        else if (topf === "zweckgebunden") zweck += t.anrechnungsstunden_ch;
+        else if (topf === "zweckgebunden" || topf === "zweckgebundene Zuweisung") zweck += t.anrechnungsstunden_ch;
       }
     }
     toepfeZusammenfassung = {
@@ -1988,15 +2182,38 @@ function csvSafeCell(value: string | number | null | undefined): string {
   return s;
 }
 
-/** Exportiert eine GVP-Ausgabe als sicheres Semikolon-CSV mit Excel-Formelschutz. */
+/** Exportiert eine GVP-Ausgabe als sicheres Semikolon-CSV mit Excel-Formelschutz & Verwechslungsschutz (P1-8). */
 export function erzeugeGvpCsv(ausgabe: GvpAusgabeDaten): string {
   const rows: string[] = [];
+  const ausgabeKennung =
+    ausgabe.profil === "vollfassung"
+      ? "VERTRAULICH – Vollfassung (nicht zur Veröffentlichung)"
+      : ausgabe.profil === "kollegium"
+        ? "Zuständigkeiten (Kollegium)"
+        : "Aufgabenstruktur (ohne Namen)";
+
+  // Metadaten-Kopfzeilen für durchgängige Kennzeichnung von Ausgabe, Fassung, Stand & Vertraulichkeit
+  rows.push(["# Ausgabe", ausgabe.titel].map(csvSafeCell).join(";"));
+  rows.push(["# Schule / Halbjahr", `${ausgabe.schulname} · ${ausgabe.halbjahr}`].map(csvSafeCell).join(";"));
+  rows.push(["# Fassung / Stand", `${ausgabe.versionsnummer} · Stand ${ausgabe.stand}`].map(csvSafeCell).join(";"));
+  if (ausgabe.vertraulich_hinweis) {
+    rows.push(["# Vertraulichkeit", ausgabe.vertraulich_hinweis].map(csvSafeCell).join(";"));
+  }
+  if (ausgabe.wasserzeichen) {
+    rows.push(["# Hinweis", ausgabe.wasserzeichen].map(csvSafeCell).join(";"));
+  }
+
   if (ausgabe.profil === "struktur") {
-    rows.push(["Bereich", "Aufgabe", "Funktionsart", "Aufgabenbeschreibung", "Übergeordnet", "Status", "Fundstelle"].join(";"));
+    rows.push(
+      ["Ausgabe", "Bereich", "Aufgabe", "Funktionsart", "Aufgabenbeschreibung", "Übergeordnet", "Status", "Fundstelle"]
+        .map(csvSafeCell)
+        .join(";"),
+    );
     for (const b of ausgabe.bereiche) {
       for (const z of b.zeilen) {
         rows.push(
           [
+            ausgabeKennung,
             b.bereich,
             z.bezeichnung,
             z.funktionsart ?? "",
@@ -2012,6 +2229,7 @@ export function erzeugeGvpCsv(ausgabe: GvpAusgabeDaten): string {
     }
   } else if (ausgabe.profil === "kollegium") {
     const header = [
+      "Ausgabe",
       "Bereich",
       "Aufgabe",
       "Funktionsart",
@@ -2019,7 +2237,7 @@ export function erzeugeGvpCsv(ausgabe: GvpAusgabeDaten): string {
       "Zuständig",
       ...(ausgabe.anrechnung_angezeigt ? ["Anrechnung (Std.)"] : []),
     ];
-    rows.push(header.join(";"));
+    rows.push(header.map(csvSafeCell).join(";"));
     for (const b of ausgabe.bereiche) {
       for (const z of b.zeilen) {
         const zust =
@@ -2030,6 +2248,7 @@ export function erzeugeGvpCsv(ausgabe: GvpAusgabeDaten): string {
             : z.besetzungsstatus;
         const anrSum = z.zustaendige.reduce((s, t) => s + (t.anrechnungsstunden_ch ?? 0), 0);
         const line = [
+          ausgabeKennung,
           b.bereich,
           z.bezeichnung,
           z.funktionsart ?? "",
@@ -2043,6 +2262,7 @@ export function erzeugeGvpCsv(ausgabe: GvpAusgabeDaten): string {
   } else {
     rows.push(
       [
+        "Ausgabe",
         "Bereich",
         "Aufgabe",
         "Funktionsart",
@@ -2053,7 +2273,9 @@ export function erzeugeGvpCsv(ausgabe: GvpAusgabeDaten): string {
         "Topf",
         "Fundstelle",
         "NN / Besetzungsvorgang",
-      ].join(";"),
+      ]
+        .map(csvSafeCell)
+        .join(";"),
     );
     for (const b of ausgabe.bereiche) {
       for (const z of b.zeilen) {
@@ -2063,14 +2285,19 @@ export function erzeugeGvpCsv(ausgabe: GvpAusgabeDaten): string {
                 .map(
                   (t) =>
                     `${t.name} (${t.kuerzel}, ${t.rolle}${t.detail ? `/${t.detail}` : ""}${
-                      t.endet_am ? `, bis ${t.endet_am}` : ""
-                    }${t.befristet_bis ? `, befr. ${t.befristet_bis}` : ""})`,
+                      t.beginnt_am ? `, ab ${t.beginnt_am}` : ""
+                    }${t.endet_am ? `, bis ${t.endet_am}` : ""}${
+                      t.befristet_bis ? `, befr. ${t.befristet_bis}` : ""
+                    }${t.wirksam_am_stichtag === false ? ", nicht am Stichtag" : ""})`,
                 )
                 .join(" | ")
             : z.besetzungsstatus;
-        const anrVerg = z.zustaendige.reduce((s, t) => s + (t.anrechnungsstunden_ch ?? 0), 0);
+        const anrVerg = z.zustaendige
+          .filter((t) => t.wirksam_am_stichtag !== false)
+          .reduce((s, t) => s + (t.anrechnungsstunden_ch ?? 0), 0);
         rows.push(
           [
+            ausgabeKennung,
             b.bereich,
             z.bezeichnung,
             z.funktionsart ?? "",
@@ -2097,6 +2324,23 @@ export function erzeugeGvpCsv(ausgabe: GvpAusgabeDaten): string {
 // Schreibende Mutationen (alle mit BEGIN IMMEDIATE, Validierung & Protokoll)
 // ---------------------------------------------------------------------------
 
+const ERLAUBTE_ANRECHNUNG_TOEPFE = new Set<string>([
+  ...ANRECHNUNG_TOEPFE,
+  "zweckgebundene Zuweisung",
+]);
+
+function pruefeKatalogWert(
+  wert: string | null | undefined,
+  erlaubt: readonly string[] | Set<string>,
+  feldname: string,
+) {
+  if (wert === null || wert === undefined || wert === "") return;
+  const ok = erlaubt instanceof Set ? erlaubt.has(wert) : erlaubt.includes(wert);
+  if (!ok) {
+    throw new Fachfehler(`Ungültiger Wert für ${feldname}: „${wert}“.`, 400, "KATALOGWERT_UNGUELTIG");
+  }
+}
+
 function pruefeKeinAufgabenZyklus(
   conn: FachwerkConnection,
   aufgabeId: string,
@@ -2107,12 +2351,17 @@ function pruefeKeinAufgabenZyklus(
     throw new Fachfehler("Eine Aufgabe kann nicht sich selbst übergeordnet sein.", 400, "AUFGABE_ZYKLUS");
   }
   const rows = conn.db
-    .select({ id: aufgabe.aufgabe_id, parent: aufgabe.uebergeordnete_aufgabe_id })
+    .select({ id: aufgabe.aufgabe_id, parent: aufgabe.uebergeordnete_aufgabe_id, art: aufgabe.art })
     .from(aufgabe)
     .all();
-  const parentMap = new Map(rows.map((r) => [r.id, r.parent]));
-  if (!parentMap.has(zielUebergeordnetId)) {
+  const rowMap = new Map(rows.map((r) => [r.id, r]));
+  const zielRow = rowMap.get(zielUebergeordnetId);
+  if (!zielRow) {
     throw new Fachfehler(`Übergeordnete Aufgabe nicht gefunden: ${zielUebergeordnetId}`, 404);
+  }
+  // P2-12: Unterrichtsaufgaben können keine übergeordnete GVP-Aufgabe sein
+  if (zielRow.art === "Unterricht") {
+    throw new Fachfehler("Eine Unterrichtsaufgabe kann nicht als übergeordnete GVP-Aufgabe gewählt werden.", 400, "AUFGABE_UEBERGEORDNET_UNGUELTIG");
   }
   let cur: string | null | undefined = zielUebergeordnetId;
   const seen = new Set<string>([aufgabeId]);
@@ -2121,7 +2370,7 @@ function pruefeKeinAufgabenZyklus(
       throw new Fachfehler("Zyklus in der Aufgaben-Hierarchie (uebergeordnete_aufgabe_id) nicht zulässig.", 400, "AUFGABE_ZYKLUS");
     }
     seen.add(cur);
-    cur = parentMap.get(cur) ?? null;
+    cur = rowMap.get(cur)?.parent ?? null;
   }
 }
 
@@ -2161,10 +2410,18 @@ export function speichereAufgabe(
   if (input.art === "Unterricht") {
     throw new Fachfehler("Unterrichtsaufgaben entstehen über den Fächerkatalog und nicht hier.", 400);
   }
+  // P2-8: Katalogwerte prüfen
+  pruefeKatalogWert(input.art, AUFGABE_ARTEN, "Aufgabenart");
+  pruefeKatalogWert(input.funktionsart, FUNKTIONSARTEN, "Funktionsart");
+  pruefeKatalogWert(input.gvp_bereich, GVP_BEREICHE, "GVP-Bereich");
+  pruefeKatalogWert(input.anrechnung_aus, ERLAUBTE_ANRECHNUNG_TOEPFE, "Anrechnungstopf");
+
   const herkunft = input.herkunft.trim();
   if (!herkunft) {
     throw new Fachfehler("Keine Aufgabe ohne Herkunft (Hauptentwurf 7.7).", 400, "HERKUNFT_FEHLT");
   }
+  pruefeKatalogWert(herkunft, HERKUNFT_ARTEN, "Herkunft");
+
   if (herkunft === "Rechtspflicht" && !(input.fundstelle ?? "").trim()) {
     throw new Fachfehler("Bei Herkunft „Rechtspflicht“ muss eine Fundstelle angegeben werden.", 400, "FUNDSTELLE_FEHLT");
   }
@@ -2186,7 +2443,7 @@ export function speichereAufgabe(
   }
 
   const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const stand = lokalesDatumDe();
   const anrCh = toCentihours(input.anrechnung_vorgesehen_std);
 
   return withImmediateTransaction(conn.sqlite, () => {
@@ -2205,6 +2462,19 @@ export function speichereAufgabe(
       if (!z) throw new Fachfehler(`Schulprogrammziel nicht gefunden: ${input.ziel_id}`, 404);
     }
 
+    // P2-13: Voraussetzungen vorab auf Existenz prüfen (404 statt 500)
+    const uniqueVorausIds = input.voraussetzung_ids !== undefined ? [...new Set(input.voraussetzung_ids)] : undefined;
+    if (uniqueVorausIds && uniqueVorausIds.length > 0) {
+      const vorhandeneQuals = new Set(
+        conn.db.select({ id: qualifikation.qualifikation_id }).from(qualifikation).all().map((q) => q.id),
+      );
+      for (const qid of uniqueVorausIds) {
+        if (!vorhandeneQuals.has(qid)) {
+          throw new Fachfehler(`Qualifikation nicht gefunden: ${qid}`, 404);
+        }
+      }
+    }
+
     let aufgabeId = input.aufgabe_id?.trim() || "";
     let nextVersion = 1;
 
@@ -2214,13 +2484,32 @@ export function speichereAufgabe(
       if (alt.art === "Unterricht") {
         throw new Fachfehler("Unterrichtsaufgaben können nicht im GVP-Katalog geändert werden.", 400);
       }
-      if (input.erwartete_version !== undefined && alt.version !== input.erwartete_version) {
+      // P2-11: Optimistische Sperre bei Updates verbindlich prüfen
+      if (input.erwartete_version === undefined) {
+        throw new Fachfehler(
+          "Bei der Aktualisierung einer Aufgabe muss die erwartete Version mitgegeben werden.",
+          400,
+          "VERSION_FEHLT",
+        );
+      }
+      if (alt.version !== input.erwartete_version) {
         throw new Fachfehler(
           `Die Aufgabe „${alt.bezeichnung}“ wurde zwischenzeitlich geändert (Version ${alt.version} statt ${input.erwartete_version}). Bitte neu laden.`,
           409,
           "VERSION_KONFLIKT",
         );
       }
+      // P1-3: SVWS-geführte Aufgaben im gültigen Plan dürfen nicht umbenannt, umklassifiziert oder deaktiviert werden
+      if (plan.art === "gültig" && alt.fuehrende_quelle === "SVWS") {
+        if (bezeichnung !== alt.bezeichnung || input.art !== alt.art || (alt.aktiv && !input.aktiv)) {
+          throw new Fachfehler(
+            `„${alt.bezeichnung}“ wird im gültigen Planstand im SVWS geführt. Bezeichnung, Art und Aktiv-Status können nur im SVWS oder im Planungsstand geändert werden.`,
+            409,
+            "SVWS_GEFUEHRT_GESPERRT",
+          );
+        }
+      }
+
       pruefeKeinAufgabenZyklus(conn, aufgabeId, input.uebergeordnete_aufgabe_id);
       nextVersion = alt.version + 1;
 
@@ -2361,9 +2650,9 @@ export function speichereAufgabe(
     }
 
     // Voraussetzungen optional ersetzen
-    if (input.voraussetzung_ids !== undefined) {
+    if (uniqueVorausIds !== undefined) {
       conn.db.delete(voraussetzung).where(eq(voraussetzung.aufgabe_id, aufgabeId)).run();
-      for (const qid of [...new Set(input.voraussetzung_ids)]) {
+      for (const qid of uniqueVorausIds) {
         conn.db
           .insert(voraussetzung)
           .values({
@@ -2381,14 +2670,85 @@ export function speichereAufgabe(
   });
 }
 
+/**
+ * Schaltet den Aktiv-Status einer Aufgabe um, ohne Bedarf/Soll-Werte zu überschreiben (P2-10),
+ * mit SVWS-Sperre (P1-3) und optimistischer Versionsprüfung (P2-11).
+ */
+export function setzeAufgabeAktiv(
+  conn: FachwerkConnection,
+  params: {
+    aufgabe_id: string;
+    plan_id: string;
+    aktiv: boolean;
+    erwartete_version: number;
+    benutzer_kennung: string;
+  },
+): { aufgabe_id: string; aktiv: boolean; version: number } {
+  const jetzt = new Date().toISOString();
+  const stand = lokalesDatumDe();
+
+  return withImmediateTransaction(conn.sqlite, () => {
+    const plan = conn.db.select().from(planstand).where(eq(planstand.plan_id, params.plan_id)).all()[0];
+    if (!plan) throw new Fachfehler(`Planstand nicht gefunden: ${params.plan_id}`, 404);
+    assertPlanNichtAbgeschlossen(plan.art, params.aktiv ? "Aufgabe reaktivieren" : "Aufgabe deaktivieren");
+
+    const alt = conn.db.select().from(aufgabe).where(eq(aufgabe.aufgabe_id, params.aufgabe_id)).all()[0];
+    if (!alt || alt.art === "Unterricht") {
+      throw new Fachfehler(`Aufgabe nicht gefunden: ${params.aufgabe_id}`, 404);
+    }
+    if (alt.version !== params.erwartete_version) {
+      throw new Fachfehler(
+        `Die Aufgabe „${alt.bezeichnung}“ wurde zwischenzeitlich geändert (Version ${alt.version} statt ${params.erwartete_version}). Bitte neu laden.`,
+        409,
+        "VERSION_KONFLIKT",
+      );
+    }
+    if (plan.art === "gültig" && alt.fuehrende_quelle === "SVWS" && !params.aktiv) {
+      throw new Fachfehler(
+        `„${alt.bezeichnung}“ wird im gültigen Planstand im SVWS geführt und kann hier nicht deaktiviert werden.`,
+        409,
+        "SVWS_GEFUEHRT_GESPERRT",
+      );
+    }
+
+    const nextVersion = alt.version + 1;
+    conn.db
+      .update(aufgabe)
+      .set({ aktiv: params.aktiv, version: nextVersion, stand })
+      .where(eq(aufgabe.aufgabe_id, params.aufgabe_id))
+      .run();
+
+    conn.db
+      .insert(aenderungsprotokoll)
+      .values({
+        log_id: newId("LOG"),
+        zeitpunkt: jetzt,
+        benutzer_kennung: params.benutzer_kennung,
+        tabelle: "aufgabe",
+        datensatz_id: params.aufgabe_id,
+        aktion: params.aktiv ? "aufgabe_reaktiviert" : "aufgabe_deaktiviert",
+        alt_wert_json: JSON.stringify({ aktiv: alt.aktiv, version: alt.version }),
+        neu_wert_json: JSON.stringify({ aktiv: params.aktiv, version: nextVersion }),
+      })
+      .run();
+
+    return { aufgabe_id: params.aufgabe_id, aktiv: params.aktiv, version: nextVersion };
+  });
+}
+
 /** Verschiebt eine Aufgabe in der GVP-Sortierreihenfolge innerhalb ihres Bereichs nach oben oder unten. */
 export function verschiebeAufgabeSortierung(
   conn: FachwerkConnection,
-  params: { aufgabe_id: string; richtung: "hoch" | "runter"; benutzer_kennung: string },
+  params: { aufgabe_id: string; richtung: "hoch" | "runter"; benutzer_kennung: string; plan_id?: string },
 ): { ok: boolean } {
   const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const stand = lokalesDatumDe();
   return withImmediateTransaction(conn.sqlite, () => {
+    if (params.plan_id) {
+      const plan = conn.db.select().from(planstand).where(eq(planstand.plan_id, params.plan_id)).all()[0];
+      if (!plan) throw new Fachfehler(`Planstand nicht gefunden: ${params.plan_id}`, 404);
+      assertPlanNichtAbgeschlossen(plan.art, "GVP-Sortierung ändern");
+    }
     const cur = conn.db.select().from(aufgabe).where(eq(aufgabe.aufgabe_id, params.aufgabe_id)).all()[0];
     if (!cur || cur.art === "Unterricht") {
       throw new Fachfehler(`Aufgabe nicht gefunden: ${params.aufgabe_id}`, 404);
@@ -2413,11 +2773,14 @@ export function verschiebeAufgabeSortierung(
     reordered.splice(swapIdx, 0, moved!);
 
     reordered.forEach((item, i) => {
-      conn.db
-        .update(aufgabe)
-        .set({ gvp_sortierung: (i + 1) * 10, stand })
-        .where(eq(aufgabe.aufgabe_id, item.aufgabe_id))
-        .run();
+      const neueSort = (i + 1) * 10;
+      if (item.gvp_sortierung !== neueSort) {
+        conn.db
+          .update(aufgabe)
+          .set({ gvp_sortierung: neueSort, version: item.version + 1, stand })
+          .where(eq(aufgabe.aufgabe_id, item.aufgabe_id))
+          .run();
+      }
     });
 
     conn.db
@@ -2467,27 +2830,27 @@ export function speichereAufgabeEinsatz(
   if (!Number.isFinite(params.anrechnungsstunden_std) || params.anrechnungsstunden_std < 0 || params.anrechnungsstunden_std > 40) {
     throw new Fachfehler("Anrechnungsstunden müssen zwischen 0 und 40 liegen.", 400);
   }
+  pruefeKatalogWert(params.anrechnung_aus, ERLAUBTE_ANRECHNUNG_TOEPFE, "Anrechnungstopf");
+
   const rolle = params.rolle.trim() || "Leitung";
   const detail = (params.detail ?? "").trim();
   const anrCh = toCentihours(params.anrechnungsstunden_std);
   const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const stand = lokalesDatumDe();
 
   return withImmediateTransaction(conn.sqlite, () => {
     const plan = conn.db.select().from(planstand).where(eq(planstand.plan_id, params.plan_id)).all()[0];
     if (!plan) throw new Fachfehler(`Planstand nicht gefunden: ${params.plan_id}`, 404);
     assertPlanNichtAbgeschlossen(plan.art, "Aufgaben-Einsatz speichern");
 
-    const aufg = conn.db.select().from(aufgabe).where(eq(aufgabe.aufgabe_id, params.aufgabe_id)).all()[0];
-    if (!aufg || aufg.art === "Unterricht") {
-      throw new Fachfehler(`Aufgabe nicht gefunden: ${params.aufgabe_id}`, 404);
-    }
-    if (plan.art === "gültig" && aufg.fuehrende_quelle === "SVWS") {
-      throw new Fachfehler(
-        `„${aufg.bezeichnung}“ wird im gültigen Planstand im SVWS geführt. Bitte dort ändern oder im Planungsstand bearbeiten.`,
-        409,
-        "SVWS_GEFUEHRT_GESPERRT",
-      );
+    // P2-13: Person vorab prüfen (404 statt 500 Foreign-Key-Fehler)
+    const zielPerson = conn.db
+      .select({ id: person.person_id })
+      .from(person)
+      .where(eq(person.person_id, params.person_id))
+      .all()[0];
+    if (!zielPerson) {
+      throw new Fachfehler(`Person nicht gefunden: ${params.person_id}`, 404);
     }
 
     const eid = params.einsatz_id?.trim() || "";
@@ -2497,6 +2860,49 @@ export function speichereAufgabeEinsatz(
       if (alt.plan_id !== params.plan_id) {
         throw new Fachfehler("Einsatz gehört zu einem anderen Planstand.", 400);
       }
+      // P1-1: Fremde aufgabe_id darf die SVWS-Sperre nicht umgehen!
+      if (alt.aufgabe_id !== params.aufgabe_id) {
+        throw new Fachfehler(
+          "Der Einsatz gehört zu einer anderen Aufgabe als angegeben.",
+          400,
+          "EINSATZ_AUFGABE_ABWEICHEND",
+        );
+      }
+      const altAufg = conn.db.select().from(aufgabe).where(eq(aufgabe.aufgabe_id, alt.aufgabe_id)).all()[0];
+      if (!altAufg || altAufg.art === "Unterricht") {
+        throw new Fachfehler(`Aufgabe nicht gefunden: ${alt.aufgabe_id}`, 404);
+      }
+      if (plan.art === "gültig" && altAufg.fuehrende_quelle === "SVWS") {
+        throw new Fachfehler(
+          `„${altAufg.bezeichnung}“ wird im gültigen Planstand im SVWS geführt. Bitte dort ändern oder im Planungsstand bearbeiten.`,
+          409,
+          "SVWS_GEFUEHRT_GESPERRT",
+        );
+      }
+
+      // P2-13: Eindeutigkeit auch bei Update vorab prüfen (409 statt 500)
+      const dupUpdate = conn.db
+        .select({ id: einsatz.einsatz_id })
+        .from(einsatz)
+        .where(
+          and(
+            ne(einsatz.einsatz_id, eid),
+            eq(einsatz.person_id, params.person_id),
+            eq(einsatz.aufgabe_id, alt.aufgabe_id),
+            eq(einsatz.plan_id, params.plan_id),
+            eq(einsatz.rolle, rolle),
+            eq(einsatz.detail, detail),
+          ),
+        )
+        .all()[0];
+      if (dupUpdate) {
+        throw new Fachfehler(
+          "Diese Person trägt die Aufgabe in derselben Rolle und mit demselben Detail bereits in diesem Planstand.",
+          409,
+          "EINSATZ_DUPLIKAT",
+        );
+      }
+
       conn.db
         .update(einsatz)
         .set({
@@ -2526,6 +2932,21 @@ export function speichereAufgabeEinsatz(
         })
         .run();
       return { einsatz_id: eid };
+    }
+
+    const aufg = conn.db.select().from(aufgabe).where(eq(aufgabe.aufgabe_id, params.aufgabe_id)).all()[0];
+    if (!aufg || aufg.art === "Unterricht") {
+      throw new Fachfehler(`Aufgabe nicht gefunden: ${params.aufgabe_id}`, 404);
+    }
+    if (!aufg.aktiv) {
+      throw new Fachfehler(`Die Aufgabe „${aufg.bezeichnung}“ ist deaktiviert und kann nicht neu besetzt werden.`, 409, "AUFGABE_INAKTIV");
+    }
+    if (plan.art === "gültig" && aufg.fuehrende_quelle === "SVWS") {
+      throw new Fachfehler(
+        `„${aufg.bezeichnung}“ wird im gültigen Planstand im SVWS geführt. Bitte dort ändern oder im Planungsstand bearbeiten.`,
+        409,
+        "SVWS_GEFUEHRT_GESPERRT",
+      );
     }
 
     const newEid = newId("EIN");
@@ -2640,8 +3061,10 @@ export function entferneAufgabeEinsatz(
 }
 
 /**
- * Ein-Klick-Handlung „Wechsel ab Datum / ab 2. HJ“ (UI/UX 4.4):
- * Beendet den bisherigen Einsatz am Vortag und trägt die Nachfolgeperson ab dem Stichtag atomar ein.
+ * Ein-Klick-Handlung „Wechsel ab Datum / ab 2. HJ“ (UI/UX 4.4, P1-4):
+ * - Prüft Halbjahresgrenzen, verhindert Wiederverlängerung bereits beendeter Einsätze und Duplikate (409).
+ * - Beendet den bisherigen Einsatz am Vortag und trägt die Nachfolgeperson ab dem Stichtag atomar ein.
+ * - Zieht das Partner-Halbjahr konsistent nach (Wechsel im 1. HJ aktualisiert das 2. HJ; Wechsel ab 2. HJ bereinigt die Vorgänger-Zeile im 2. HJ).
  */
 export function wechselAufgabeEinsatzAbDatum(
   conn: FachwerkConnection,
@@ -2651,12 +3074,12 @@ export function wechselAufgabeEinsatzAbDatum(
     ab_datum: string;
     benutzer_kennung: string;
   },
-): { beendet_einsatz_id: string; neuer_einsatz_id: string } {
+): { beendet_einsatz_id: string; neuer_einsatz_id: string; partner_nachgezogen: boolean } {
   if (!istGueltigesIsoDatum(params.ab_datum)) {
     throw new Fachfehler(`Ungültiges Wechseldatum: „${params.ab_datum}“.`, 400);
   }
   const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const stand = lokalesDatumDe();
 
   return withImmediateTransaction(conn.sqlite, () => {
     const alt = conn.db.select().from(einsatz).where(eq(einsatz.einsatz_id, params.einsatz_id)).all()[0];
@@ -2664,32 +3087,125 @@ export function wechselAufgabeEinsatzAbDatum(
     if (alt.person_id === params.nachfolge_person_id) {
       throw new Fachfehler("Nachfolgeperson muss sich von der bisherigen Person unterscheiden.", 400);
     }
+
+    const nachfolger = conn.db
+      .select({ id: person.person_id })
+      .from(person)
+      .where(eq(person.person_id, params.nachfolge_person_id))
+      .all()[0];
+    if (!nachfolger) {
+      throw new Fachfehler(`Nachfolgeperson nicht gefunden: ${params.nachfolge_person_id}`, 404);
+    }
+
     const plan = conn.db.select().from(planstand).where(eq(planstand.plan_id, alt.plan_id)).all()[0];
     if (!plan) throw new Fachfehler(`Planstand nicht gefunden: ${alt.plan_id}`, 404);
     assertPlanNichtAbgeschlossen(plan.art, "Unterjähriger Aufgabenwechsel");
 
     const aufg = conn.db.select().from(aufgabe).where(eq(aufgabe.aufgabe_id, alt.aufgabe_id)).all()[0];
-    if (plan.art === "gültig" && aufg?.fuehrende_quelle === "SVWS") {
+    if (!aufg || aufg.art === "Unterricht") {
+      throw new Fachfehler(`Aufgabe nicht gefunden: ${alt.aufgabe_id}`, 404);
+    }
+    if (plan.art === "gültig" && aufg.fuehrende_quelle === "SVWS") {
       throw new Fachfehler("SVWS-geführte Aufgaben im gültigen Plan bitte im SVWS umbesetzen.", 409, "SVWS_GEFUEHRT_GESPERRT");
     }
 
+    const partner = plan.partner_plan_id
+      ? (conn.db.select().from(planstand).where(eq(planstand.plan_id, plan.partner_plan_id)).all()[0] ?? null)
+      : null;
+
+    // P1-4: Bereits beendeter Einsatz darf nicht nochmals gewechselt / verlängert werden
+    const alleEinsaetzeAufgabe = conn.db
+      .select()
+      .from(einsatz)
+      .where(eq(einsatz.aufgabe_id, alt.aufgabe_id))
+      .all();
+    if (alt.endet_am && hatEinsatzNachfolge(alleEinsaetzeAufgabe, alt, plan.partner_plan_id)) {
+      throw new Fachfehler(
+        `Für diesen Einsatz wurde bereits ein Wechsel zum ${addDaysIso(alt.endet_am, 1)} durchgeführt.`,
+        409,
+        "WECHSEL_BEREITS_ERFOLGT",
+      );
+    }
+    if (alt.endet_am && params.ab_datum > alt.endet_am) {
+      throw new Fachfehler(
+        `Der bisherige Einsatz endet bereits am ${alt.endet_am} und kann nicht erst ab ${params.ab_datum} gewechselt werden.`,
+        400,
+        "EINSATZ_BEREITS_BEENDET",
+      );
+    }
+
+    // P1-4: Datum strikt gegen Halbjahresgrenzen (aktueller Plan oder Partner-Halbjahr) prüfen
+    const imAktuellenPlan = params.ab_datum >= plan.gilt_ab && params.ab_datum <= plan.gilt_bis;
+    const imPartnerPlan =
+      partner !== null &&
+      partner.gilt_ab > plan.gilt_bis &&
+      params.ab_datum >= partner.gilt_ab &&
+      params.ab_datum <= partner.gilt_bis;
+
+    if (!imAktuellenPlan && !imPartnerPlan) {
+      const bereichText = partner && partner.gilt_ab > plan.gilt_bis
+        ? `${plan.gilt_ab} bis ${partner.gilt_bis}`
+        : `${plan.gilt_ab} bis ${plan.gilt_bis}`;
+      throw new Fachfehler(
+        `Wechseldatum (${params.ab_datum}) liegt außerhalb des gültigen Zeitraums (${bereichText}).`,
+        400,
+        "WECHSELDATUM_AUSSERHALB_HALBJAHR",
+      );
+    }
+
+    if (imPartnerPlan && partner) {
+      assertPlanNichtAbgeschlossen(partner.art, "Aufgabenwechsel ins Partner-Halbjahr");
+      if (partner.art === "gültig" && aufg.fuehrende_quelle === "SVWS") {
+        throw new Fachfehler(
+          "SVWS-geführte Aufgaben im gültigen Partner-Halbjahr bitte im SVWS umbesetzen.",
+          409,
+          "SVWS_GEFUEHRT_GESPERRT",
+        );
+      }
+    }
+
+    const zielPlanId = imPartnerPlan && partner ? partner.plan_id : alt.plan_id;
     const vortag = addDaysIso(params.ab_datum, -1);
+    const effektivBeginn = alt.beginnt_am ?? plan.gilt_ab;
+
+    if (imAktuellenPlan && params.ab_datum <= effektivBeginn) {
+      throw new Fachfehler(
+        `Am ersten Geltungstag (${effektivBeginn}) ist kein unterjähriger Wechsel möglich – bitte den bestehenden Einsatz direkt umbesetzen.`,
+        400,
+        "WECHSELDATUM_ZU_FRUEH",
+      );
+    }
     if (alt.beginnt_am && vortag < alt.beginnt_am) {
       throw new Fachfehler(`Wechseldatum (${params.ab_datum}) liegt vor Beginn des bisherigen Einsatzes (${alt.beginnt_am}).`, 400);
     }
 
-    // Liegt ab_datum im Partner-Halbjahr? Falls ja, dort anlegen; sonst im selben Planstand.
-    let zielPlanId = alt.plan_id;
-    if (plan.partner_plan_id && params.ab_datum > plan.gilt_bis) {
-      const partner = conn.db.select().from(planstand).where(eq(planstand.plan_id, plan.partner_plan_id)).all()[0];
-      if (partner && partner.art !== "abgeschlossen" && params.ab_datum >= partner.gilt_ab && params.ab_datum <= partner.gilt_bis) {
-        zielPlanId = partner.plan_id;
-      }
+    // P1-4: Eindeutigkeit auf ux_einsatz_fachlich vorab prüfen -> 409 statt 500
+    const dup = conn.db
+      .select({ id: einsatz.einsatz_id })
+      .from(einsatz)
+      .where(
+        and(
+          eq(einsatz.person_id, params.nachfolge_person_id),
+          eq(einsatz.aufgabe_id, alt.aufgabe_id),
+          eq(einsatz.plan_id, zielPlanId),
+          eq(einsatz.rolle, alt.rolle),
+          eq(einsatz.detail, alt.detail),
+        ),
+      )
+      .all()[0];
+    if (dup) {
+      throw new Fachfehler(
+        "Die Nachfolgeperson trägt diese Aufgabe in derselben Rolle und mit demselben Detail bereits in diesem Halbjahr.",
+        409,
+        "EINSATZ_DUPLIKAT",
+      );
     }
 
+    // Bisherigen Einsatz beenden (im 1. HJ höchstens bis plan.gilt_bis)
+    const neuesAltEnde = imPartnerPlan && vortag > plan.gilt_bis ? plan.gilt_bis : vortag;
     conn.db
       .update(einsatz)
-      .set({ endet_am: vortag, stand })
+      .set({ endet_am: neuesAltEnde, stand })
       .where(eq(einsatz.einsatz_id, alt.einsatz_id))
       .run();
 
@@ -2715,6 +3231,69 @@ export function wechselAufgabeEinsatzAbDatum(
       })
       .run();
 
+    // P1-4: Partner-Halbjahr konsistent nachziehen
+    let partnerNachgezogen = false;
+    if (
+      partner &&
+      partner.gilt_ab > plan.gilt_bis &&
+      partner.art !== "abgeschlossen" &&
+      partner.art !== "Variante" &&
+      !(partner.art === "gültig" && aufg.fuehrende_quelle === "SVWS")
+    ) {
+      const partnerAlt = conn.db
+        .select()
+        .from(einsatz)
+        .where(
+          and(
+            eq(einsatz.plan_id, partner.plan_id),
+            eq(einsatz.aufgabe_id, alt.aufgabe_id),
+            eq(einsatz.person_id, alt.person_id),
+            eq(einsatz.rolle, alt.rolle),
+            eq(einsatz.detail, alt.detail),
+          ),
+        )
+        .all()[0];
+
+      if (imPartnerPlan) {
+        // Wechsel direkt ins 2. HJ: ggf. übernommene Vorgängerzeile im 2. HJ bereinigen
+        if (partnerAlt) {
+          if (params.ab_datum <= (partnerAlt.beginnt_am ?? partner.gilt_ab)) {
+            conn.db.delete(einsatz).where(eq(einsatz.einsatz_id, partnerAlt.einsatz_id)).run();
+          } else {
+            conn.db
+              .update(einsatz)
+              .set({ endet_am: vortag, stand })
+              .where(eq(einsatz.einsatz_id, partnerAlt.einsatz_id))
+              .run();
+          }
+          partnerNachgezogen = true;
+        }
+      } else if (partnerAlt) {
+        // Wechsel im 1. HJ: falls Vorgänger auch im 2. HJ steht und Nachfolger dort noch nicht existiert -> im 2. HJ auf Nachfolger umstellen
+        const partnerNeuExistiert = conn.db
+          .select({ id: einsatz.einsatz_id })
+          .from(einsatz)
+          .where(
+            and(
+              eq(einsatz.plan_id, partner.plan_id),
+              eq(einsatz.aufgabe_id, alt.aufgabe_id),
+              eq(einsatz.person_id, params.nachfolge_person_id),
+              eq(einsatz.rolle, alt.rolle),
+              eq(einsatz.detail, alt.detail),
+            ),
+          )
+          .all()[0];
+        if (!partnerNeuExistiert) {
+          conn.db
+            .update(einsatz)
+            .set({ person_id: params.nachfolge_person_id, stand })
+            .where(eq(einsatz.einsatz_id, partnerAlt.einsatz_id))
+            .run();
+          partnerNachgezogen = true;
+        }
+      }
+    }
+
     conn.db
       .insert(aenderungsprotokoll)
       .values({
@@ -2724,17 +3303,18 @@ export function wechselAufgabeEinsatzAbDatum(
         tabelle: "einsatz",
         datensatz_id: neuerId,
         aktion: "aufgabe_wechsel_ab_datum",
-        alt_wert_json: JSON.stringify({ einsatz_id: alt.einsatz_id, person_id: alt.person_id, endet_am: vortag }),
+        alt_wert_json: JSON.stringify({ einsatz_id: alt.einsatz_id, person_id: alt.person_id, endet_am: neuesAltEnde }),
         neu_wert_json: JSON.stringify({
           einsatz_id: neuerId,
           plan_id: zielPlanId,
           person_id: params.nachfolge_person_id,
           beginnt_am: params.ab_datum,
+          partner_nachgezogen: partnerNachgezogen,
         }),
       })
       .run();
 
-    return { beendet_einsatz_id: alt.einsatz_id, neuer_einsatz_id: neuerId };
+    return { beendet_einsatz_id: alt.einsatz_id, neuer_einsatz_id: neuerId, partner_nachgezogen: partnerNachgezogen };
   });
 }
 
@@ -2762,12 +3342,17 @@ export function speichereBesetzungsvorgang(
     }
   }
   const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const stand = lokalesDatumDe();
 
   return withImmediateTransaction(conn.sqlite, () => {
     const plan = conn.db.select().from(planstand).where(eq(planstand.plan_id, params.plan_id)).all()[0];
     if (!plan) throw new Fachfehler(`Planstand nicht gefunden: ${params.plan_id}`, 404);
     assertPlanNichtAbgeschlossen(plan.art, "Besetzungsvorgang");
+
+    const aufg = conn.db.select().from(aufgabe).where(eq(aufgabe.aufgabe_id, params.aufgabe_id)).all()[0];
+    if (!aufg || aufg.art === "Unterricht") {
+      throw new Fachfehler(`Aufgabe nicht gefunden: ${params.aufgabe_id}`, 404);
+    }
 
     const alt = conn.db
       .select()
@@ -2778,6 +3363,19 @@ export function speichereBesetzungsvorgang(
     if (params.status === "entfernen") {
       if (alt) {
         conn.db.delete(besetzungsvorgang).where(eq(besetzungsvorgang.vorgang_id, alt.vorgang_id)).run();
+        conn.db
+          .insert(aenderungsprotokoll)
+          .values({
+            log_id: newId("LOG"),
+            zeitpunkt: jetzt,
+            benutzer_kennung: params.benutzer_kennung,
+            tabelle: "besetzungsvorgang",
+            datensatz_id: alt.vorgang_id,
+            aktion: "besetzungsvorgang_entfernt",
+            alt_wert_json: JSON.stringify({ status: alt.status, aufgabe_id: params.aufgabe_id }),
+            neu_wert_json: null,
+          })
+          .run();
       }
       return { ok: true };
     }
@@ -2964,6 +3562,23 @@ export function erstelleAufgabeAusPruefliste(
   if (!eintrag) {
     throw new Fachfehler(`Unbekannter Prüflisten-Schlüssel: ${params.schluessel}`, 404);
   }
+  // P2-7: Prüfen, ob bereits eine passende aktive Aufgabe existiert (Duplikatschutz)
+  const vorhandene = conn.db
+    .select()
+    .from(aufgabe)
+    .all()
+    .filter((a) => a.art !== "Unterricht" && a.aktiv);
+  const bereitsVorhanden = vorhandene.find((a) => {
+    const hay = `${a.bezeichnung} ${a.fundstelle ?? ""} ${a.art} ${a.aufgabenbeschreibung ?? ""}`.toLowerCase();
+    return eintrag.suchmuster.some((m) => hay.includes(m.toLowerCase()));
+  });
+  if (bereitsVorhanden) {
+    throw new Fachfehler(
+      `Für „${eintrag.bezeichnung}“ existiert bereits eine aktive Aufgabe („${bereitsVorhanden.bezeichnung}“).`,
+      409,
+      "PRUEFLISTE_BEREITS_VORHANDEN",
+    );
+  }
   const res = speichereAufgabe(conn, {
     plan_id: params.plan_id,
     benutzer_kennung: params.benutzer_kennung,
@@ -3000,6 +3615,37 @@ export interface GvpTabellenZeileGeparst {
   fehler: string | null;
 }
 
+/** Parst eine einzelne CSV/TSV-Zeile mit Unterstützung für Anführungszeichen und ""-Escaping (P2-9). */
+function parseTrennZeile(line: string, sep: string): string[] {
+  const cols: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"' && cur.trim() === "") {
+      inQuotes = true;
+    } else if (ch === sep) {
+      cols.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cols.push(cur.trim());
+  return cols;
+}
+
 /**
  * Parst eingefügten Tabellen-Text (Tab- oder Semikolon-getrennt aus Excel/Calc/Word) für den
  * GVP-Schnelleinstieg (UI/UX-Konzept 4.7: Bezeichnung, Bereich, Kürzel, Rolle, Anrechnung, [Topf], [Herkunft], [Fundstelle]).
@@ -3018,7 +3664,7 @@ export function parseGvpTabellenText(rawText: string): GvpTabellenZeileGeparst[]
   const out: GvpTabellenZeileGeparst[] = [];
   lines.forEach((line, idx) => {
     const sep = line.includes("\t") ? "\t" : ";";
-    const cols = line.split(sep).map((c) => c.trim().replace(/^"|"$/g, ""));
+    const cols = parseTrennZeile(line, sep);
     // Kopfzeile überspringen
     if (idx === 0 && cols[0]?.toLowerCase() === "bezeichnung") return;
 
@@ -3026,15 +3672,32 @@ export function parseGvpTabellenText(rawText: string): GvpTabellenZeileGeparst[]
     const bereich = cols[1] || "2 Schulspezifische Schwerpunkte";
     const kuerzel = (cols[2] ?? "").toUpperCase();
     const rolle = cols[3] || "Leitung";
-    const rawAnr = (cols[4] ?? "0").replace(",", ".");
-    const anr = rawAnr ? Number.parseFloat(rawAnr) : 0;
+    const rawAnrInput = (cols[4] ?? "").trim();
+    const rawAnr = rawAnrInput.replace(",", ".");
+    // P2-9: Strikte Zahlenprüfung statt nachsichtigem parseFloat („2 Std“ wird abgelehnt!)
+    let anr = 0;
+    let anrGueltig = true;
+    if (rawAnr !== "") {
+      if (!/^\d+(?:\.\d{1,2})?$/.test(rawAnr)) {
+        anrGueltig = false;
+      } else {
+        anr = Number(rawAnr);
+      }
+    }
     const topf = cols[5] || (anr > 0 ? "Anrechnungsstunden der Schule" : null);
     const herkunft = cols[6] || "Organisation";
     const fundstelle = cols[7] || null;
 
     let fehler: string | null = null;
     if (!bezeichnung) fehler = "Bezeichnung fehlt.";
-    else if (!Number.isFinite(anr) || anr < 0 || anr > 40) fehler = `Ungültige Anrechnung: „${cols[4]}“.`;
+    else if (bezeichnung.length > 200) fehler = "Bezeichnung darf höchstens 200 Zeichen haben.";
+    else if (!GVP_BEREICHE.includes(bereich as (typeof GVP_BEREICHE)[number]))
+      fehler = `Unbekannter GVP-Bereich: „${bereich}“.`;
+    else if (!anrGueltig || !Number.isFinite(anr) || anr < 0 || anr > 40)
+      fehler = `Ungültige Anrechnung: „${cols[4]}“. Bitte Dezimalzahl zwischen 0 und 40 angeben.`;
+    else if (topf && !ERLAUBTE_ANRECHNUNG_TOEPFE.has(topf)) fehler = `Unbekannter Anrechnungstopf: „${topf}“.`;
+    else if (!HERKUNFT_ARTEN.includes(herkunft as (typeof HERKUNFT_ARTEN)[number]))
+      fehler = `Unbekannte Herkunft: „${herkunft}“.`;
     else if (herkunft === "Rechtspflicht" && !fundstelle) fehler = "Bei Rechtspflicht fehlt die Fundstelle.";
 
     out.push({
@@ -3043,7 +3706,7 @@ export function parseGvpTabellenText(rawText: string): GvpTabellenZeileGeparst[]
       bereich,
       kuerzel,
       rolle,
-      anrechnung_std: Number.isFinite(anr) ? anr : 0,
+      anrechnung_std: anrGueltig && Number.isFinite(anr) ? anr : 0,
       topf,
       herkunft,
       fundstelle,
@@ -3073,7 +3736,7 @@ export function importiereGvpTabelle(
   }
 
   const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const stand = lokalesDatumDe();
 
   return withImmediateTransaction(conn.sqlite, () => {
     const plan = conn.db.select().from(planstand).where(eq(planstand.plan_id, params.plan_id)).all()[0];
@@ -3086,7 +3749,23 @@ export function importiereGvpTabelle(
     }>;
     const personByKrz = new Map(allePersonen.map((p) => [p.k, p.person_id]));
     const alleAufgaben = conn.db.select().from(aufgabe).all();
-    const aufgabeByName = new Map(alleAufgaben.map((a) => [a.bezeichnung.trim().toLowerCase(), a]));
+    // P1-2: Unterrichtsaufgaben strikt aus dem GVP-Matching heraushalten!
+    const unterrichtNamen = new Set(
+      alleAufgaben.filter((a) => a.art === "Unterricht").map((a) => a.bezeichnung.trim().toLowerCase()),
+    );
+    const aufgabeByName = new Map(
+      alleAufgaben
+        .filter((a) => a.art !== "Unterricht")
+        .map((a) => [a.bezeichnung.trim().toLowerCase(), a]),
+    );
+
+    // P2-9: Bereichs-Maximum der Sortierung ermitteln statt fixer Basis 100
+    const maxSortByBereich = new Map<string, number>();
+    for (const a of alleAufgaben) {
+      if (a.art === "Unterricht" || !a.gvp_bereich) continue;
+      const prev = maxSortByBereich.get(a.gvp_bereich) ?? 0;
+      if ((a.gvp_sortierung ?? 0) > prev) maxSortByBereich.set(a.gvp_bereich, a.gvp_sortierung ?? 0);
+    }
 
     let aufgabenAngelegt = 0;
     let einsaetzeAngelegt = 0;
@@ -3095,8 +3774,33 @@ export function importiereGvpTabelle(
     for (const z of zeilen) {
       const key = z.bezeichnung.trim().toLowerCase();
       let existing = aufgabeByName.get(key);
-      if (!existing) {
+      if (!existing && unterrichtNamen.has(key)) {
+        throw new Fachfehler(
+          `Zeile ${z.zeilennummer}: „${z.bezeichnung}“ bezeichnet eine Unterrichtsaufgabe und darf nicht über das GVP-Tabellen-Einfügen besetzt werden.`,
+          400,
+          "UNTERRICHT_NICHT_IM_GVP",
+        );
+      }
+      if (existing) {
+        // P1-2: Deaktivierte Aufgaben und SVWS-geführte Aufgaben im gültigen Plan schützen
+        if (!existing.aktiv) {
+          throw new Fachfehler(
+            `Zeile ${z.zeilennummer}: Die Aufgabe „${existing.bezeichnung}“ ist deaktiviert und kann nicht über Tabellen-Einfügen besetzt werden.`,
+            409,
+            "AUFGABE_INAKTIV",
+          );
+        }
+        if (plan.art === "gültig" && existing.fuehrende_quelle === "SVWS") {
+          throw new Fachfehler(
+            `Zeile ${z.zeilennummer}: „${existing.bezeichnung}“ wird im gültigen Planstand im SVWS geführt und ist gesperrt.`,
+            409,
+            "SVWS_GEFUEHRT_GESPERRT",
+          );
+        }
+      } else {
         const aid = newId("A_GVP");
+        const nextSort = (maxSortByBereich.get(z.bereich) ?? 0) + 10;
+        maxSortByBereich.set(z.bereich, nextSort);
         conn.db
           .insert(aufgabe)
           .values({
@@ -3105,7 +3809,7 @@ export function importiereGvpTabelle(
             art: z.herkunft === "Rechtspflicht" ? "Beauftragung mit Rechtspflicht" : "organisatorische Sonderaufgabe",
             funktionsart: "dauerhaft übertragen",
             gvp_bereich: z.bereich,
-            gvp_sortierung: 100 + aufgabenAngelegt * 10,
+            gvp_sortierung: nextSort,
             fundstelle: z.fundstelle,
             besetzung_durch: "Schulleitung",
             fuehrende_quelle: "Werkzeug",
@@ -3202,7 +3906,7 @@ export function importiereGvpTabelle(
 
 /**
  * Hält eine unveränderliche GVP-Fassung (`gvp_fassung`) fest – mit automatischem VACUUM-INTO-Vorab-Backup
- * (umsetzungsplan.md 6.1) und Protokollierung.
+ * (umsetzungsplan.md 6.1), Duplikatprüfung vor dem Backup (P1-10) und Protokollierung.
  */
 export function erstelleGvpFassung(
   conn: FachwerkConnection,
@@ -3225,8 +3929,22 @@ export function erstelleGvpFassung(
     throw new Fachfehler("GVP-Fassungen werden nur auf dem Hauptplan festgehalten, nicht in einer Variante.", 400);
   }
 
+  // P1-10: Doppelte Versionsnummer VOR dem Backup abweisen (409)
+  const dupVersion = conn.db
+    .select({ id: gvp_fassung.fassung_id })
+    .from(gvp_fassung)
+    .where(and(eq(gvp_fassung.plan_id, params.plan_id), eq(gvp_fassung.versionsnummer, version)))
+    .all()[0];
+  if (dupVersion) {
+    throw new Fachfehler(
+      `Die GVP-Fassung „${version}“ existiert für Planstand ${params.plan_id} bereits. Bitte eine neue Versionsnummer vergeben.`,
+      409,
+      "GVP_VERSION_DOPPELT",
+    );
+  }
+
   const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const stand = lokalesDatumDe();
   const snapshot = baueGvpFassungAbzug(abzug, params.plan_id, version, stand);
 
   let backupName: string | null = null;
@@ -3239,6 +3957,19 @@ export function erstelleGvpFassung(
 
   const fassungId = newId("GVP");
   withImmediateTransaction(conn.sqlite, () => {
+    const dupInTx = conn.db
+      .select({ id: gvp_fassung.fassung_id })
+      .from(gvp_fassung)
+      .where(and(eq(gvp_fassung.plan_id, params.plan_id), eq(gvp_fassung.versionsnummer, version)))
+      .all()[0];
+    if (dupInTx) {
+      throw new Fachfehler(
+        `Die GVP-Fassung „${version}“ existiert für Planstand ${params.plan_id} bereits.`,
+        409,
+        "GVP_VERSION_DOPPELT",
+      );
+    }
+
     conn.db
       .insert(gvp_fassung)
       .values({
@@ -3246,6 +3977,7 @@ export function erstelleGvpFassung(
         plan_id: params.plan_id,
         versionsnummer: version,
         stand,
+        erstellt_am: jetzt,
         abzug_json: JSON.stringify(snapshot),
         geprueft_am: null,
         benehmen_am: null,
@@ -3301,14 +4033,17 @@ export function aktualisiereGvpFassungNachweise(
     const alt = conn.db.select().from(gvp_fassung).where(eq(gvp_fassung.fassung_id, params.fassung_id)).all()[0];
     if (!alt) throw new Fachfehler(`GVP-Fassung nicht gefunden: ${params.fassung_id}`, 404);
 
+    const neuAktenzeichen = params.aktenzeichen?.trim() || null;
+    const neuBemerkung = params.bemerkung?.trim() || null;
+
     conn.db
       .update(gvp_fassung)
       .set({
         geprueft_am: params.geprueft_am,
         benehmen_am: params.benehmen_am,
         genehmigung_am: params.genehmigung_am,
-        aktenzeichen: params.aktenzeichen?.trim() || null,
-        bemerkung: params.bemerkung?.trim() || null,
+        aktenzeichen: neuAktenzeichen,
+        bemerkung: neuBemerkung,
       })
       .where(eq(gvp_fassung.fassung_id, params.fassung_id))
       .run();
@@ -3327,12 +4062,14 @@ export function aktualisiereGvpFassungNachweise(
           benehmen_am: alt.benehmen_am,
           genehmigung_am: alt.genehmigung_am,
           aktenzeichen: alt.aktenzeichen,
+          bemerkung: alt.bemerkung,
         }),
         neu_wert_json: JSON.stringify({
           geprueft_am: params.geprueft_am,
           benehmen_am: params.benehmen_am,
           genehmigung_am: params.genehmigung_am,
-          aktenzeichen: params.aktenzeichen?.trim() || null,
+          aktenzeichen: neuAktenzeichen,
+          bemerkung: neuBemerkung,
         }),
       })
       .run();
@@ -3350,7 +4087,7 @@ export function aktualisiereSchuleEinstellungen(
   },
 ): { ok: boolean } {
   const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const stand = lokalesDatumDe();
   return withImmediateTransaction(conn.sqlite, () => {
     const alt = conn.db.select().from(schule_einstellung).limit(1).all()[0];
     const nextGvpAnr = params.gvp_anrechnung_kollegium ?? alt?.gvp_anrechnung_kollegium ?? false;
@@ -3383,8 +4120,14 @@ export function aktualisiereSchuleEinstellungen(
         tabelle: "schule_einstellung",
         datensatz_id: "1",
         aktion: "schule_einstellung_aktualisiert",
-        alt_wert_json: JSON.stringify({ gvp_anrechnung_kollegium: alt?.gvp_anrechnung_kollegium ?? false }),
-        neu_wert_json: JSON.stringify({ gvp_anrechnung_kollegium: nextGvpAnr }),
+        alt_wert_json: JSON.stringify({
+          gvp_anrechnung_kollegium: alt?.gvp_anrechnung_kollegium ?? false,
+          schulname: alt?.schulname ?? null,
+        }),
+        neu_wert_json: JSON.stringify({
+          gvp_anrechnung_kollegium: nextGvpAnr,
+          schulname: nextName,
+        }),
       })
       .run();
 
