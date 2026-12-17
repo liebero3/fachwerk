@@ -179,6 +179,54 @@ export interface VarianteAenderungRec {
   payload_json: string;
 }
 
+export interface PrognoseszenarioRec {
+  szenario_id: string;
+  bezeichnung: string;
+  beschreibung: string | null;
+  ist_standard: boolean;
+  kurs_max_gk: number;
+  kurs_max_lk: number;
+}
+
+export interface EingangsprognoseRec {
+  szenario_id: string;
+  schuljahr: string;
+  zuege: number;
+  schuelerzahl: number;
+  grundlage: string;
+}
+
+export interface UebergangsannahmeRec {
+  szenario_id: string;
+  ziel_jahrgang: string;
+  verbleib_faktor: number;
+  zuzug_extern: number;
+  grundlage: string;
+}
+
+export interface ImportEntwurfRec {
+  entwurf_id: string;
+  modus: string;
+  ziel_plan_id: string;
+  status: string;
+  erstellt_am: string;
+  aktualisiert_am: string;
+}
+
+export interface SchuleEinstellungRec {
+  schulnummer: string;
+  schulname: string;
+  schulform: string;
+  geburtsdatum_abgang: boolean;
+  probezeit_hinweis: boolean;
+  selbstauskunft_aktiv: boolean;
+  gvp_anrechnung_kollegium: boolean;
+  saldo_toleranz_ch: Centihours;
+  saldo_blocker_ch: Centihours;
+  uebungsdaten_aktiv: boolean;
+  stand: string;
+}
+
 export interface PlanAbzug {
   planstaende: PlanstandRec[];
   faecher: FachRec[];
@@ -196,6 +244,11 @@ export interface PlanAbzug {
   zuteilungen: ZuteilungRec[];
   wuensche: WunschRec[];
   variante_aenderungen: VarianteAenderungRec[];
+  prognoseszenarien?: PrognoseszenarioRec[];
+  eingangsprognosen?: EingangsprognoseRec[];
+  uebergangsannahmen?: UebergangsannahmeRec[];
+  import_entwuerfe?: ImportEntwurfRec[];
+  schule_einstellung?: SchuleEinstellungRec | null;
 }
 
 export interface WirksameZuteilung {
@@ -247,7 +300,215 @@ export interface KollegiumZeile {
   einsatz_je_fach: Array<{ kuerzel: string; stunden_ch: Centihours }>;
   befristet_bis: string | null;
   abgang_voraussichtlich: string | null;
+  abgang_art: string | null;
   abgang_sicherheit: string | null;
+  wechsel_im_halbjahr: boolean;
+  wechsel_hinweis: string | null;
+}
+
+export interface StundentafelVorschlagZeile {
+  aufgabe_id: string;
+  fach_id: string;
+  fach_kuerzel: string;
+  fach_bezeichnung: string;
+  jahrgang: string;
+  vorgeschlagen_ch: Centihours;
+  halbjahre: "beide" | "nur das erste" | "nur das zweite";
+  stichprobe_klassen: number;
+  uneinheitlich: boolean;
+  beobachtete_werte_ch: Centihours[];
+  bestehend_ch: Centihours | null;
+  bestehend_halbjahre: string | null;
+}
+
+export interface LagebildFristEintrag {
+  id: string;
+  datum: string;
+  kategorie: "befristung" | "abgang" | "wechsel_im_halbjahr" | "nachweis";
+  dringlichkeit: "hoch" | "mittel" | "info";
+  titel: string;
+  detail: string;
+  href: string;
+}
+
+export interface LagebildChecklistenSchritt {
+  nummer: number;
+  titel: string;
+  beschreibung: string;
+  erledigt: boolean;
+  href: string;
+  aktion_label: string;
+  spaetere_stufe?: boolean;
+}
+
+export interface LagebildDaten {
+  planstand: PlanstandRec | null;
+  ist_leer: boolean;
+  checkliste: LagebildChecklistenSchritt[];
+  offene_vorgaenge: Array<{
+    id: string;
+    typ: "import_entwurf" | "variante";
+    titel: string;
+    detail: string;
+    href: string;
+  }>;
+  fristen: LagebildFristEintrag[];
+  fachampel: FachbilanzZeile[];
+  kennzahlen: {
+    lehrkraefte_aktiv: number;
+    nichtlehrend_aktiv: number;
+    platzhalter_aktiv: number;
+    unterrichtssoll_ch: Centihours;
+    unterricht_ist_ch: Centihours;
+    faecher_kritisch: number;
+    faecher_hinweis: number;
+    faecher_ok: number;
+    fachfremd_ch: Centihours;
+    unbesetzt_ch: Centihours;
+    wechsel_im_halbjahr: number;
+    befristungen_offen: number;
+  };
+}
+
+export interface PersonenblattDaten {
+  person: {
+    person_id: string;
+    kuerzel: string;
+    name: string;
+    vorname: string;
+    personalgruppe: string;
+    dienstherr: string;
+    status: string | null;
+    amt: string | null;
+    befristet_bis: string | null;
+    abgang_voraussichtlich: string | null;
+    abgang_art: string | null;
+    abgang_sicherheit: string | null;
+    ist_platzhalter: boolean;
+  };
+  planstand: PlanstandRec;
+  kapazitaeten: KapazitaetRec[];
+  kopfrechnung: {
+    einheit: string;
+    umfang_ch: Centihours;
+    ermaessigung_ch: Centihours;
+    abwesenheit_ch: Centihours;
+    andere_schule_ch: Centihours;
+    mehrleistung_ch: Centihours;
+    verfuegbar_ch: Centihours;
+    anrechnung_ch: Centihours;
+    unterrichtssoll_ch: Centihours;
+    unterricht_ist_ch: Centihours;
+    doppelbesetzung_ch: Centihours;
+    saldo_ch: Centihours;
+  } | null;
+  wechsel_im_halbjahr: boolean;
+  wechsel_hinweis: string | null;
+  unterricht: Array<{
+    lerngruppe_id: string;
+    bezeichnung: string;
+    jahrgang: string;
+    kursart: string;
+    fach_kuerzel: string;
+    fach_bezeichnung: string;
+    stufe: string;
+    wochenstunden_ch: Centihours;
+    deputat_stunden_ch: Centihours;
+    doppelbesetzung: boolean;
+    ebene: string;
+    gilt_in: string;
+    gilt_ab: string;
+    gilt_bis: string;
+    rang: QualifikationsRang;
+    wirksam_zum_beginn: boolean;
+  }>;
+  aufgaben: Array<{
+    einsatz_id: string;
+    aufgabe_id: string;
+    bezeichnung: string;
+    art: string;
+    gvp_bereich: string | null;
+    rolle: string;
+    detail: string;
+    anrechnungsstunden_ch: Centihours;
+    anrechnung_aus: string | null;
+    beginnt_am: string | null;
+    endet_am: string | null;
+  }>;
+  qualifikationen: Array<{
+    qualifikation_id: string;
+    bezeichnung: string;
+    art: string;
+    fach_kuerzel: string | null;
+    stufe: string | null;
+    nachweis: string;
+    gueltig_bis: string | null;
+    status: "ok" | "bald_ablaufend" | "abgelaufen";
+  }>;
+  geschichte: Array<{
+    plan_id: string;
+    halbjahr: string;
+    art: string;
+    unterricht_ist_ch: Centihours;
+    einsatz_je_fach: Array<{ kuerzel: string; stunden_ch: Centihours }>;
+    aufgaben: Array<{ bezeichnung: string; rolle: string; anrechnungsstunden_ch: Centihours }>;
+  }>;
+}
+
+export interface FachDetailPersonEinsatz {
+  person_id: string;
+  kuerzel: string;
+  name: string;
+  vorname: string;
+  ist_platzhalter: boolean;
+  stunden_fach_ch: Centihours;
+  stunden_sek1_ch: Centihours;
+  stunden_sek2_ch: Centihours;
+  unterrichtssoll_ch: Centihours;
+  unterricht_ist_gesamt_ch: Centihours;
+  saldo_ch: Centihours;
+  rang_sek1: QualifikationsRang | null;
+  rang_sek2: QualifikationsRang | null;
+  andere_faecher: Array<{ kuerzel: string; stunden_ch: Centihours }>;
+  lerngruppen: Array<{
+    lerngruppe_id: string;
+    bezeichnung: string;
+    jahrgang: string;
+    stufe: string;
+    stunden_ch: Centihours;
+    rang: QualifikationsRang;
+  }>;
+  abgang_voraussichtlich: string | null;
+  abgang_sicherheit: string | null;
+}
+
+export interface FachDetailDaten {
+  fach: FachRec;
+  stufen: FachbilanzZeile[];
+  gesamt_soll_ch: Centihours;
+  gesamt_ist_ch: Centihours;
+  gesamt_lehrbefaehigung_ch: Centihours;
+  gesamt_unterrichtserlaubnis_ch: Centihours;
+  gesamt_unterrichtspraxis_ch: Centihours;
+  gesamt_fachfremd_ch: Centihours;
+  gesamt_unbesetzt_ch: Centihours;
+  potenzial_sek1_ch: Centihours;
+  potenzial_sek2_ch: Centihours;
+  eingesetzt: FachDetailPersonEinsatz[];
+  zusaetzlich_qualifiziert: Array<{
+    person_id: string;
+    kuerzel: string;
+    name: string;
+    vorname: string;
+    rang_sek1: QualifikationsRang | null;
+    rang_sek2: QualifikationsRang | null;
+    unterrichtssoll_ch: Centihours;
+    unterricht_ist_gesamt_ch: Centihours;
+    saldo_ch: Centihours;
+    andere_faecher: Array<{ kuerzel: string; stunden_ch: Centihours }>;
+    abgang_voraussichtlich: string | null;
+    abgang_sicherheit: string | null;
+  }>;
 }
 
 export interface UvKonflikt {

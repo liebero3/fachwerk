@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import Link from "next/link";
 import { getBackupDir } from "@/lib/db";
 import { isTwoFactorRequired, requireSchulleitung } from "@/lib/session";
 import { SystemPanel } from "./SystemPanel";
@@ -50,6 +51,31 @@ export default async function SystemPage({
           Sicherungs-API gesperrt. Bitte schließen Sie die TOTP-Aktivierung unten ab.
         </div>
       )}
+
+      {!twoFactorRequired || twoFactorEnabled ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Link
+            href="/system/stundentafel"
+            className="rounded-lg border border-slate-200 bg-white p-4 hover:border-slate-300 hover:bg-slate-50"
+          >
+            <div className="text-sm font-semibold text-slate-900">Stundentafel aus dem Ist ableiten →</div>
+            <p className="mt-1 text-xs text-slate-600">
+              Erststart-Assistent: schlägt Sek-I-Wochenstunden je Fach und Jahrgang aus dem Klassenverband vor
+              und berechnet die Sollbedarfe.
+            </p>
+          </Link>
+          <Link
+            href="/system/szenarien"
+            className="rounded-lg border border-slate-200 bg-white p-4 hover:border-slate-300 hover:bg-slate-50"
+          >
+            <div className="text-sm font-semibold text-slate-900">Prognoseszenarien & Übergänge →</div>
+            <p className="mt-1 text-xs text-slate-600">
+              Eingangsprognosen, Zügigkeitswechsel, Oberstufen-Übergänge und Kurs-Richtgrößen für die
+              Mehrjahresvorschau pflegen.
+            </p>
+          </Link>
+        </div>
+      ) : null}
 
       <SystemPanel
         initialBackups={backups}

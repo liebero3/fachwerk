@@ -1,5 +1,5 @@
 import { planstand, schule_einstellung } from "@fachwerk/schema";
-import { AppShell } from "@/components/AppShell";
+import { AppShell, type ShellPlanOption, type ShellVarianteOption } from "@/components/AppShell";
 import { getKernConnection } from "@/lib/db";
 import { requireSchulleitung } from "@/lib/session";
 
@@ -10,17 +10,38 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
   const session = await requireSchulleitung({ allowWithoutTwoFactor: true });
   const { db } = getKernConnection();
   const einstellung = db.select().from(schule_einstellung).limit(1).all()[0];
-  const plaene = db
+  const allePlaene = db
     .select({
       plan_id: planstand.plan_id,
       halbjahr: planstand.halbjahr,
       art: planstand.art,
+      basis_plan_id: planstand.basis_plan_id,
+      partner_plan_id: planstand.partner_plan_id,
       bezeichnung: planstand.bezeichnung,
     })
     .from(planstand)
-    .all()
+    .all();
+
+  const plaene: ShellPlanOption[] = allePlaene
     .filter((p) => p.art !== "Variante")
-    .sort((a, b) => a.halbjahr.localeCompare(b.halbjahr));
+    .sort((a, b) => a.halbjahr.localeCompare(b.halbjahr))
+    .map((p) => ({
+      plan_id: p.plan_id,
+      halbjahr: p.halbjahr,
+      art: p.art,
+      partner_plan_id: p.partner_plan_id,
+      bezeichnung: p.bezeichnung,
+    }));
+
+  const varianten: ShellVarianteOption[] = allePlaene
+    .filter((p) => p.art === "Variante" && p.basis_plan_id !== null)
+    .sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de"))
+    .map((v) => ({
+      plan_id: v.plan_id,
+      basis_plan_id: v.basis_plan_id!,
+      halbjahr: v.halbjahr,
+      bezeichnung: v.bezeichnung,
+    }));
 
   const standardPlan = plaene.find((p) => p.art === "gültig")?.plan_id ?? plaene[0]?.plan_id ?? null;
 
@@ -30,6 +51,7 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
       uebungsdatenAktiv={einstellung?.uebungsdaten_aktiv ?? false}
       userName={session.user.name}
       plaene={plaene}
+      varianten={varianten}
       aktiverPlanId={standardPlan}
     >
       {children}
