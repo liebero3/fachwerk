@@ -1,0 +1,1212 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fachwerk – Interaktive Usability-Mockups (B2)</title>
+<style>
+  :root {
+    --bg-card: var(--card, #f8fafc);
+    --bg-raised: var(--surface-raised, #ffffff);
+    --bg-recessed: var(--surface-recessed, #f1f5f9);
+    --bg-muted: var(--muted, #e2e8f0);
+    --fg: var(--foreground, #0f172a);
+    --fg-muted: var(--muted-foreground, #475569);
+    --fg-subtle: var(--subtle-foreground, #64748b);
+    --bd: var(--border, #cbd5e1);
+    --accent-brand: var(--brand, #2563eb);
+    --danger: var(--destructive, #dc2626);
+    --danger-txt: var(--destructive-text, #b91c1c);
+    --warn: var(--warning, #d97706);
+    --warn-txt: var(--warning-text, #b45309);
+    --ok: var(--success, #16a34a);
+    --rad: var(--radius, 8px);
+    --font: var(--font-sans, system-ui, -apple-system, Segoe UI, Roboto, sans-serif);
+    --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; font-family: var(--font); font-size: 13.5px; line-height: 1.45; color: var(--fg); }
+  button, select, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+
+  .proto-wrap { width: 100%; max-width: 1100px; margin: 0 auto; }
+
+  /* Prototype switcher bar */
+  .sim-bar {
+    display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between;
+    padding: 10px 14px; margin-bottom: 10px;
+    background: var(--bg-recessed); border: 1px dashed var(--bd); border-radius: var(--rad);
+    font-size: 12.5px;
+  }
+  .sim-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .sim-label { font-weight: 600; color: var(--fg-muted); margin-right: 2px; }
+  .pill-btn {
+    padding: 4px 10px; border-radius: 999px; border: 1px solid var(--bd);
+    background: var(--bg-raised); color: var(--fg); font-size: 12px; transition: all .12s;
+  }
+  .pill-btn:hover { border-color: var(--accent-brand); }
+  .pill-btn.active { background: var(--accent-brand); color: #fff; border-color: var(--accent-brand); font-weight: 600; }
+
+  /* App frame */
+  .app-shell {
+    border: 1px solid var(--bd); border-radius: var(--rad); background: var(--bg-raised); overflow: hidden;
+  }
+
+  /* Global context bar */
+  .ctx-bar {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 10px 16px; background: var(--bg-card); border-bottom: 1px solid var(--bd);
+  }
+  .brand-area { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .brand-name { font-weight: 700; font-size: 15px; letter-spacing: -.01em; }
+  .plan-badge {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+    border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--bd);
+  }
+  .plan-badge.gueltig { background: color-mix(in srgb, var(--ok) 12%, transparent); border-color: color-mix(in srgb, var(--ok) 40%, var(--bd)); }
+  .plan-badge.planung { background: color-mix(in srgb, var(--accent-brand) 12%, transparent); border-color: color-mix(in srgb, var(--accent-brand) 40%, var(--bd)); }
+  .plan-badge.variante { background: color-mix(in srgb, var(--warn) 16%, transparent); border-color: color-mix(in srgb, var(--warn) 50%, var(--bd)); }
+
+  .ctx-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; position: relative; }
+  .search-box {
+    padding: 5px 10px; border: 1px solid var(--bd); border-radius: 6px; background: var(--bg-raised);
+    width: 210px; font-size: 12.5px;
+  }
+  .search-results {
+    position: absolute; top: 34px; right: 0; width: 290px; z-index: 30;
+    background: var(--bg-raised); border: 1px solid var(--bd); border-radius: var(--rad);
+    box-shadow: 0 8px 24px rgba(0,0,0,.14); display: none; padding: 6px;
+  }
+  .search-results.open { display: block; }
+  .search-item {
+    display: flex; justify-content: space-between; align-items: center; width: 100%;
+    text-align: left; padding: 6px 8px; border: 0; background: transparent; border-radius: 5px; font-size: 12.5px;
+  }
+  .search-item:hover { background: var(--bg-recessed); }
+  .role-chip {
+    font-size: 11.5px; padding: 3px 8px; border-radius: 5px; background: var(--bg-recessed); color: var(--fg-muted);
+    border: 1px solid var(--bd);
+  }
+
+  /* Variant warning banner */
+  .variant-banner {
+    display: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 16px; background: color-mix(in srgb, var(--warn) 14%, var(--bg-card));
+    border-bottom: 1px solid color-mix(in srgb, var(--warn) 45%, var(--bd)); font-size: 12.5px;
+  }
+  .variant-banner.show { display: flex; }
+
+  /* Primary navigation */
+  .nav-tabs {
+    display: flex; flex-wrap: wrap; gap: 2px; padding: 0 12px;
+    background: var(--bg-card); border-bottom: 1px solid var(--bd);
+  }
+  .nav-tab {
+    padding: 9px 13px; border: 0; border-bottom: 2px solid transparent; background: transparent;
+    font-weight: 500; color: var(--fg-muted); font-size: 13px; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .nav-tab:hover { color: var(--fg); }
+  .nav-tab.active { color: var(--fg); border-bottom-color: var(--accent-brand); font-weight: 700; }
+  .nav-tab.sys { margin-left: auto; font-size: 12px; color: var(--fg-subtle); }
+
+  /* Main content */
+  .view-body { padding: 16px; }
+  .view-section { display: none; }
+  .view-section.active { display: block; }
+
+  /* Common UI primitives */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .split-master { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 14px; align-items: start; }
+  .split-drawer { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 14px; align-items: start; }
+  @media (max-width: 780px) {
+    .grid-2, .grid-3, .split-master, .split-drawer { grid-template-columns: 1fr; }
+    .search-box { width: 160px; }
+  }
+
+  .panel {
+    background: var(--bg-card); border: 1px solid var(--bd); border-radius: var(--rad); padding: 14px;
+  }
+  .panel-title {
+    margin: 0 0 10px; font-size: 13.5px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .muted { color: var(--fg-muted); }
+  .subtle { color: var(--fg-subtle); font-size: 12px; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+
+  .tag {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; border: 1px solid var(--bd); background: var(--bg-raised); white-space: nowrap;
+  }
+  .tag.red { color: var(--danger-txt); border-color: color-mix(in srgb, var(--danger) 45%, var(--bd)); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+  .tag.amber { color: var(--warn-txt); border-color: color-mix(in srgb, var(--warn) 45%, var(--bd)); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+  .tag.green { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--bd)); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+  .tag.blue { color: var(--accent-brand); border-color: color-mix(in srgb, var(--accent-brand) 45%, var(--bd)); background: color-mix(in srgb, var(--accent-brand) 10%, transparent); }
+  .tag.svws { font-family: var(--mono); font-size: 10.5px; color: var(--fg-muted); }
+  .tag.dashed { border-style: dashed; }
+
+  .btn {
+    padding: 5px 11px; border-radius: 6px; border: 1px solid var(--bd); background: var(--bg-raised);
+    font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .btn:hover { border-color: var(--accent-brand); }
+  .btn.primary { background: var(--accent-brand); color: #fff; border-color: var(--accent-brand); }
+  .btn.sm { padding: 3px 8px; font-size: 11.5px; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .chip {
+    padding: 4px 9px; border-radius: 999px; border: 1px solid var(--bd); background: var(--bg-raised);
+    font-size: 12px; color: var(--fg-muted);
+  }
+  .chip.active { background: var(--fg); color: var(--bg-raised); border-color: var(--fg); font-weight: 600; }
+
+  table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.tbl th, table.tbl td {
+    text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--bd); vertical-align: middle;
+  }
+  table.tbl th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .03em; color: var(--fg-muted); background: var(--bg-recessed); }
+  table.tbl tr.clickable { cursor: pointer; }
+  table.tbl tr.clickable:hover td { background: var(--bg-recessed); }
+  table.tbl tr.selected td { background: color-mix(in srgb, var(--accent-brand) 10%, transparent); }
+  table.tbl tr.conflict td { background: color-mix(in srgb, var(--danger) 7%, transparent); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+  .list-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 8px 10px; border: 1px solid var(--bd); border-radius: 6px; background: var(--bg-raised);
+    margin-bottom: 7px; cursor: pointer; text-align: left; width: 100%;
+  }
+  .list-item:hover { border-color: var(--accent-brand); }
+  .list-item.selected { border-color: var(--accent-brand); background: color-mix(in srgb, var(--accent-brand) 8%, var(--bg-raised)); }
+
+  /* UV Stepper */
+  .stepper {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--bd);
+  }
+  .step-btn {
+    flex: 1 1 140px; text-align: left; padding: 8px 10px; border-radius: 6px;
+    border: 1px solid var(--bd); background: var(--bg-card); font-size: 12px;
+  }
+  .step-btn strong { display: block; font-size: 12.5px; }
+  .step-btn.active { border-color: var(--accent-brand); background: color-mix(in srgb, var(--accent-brand) 10%, var(--bg-raised)); }
+  .step-pane { display: none; }
+  .step-pane.active { display: block; }
+
+  .subtabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+  .subtab {
+    padding: 5px 11px; border-radius: 6px; border: 1px solid var(--bd); background: var(--bg-card); font-size: 12.5px;
+  }
+  .subtab.active { background: var(--fg); color: var(--bg-raised); border-color: var(--fg); font-weight: 600; }
+
+  .callout {
+    padding: 10px 12px; border-radius: 6px; border: 1px solid var(--bd); background: var(--bg-recessed);
+    font-size: 12.5px; margin-bottom: 12px;
+  }
+  .callout.klasse2 { border-left: 3px solid var(--accent-brand); }
+  .callout.klasse3 { border-left: 3px solid var(--warn); }
+
+  .bar-track { height: 8px; background: var(--bg-muted); border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; background: var(--accent-brand); border-radius: 999px; }
+
+  .chart-box {
+    background: var(--bg-raised); border: 1px solid var(--bd); border-radius: 6px; padding: 12px; overflow-x: auto;
+  }
+  .pin-btn {
+    border: 1px solid var(--bd); background: var(--bg-raised); border-radius: 5px; padding: 2px 7px; font-size: 11.5px;
+  }
+  .pin-btn.pinned {
+    background: color-mix(in srgb, var(--accent-brand) 14%, transparent); border-color: var(--accent-brand); font-weight: 600;
+  }
+
+  .kpi-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .kpi {
+    flex: 1 1 130px; padding: 10px 12px; border: 1px solid var(--bd); border-radius: 6px; background: var(--bg-raised);
+  }
+  .kpi-val { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .kpi-lbl { font-size: 11.5px; color: var(--fg-muted); }
+
+  .drawer-box {
+    background: var(--bg-card); border: 1px solid var(--accent-brand); border-radius: var(--rad); padding: 14px;
+  }
+  .footer-note { margin-top: 8px; font-size: 11.5px; color: var(--fg-subtle); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+</style>
+</head>
+<body>
+<div class="proto-wrap">
+
+  <!-- Prototype Controls -->
+  <div class="sim-bar">
+    <div class="sim-group">
+      <span class="sim-label">Rolle (OIDC):</span>
+      <button class="pill-btn active" data-role="sl" onclick="setRole('sl')">Schulleitung</button>
+      <button class="pill-btn" data-role="lk" onclick="setRole('lk')">Lehrkraft (NOW)</button>
+      <button class="pill-btn" data-role="sek" onclick="setRole('sek')">Sekretariat</button>
+    </div>
+    <div class="sim-group" id="plan-switcher">
+      <span class="sim-label">Planstand:</span>
+      <button class="pill-btn" data-plan="gueltig" onclick="setPlan('gueltig')">🔒 2026/27-1 Gültig</button>
+      <button class="pill-btn active" data-plan="planung" onclick="setPlan('planung')">✏️ 2027/28-1 Planung</button>
+      <button class="pill-btn" data-plan="variante" onclick="setPlan('variante')">🧪 Variante V2</button>
+    </div>
+  </div>
+
+  <!-- App Shell -->
+  <div class="app-shell">
+    <!-- Global Context Header -->
+    <div class="ctx-bar">
+      <div class="brand-area">
+        <span class="brand-name">Fachwerk</span>
+        <span class="plan-badge planung" id="ctx-plan-badge">✏️ 2027/28-1 · Planung (gekoppelt mit HJ 2)</span>
+      </div>
+      <div class="ctx-right">
+        <input id="quick-search" class="search-box" type="search" placeholder="Schnellsuche (HOF, Chemie, Gefahrstoff…)" oninput="handleSearch(this.value)" onfocus="handleSearch(this.value)">
+        <div id="search-results" class="search-results"></div>
+        <span class="role-chip" id="ctx-role-chip">OIDC · Schulleitung (2FA)</span>
+      </div>
+    </div>
+
+    <!-- Variant Banner -->
+    <div class="variant-banner" id="variant-banner">
+      <div><strong>Arbeitsvariante V2 („Tausch HOF ↔ YIL, 4 Std.“)</strong> – abgeleitet von 2026/27-2. Zählt noch nicht im Hauptplan.</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm" onclick="goSL('faecher'); setFachTab('varianten')">Mit Hauptplan vergleichen</button>
+        <button class="btn sm primary" onclick="alert('Demo: Variante V2 würde Hauptplan 2026/27-2 ersetzen und V1 zum Löschen vorschlagen.')">Als Hauptplan übernehmen</button>
+        <button class="btn sm" onclick="setPlan('planung')">Verwerfen</button>
+      </div>
+    </div>
+
+    <!-- Schulleitung Navigation -->
+    <div class="nav-tabs" id="sl-nav">
+      <button class="nav-tab active" data-tab="lagebild" onclick="goSL('lagebild')">1. Lagebild</button>
+      <button class="nav-tab" data-tab="uv" onclick="goSL('uv')">2. Unterrichtsverteilung <span class="tag red" id="nav-uv-badge">1 Konflikt</span></button>
+      <button class="nav-tab" data-tab="faecher" onclick="goSL('faecher')">3. Fächer &amp; Vorschau</button>
+      <button class="nav-tab" data-tab="aufgaben" onclick="goSL('aufgaben')">4. Aufgaben &amp; GVP</button>
+      <button class="nav-tab" data-tab="kollegium" onclick="goSL('kollegium')">5. Kollegium</button>
+      <button class="nav-tab sys" data-tab="import" onclick="goSL('import')">⚙ SVWS-Import</button>
+    </div>
+
+    <!-- MAIN CONTENT -->
+    <div class="view-body">
+
+      <!-- ==================== ROLLE: SCHULLEITUNG ==================== -->
+      <div id="role-sl">
+
+        <!-- VIEW 1: LAGEBILD -->
+        <div class="view-section active" id="view-lagebild">
+          <div class="grid-2">
+            <div class="panel">
+              <h3 class="panel-title">Nächste Entscheidungen &amp; Fristen <span class="tag amber">4 offen</span></h3>
+              <button class="list-item" onclick="goSL('kollegium'); selectPerson('HOF', true)">
+                <div><strong>Abgang HOF (Ruhestand 31.07.2028)</strong><div class="subtle">16 Std. Chemie Sek II + Gefahrstoff + Sammlung · angekündigt</div></div>
+                <span class="tag amber">Abgangsvorschau →</span>
+              </button>
+              <button class="list-item" onclick="goSL('aufgaben'); selectAufgabe('gefahrstoff')">
+                <div><strong>Gefahrstoffbeauftragung: einzige Fachkunde</strong><div class="subtle">Rechtspflicht (RISU-NRW) · kein Ersatz im Haus</div></div>
+                <span class="tag red">Kritisch</span>
+              </button>
+              <button class="list-item" onclick="goSL('kollegium'); selectPerson('SOM')">
+                <div><strong>Vertragsende SOM (Schulsozialarbeit)</strong><div class="subtle">31.12.2027 (mitten im Halbjahr) · Träger: Stadt</div></div>
+                <span class="tag amber">Frist</span>
+              </button>
+              <button class="list-item" onclick="goSL('kollegium'); selectPerson('KRA')">
+                <div><strong>Ende Vorbereitungsdienst KRA</strong><div class="subtle">31.10.2027 (feststehend) · 9 Std. Bio/Sport entfallen</div></div>
+                <span class="tag blue">Befristet</span>
+              </button>
+            </div>
+
+            <div class="panel">
+              <h3 class="panel-title">Unterrichtsverteilung 2027/28 <span class="tag blue">Im Abgleich</span></h3>
+              <div style="margin-bottom:10px">
+                <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">
+                  <span>Fachschafts-Formulare eingelesen</span><strong>18 / 20 Fächer</strong>
+                </div>
+                <div class="bar-track"><div class="bar-fill" style="width:90%"></div></div>
+              </div>
+              <div class="kpi-row">
+                <div class="kpi"><div class="kpi-val" id="lb-konflikt-count" style="color:var(--danger-txt)">1</div><div class="kpi-lbl">Soll-Konflikt (HOF)</div></div>
+                <div class="kpi"><div class="kpi-val">0</div><div class="kpi-lbl">Offene Lerngruppen</div></div>
+                <div class="kpi"><div class="kpi-val">2</div><div class="kpi-lbl">Offene Fächer (Ku, Mu)</div></div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn primary" onclick="goSL('uv'); setUvStep(4)">Abgleich &amp; Konflikte öffnen</button>
+                <button class="btn" onclick="goSL('uv'); setUvStep(3)">Formular einlesen</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <h3 class="panel-title">Fachampel (Ausnahmen zuerst) <span class="tag svws">Stand SVWS 15.10.</span></h3>
+              <table class="tbl">
+                <thead><tr><th>Fach</th><th class="num">Soll</th><th class="num">Fachfremd</th><th>Trend 2028/29</th></tr></thead>
+                <tbody>
+                  <tr class="clickable" onclick="goSL('faecher')">
+                    <td><strong>Chemie</strong></td><td class="num">46</td><td class="num"><span class="tag amber">4 Std.</span></td><td><span class="tag red">−20 Std. (HOF)</span></td>
+                  </tr>
+                  <tr class="clickable" onclick="goSL('faecher')">
+                    <td><strong>Physik</strong></td><td class="num">42</td><td class="num">0</td><td><span class="tag green">+10 Std. (Rückkehr BRA)</span></td>
+                  </tr>
+                  <tr class="clickable" onclick="goSL('faecher')">
+                    <td><strong>Mathematik</strong></td><td class="num">118</td><td class="num">0</td><td><span class="tag amber">Zügigkeit +8 Std.</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="panel">
+              <h3 class="panel-title">Aufgaben außerhalb des Unterrichts <span class="tag svws">GVP</span></h3>
+              <div class="chips">
+                <button class="chip" onclick="goSL('aufgaben'); filterAufgaben('unbesetzt')">Unbesetzt (1)</button>
+                <button class="chip" onclick="goSL('aufgaben'); filterAufgaben('allein')">Allein besetzt (2)</button>
+                <button class="chip" onclick="goSL('aufgaben'); filterAufgaben('ohne_vert')">Ohne Vertretung (2)</button>
+                <button class="chip" onclick="goSL('aufgaben'); filterAufgaben('programm')">Schulprogramm (1 offen)</button>
+              </div>
+              <div class="subtle">Anrechnungskontingent Schule: <strong>28,5 / 30,0 Std.</strong> vergeben · Leitungszeit: <strong>14,0 / 15,0 Std.</strong></div>
+              <div style="margin-top:8px">
+                <button class="btn sm" onclick="goSL('aufgaben')">Aufgaben &amp; Anrechnungsbilanz öffnen →</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 2: UNTERRICHTSVERTEILUNG -->
+        <div class="view-section" id="view-uv">
+          <div class="stepper">
+            <button class="step-btn" data-step="1" onclick="setUvStep(1)"><span class="subtle">Schritt 1</span><strong>Lerngruppen &amp; 📌 Vorbelegung</strong></button>
+            <button class="step-btn" data-step="2" onclick="setUvStep(2)"><span class="subtle">Schritt 2</span><strong>Fachschafts-Vorlagen</strong></button>
+            <button class="step-btn" data-step="3" onclick="setUvStep(3)"><span class="subtle">Schritt 3</span><strong>Rücklauf einlesen</strong></button>
+            <button class="step-btn active" data-step="4" onclick="setUvStep(4)"><span class="subtle">Schritt 4 · Kern</span><strong>Abgleich &amp; Entscheidung</strong></button>
+            <button class="step-btn" data-step="5" onclick="setUvStep(5)"><span class="subtle">Schritt 5</span><strong>Abschluss &amp; Export</strong></button>
+          </div>
+
+          <!-- UV Step 1 -->
+          <div class="step-pane" id="uv-step-1">
+            <div class="callout">
+              <strong>Praxisregel (Standard ohne Vorab-Fachrahmen):</strong> Die Schulleitung legt Lerngruppen an (Jahrespaar 2027/28-1 &amp; -2 für Epochen) und kann gezielt einzelne Gruppen <strong>vorbelegen (📌)</strong> – etwa für Hauptfach-Kontinuität 5–7 oder mangels Alternative. Alles Übrige verteilt die Fachschaft frei.
+            </div>
+            <div class="panel">
+              <h3 class="panel-title">Lerngruppen Chemie 2027/28 (Ausschnitt · 19 Gruppen, 48 Std.) <span class="tag blue">Jahrespaar HJ1 + HJ2</span></h3>
+              <table class="tbl">
+                <thead><tr><th>Lerngruppe</th><th>Kursart</th><th class="num">Std.</th><th>HJ / Epoche</th><th>Besonderheit</th><th>📌 Vorbelegung SL</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Q2 LK1</strong></td><td>Leistungskurs</td><td class="num">5</td><td>beide HJ</td><td>Vorgänger: HOF · Schiene Q2-B</td>
+                    <td><button class="pin-btn pinned" onclick="togglePin(this, 'HOF (Kontinuität)')">📌 HOF (Kontinuität)</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Q1 LK1</strong></td><td>Leistungskurs</td><td class="num">5</td><td>beide HJ</td><td>Neu · Kooperationskurs: nein</td>
+                    <td><button class="pin-btn" onclick="togglePin(this, 'DEM')">Offen für Fachschaft</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>EF GK1</strong></td><td>Grundkurs</td><td class="num">3</td><td>beide HJ</td><td>Vorgänger: neu</td>
+                    <td><button class="pin-btn" onclick="togglePin(this, 'NOW')">Offen für Fachschaft</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>7a</strong></td><td>Klassenverband</td><td class="num">2</td><td>nur 1. HJ (Epoche)</td><td>Geplante KL: NOW (L)</td>
+                    <td><button class="pin-btn pinned" onclick="togglePin(this, 'NOW (KL 7a)')">📌 NOW (KL 7a)</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Q1 GK-Koop</strong></td><td>Grundkurs</td><td class="num">0*</td><td>beide HJ</td><td><span class="tag blue">Partnerschule (0 eigene Std.)</span></td>
+                    <td><span class="subtle">extern besetzt</span></td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="subtle" style="margin-top:8px">Klick auf eine Vorbelegungs-Schaltfläche schaltet die 📌-Vorgabe für das Fachschafts-Formular live um. Optionaler Fachrahmen ist im Standard leer.</div>
+            </div>
+          </div>
+
+          <!-- UV Step 2 -->
+          <div class="step-pane" id="uv-step-2">
+            <div class="grid-2">
+              <div class="panel">
+                <h3 class="panel-title">Fachschafts-Status (Vorlagen ohne Schreibrecht)</h3>
+                <table class="tbl">
+                  <thead><tr><th>Fach</th><th>Status</th><th>Vorlage</th></tr></thead>
+                  <tbody>
+                    <tr><td><strong>Chemie</strong></td><td><span class="tag green">Eingelesen</span></td><td><button class="btn sm">Formular ansehen</button></td></tr>
+                    <tr><td><strong>Mathematik</strong></td><td><span class="tag amber">Eingelesen (Konflikt)</span></td><td><button class="btn sm">Formular ansehen</button></td></tr>
+                    <tr><td><strong>Kunst</strong></td><td><span class="tag">Vorlage ausgegeben</span></td><td><button class="btn sm">Erinnern / Export</button></td></tr>
+                    <tr><td><strong>Musik</strong></td><td><span class="tag">Offen</span></td><td><button class="btn sm primary">Formular erzeugen</button></td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="panel">
+                <h3 class="panel-title">Vorschau des erzeugten Fachschafts-Formulars (Chemie)</h3>
+                <div class="subtle" style="margin-bottom:8px">Wird als Excel/CSV/Formular ausgegeben. Die Fachschaft braucht keinen Login in Fachwerk.</div>
+                <table class="tbl">
+                  <thead><tr><th>ID</th><th>Gruppe</th><th class="num">Std</th><th>Hinweis</th><th>Wunsch-Besetzung</th></tr></thead>
+                  <tbody>
+                    <tr><td class="mono">LG-401</td><td>Q2 LK1</td><td class="num">5</td><td>📌 Vorbelegt SL</td><td><strong>HOF</strong> (gesperrt/Hinweis)</td></tr>
+                    <tr><td class="mono">LG-402</td><td>Q1 LK1</td><td class="num">5</td><td>Freig. Wunsch: DEM</td><td><em>[Kürzel eintragen]</em></td></tr>
+                    <tr><td class="mono">LG-405</td><td>7a (1. HJ)</td><td class="num">2</td><td>📌 KL: NOW</td><td><strong>NOW</strong></td></tr>
+                    <tr><td class="mono">LG-406</td><td>7b (2. HJ)</td><td class="num">2</td><td>Epoche 2. HJ</td><td><em>[Kürzel eintragen]</em></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- UV Step 3 -->
+          <div class="step-pane" id="uv-step-3">
+            <div class="panel">
+              <h3 class="panel-title">Rücklauf-Formular einer Fachschaft einlesen</h3>
+              <div class="callout" style="text-align:center;border-style:dashed;padding:18px">
+                <strong>Ausgefülltes Fachschafts-Formular hier ablegen (.xlsx / .csv)</strong><br>
+                <span class="subtle">Demo aktiv: „UV-2027-28_Chemie_Ruecklauf.xlsx“ wurde geprüft – noch nicht gespeichert.</span>
+              </div>
+              <div class="kpi-row">
+                <div class="kpi"><div class="kpi-val" style="color:var(--ok)">19 / 19</div><div class="kpi-lbl">Lerngruppen erkannt</div></div>
+                <div class="kpi"><div class="kpi-val">0</div><div class="kpi-lbl">Unbekannte Kürzel</div></div>
+                <div class="kpi"><div class="kpi-val">2 / 2</div><div class="kpi-lbl">📌 Vorbelegungen intakt</div></div>
+                <div class="kpi"><div class="kpi-val" style="color:var(--ok)">0</div><div class="kpi-lbl">Schienen-Konflikte</div></div>
+              </div>
+              <button class="btn primary" onclick="setUvStep(4)">Als Fachschaftsvorschlag übernehmen &amp; zum Abgleich →</button>
+            </div>
+          </div>
+
+          <!-- UV Step 4: ABGLEICH (Interactive!) -->
+          <div class="step-pane active" id="uv-step-4">
+            <div class="subtabs">
+              <button class="subtab active" id="abg-tab-konflikte" onclick="setAbgMode('konflikte')">Nur Konflikte &amp; Hinweise (<span id="abg-badge">1</span>)</button>
+              <button class="subtab" id="abg-tab-matrix" onclick="setAbgMode('matrix')">Gesamtmatrix (Lehrkräfte × Fächer)</button>
+            </div>
+
+            <div class="split-drawer">
+              <div>
+                <!-- Konflikt-Liste -->
+                <div id="abg-konflikte" class="panel">
+                  <h3 class="panel-title">Fächerübergreifender Abgleich 2027/28 <span class="subtle">Ausnahmen zuerst</span></h3>
+                  <div id="hof-conflict-card" class="list-item" style="border-color:var(--danger)" onclick="openAbgDrawer('HOF')">
+                    <div>
+                      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                        <span class="tag red" id="hof-status-tag">🔴 Unterrichtssoll +1,5 Std.</span>
+                        <strong>HOF (Hoffmann)</strong>
+                      </div>
+                      <div class="subtle" id="hof-summary-line">Chemie 18 Std. + Mathematik <strong id="hof-ma-inline">5</strong> Std. = <strong id="hof-sum-inline">23,0</strong> Std. (Soll 21,5 · Saldo <strong id="hof-saldo-inline">+1,5</strong>)</div>
+                    </div>
+                    <button class="btn sm primary">Lösen →</button>
+                  </div>
+
+                  <div class="list-item" onclick="openAbgDrawer('NOW')">
+                    <div>
+                      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                        <span class="tag amber">🟡 Epochen-Hinweis</span>
+                        <strong>NOW (Nowak)</strong>
+                      </div>
+                      <div class="subtle">HJ1: 26,0 Std. · HJ2: 24,0 Std. · Ø 25,0 Std. (Soll 25,5 · Jahresausgleich ok) · 5 Korrekturgruppen</div>
+                    </div>
+                    <span class="tag green">Geprüft</span>
+                  </div>
+
+                  <div class="subtle" style="margin-top:10px">Alle weiteren 18 Lerngruppen in Chemie und die übrigen Lehrkräfte (DEM, YIL) sind ohne Konflikt. Klicken Sie auf <strong>HOF</strong>, um den Konflikt rechts live in der Entscheidung zu lösen.</div>
+                </div>
+
+                <!-- Gesamtmatrix -->
+                <div id="abg-matrix" class="panel" style="display:none">
+                  <h3 class="panel-title">Gesamtmatrix Lehrkräfte × Fächer (Ebene: Entscheidung)</h3>
+                  <table class="tbl">
+                    <thead><tr><th>Person</th><th class="num">Ch</th><th class="num">Ma</th><th class="num">Bio</th><th class="num">En</th><th class="num">Ph</th><th class="num">Summe</th><th class="num">Soll</th><th class="num">Saldo</th></tr></thead>
+                    <tbody>
+                      <tr class="clickable conflict" id="mtx-row-hof" onclick="openAbgDrawer('HOF')">
+                        <td><strong>HOF</strong></td><td class="num">18</td><td class="num" id="mtx-hof-ma">5</td><td class="num">–</td><td class="num">–</td><td class="num">–</td>
+                        <td class="num"><strong id="mtx-hof-sum">23,0</strong></td><td class="num">21,5</td><td class="num" id="mtx-hof-saldo"><span class="tag red">+1,5</span></td>
+                      </tr>
+                      <tr class="clickable" onclick="openAbgDrawer('DEM')">
+                        <td><strong>DEM</strong></td><td class="num">16</td><td class="num">–</td><td class="num">10</td><td class="num">–</td><td class="num">–</td>
+                        <td class="num"><strong>26,0</strong></td><td class="num">25,5</td><td class="num"><span class="tag green">+0,5</span></td>
+                      </tr>
+                      <tr class="clickable" onclick="openAbgDrawer('NOW')">
+                        <td><strong>NOW</strong></td><td class="num">14</td><td class="num">–</td><td class="num">–</td><td class="num">11</td><td class="num">–</td>
+                        <td class="num"><strong>25,0</strong></td><td class="num">25,5</td><td class="num"><span class="tag green">−0,5</span></td>
+                      </tr>
+                      <tr class="clickable" onclick="openAbgDrawer('YIL')">
+                        <td><strong>YIL</strong></td><td class="num">0</td><td class="num" id="mtx-yil-ma">8</td><td class="num">–</td><td class="num">–</td><td class="num">10</td>
+                        <td class="num"><strong id="mtx-yil-sum">18,0</strong></td><td class="num">18,0</td><td class="num"><span class="tag green">0,0</span></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Entscheidungs-Schublade (Right Drawer) -->
+              <div class="drawer-box" id="abg-drawer">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                  <strong>Entscheidung: HOF (Hoffmann)</strong>
+                  <span class="tag">Soll 21,5 Std.</span>
+                </div>
+                <div class="subtle" style="margin-bottom:10px">Änderungen wirken nur in der Ebene <em>Entscheidung</em>. Vorbelegung (📌) und Fachschaftsvorschlag bleiben als Vergleich erhalten.</div>
+                <div style="padding:8px;border:1px solid var(--bd);border-radius:6px;background:var(--bg-raised);margin-bottom:8px">
+                  <div style="display:flex;justify-content:space-between"><span><strong>Chemie</strong> (Vorschlag FS: 18 Std.)</span><strong>18 Std.</strong></div>
+                  <div class="subtle">📌 Q2 LK (5), Q1 GK (3), 5 Klassen Sek I (10)</div>
+                </div>
+                <div style="padding:8px;border:1px solid var(--bd);border-radius:6px;background:var(--bg-raised);margin-bottom:10px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                    <span><strong>Mathematik</strong> <span class="subtle">(Vorschlag FS: 5)</span></span>
+                    <strong id="drw-ma-val">5 Std.</strong>
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button class="btn sm primary" id="btn-fix-hof" onclick="setHofMa(3)">Auf 3 Std. senken (−2 Std.)</button>
+                    <button class="btn sm" onclick="setHofMa(5)">Zurück auf Vorschlag (5)</button>
+                  </div>
+                </div>
+                <div id="drw-feedback" class="callout" style="margin-bottom:0">
+                  <strong>Live-Wirkung:</strong> Bei 5 Std. Mathematik liegt HOF <strong>+1,5 Std.</strong> über dem Unterrichtssoll. Eine Kürzung auf 3 Std. löst den Konflikt (Saldo −0,5); die 2 Std. Mathematik werden für die Rücksprache mit der Fachschaft Mathematik vorgemerkt.
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- UV Step 5 -->
+          <div class="step-pane" id="uv-step-5">
+            <div class="panel">
+              <h3 class="panel-title">Abweichungen Vorschlag → Entscheidung &amp; Export</h3>
+              <table class="tbl" style="margin-bottom:12px">
+                <thead><tr><th>Fach</th><th>Lerngruppe</th><th>Vorschlag Fachschaft</th><th>Entscheidung SL</th><th>Anlass</th></tr></thead>
+                <tbody>
+                  <tr><td>Mathematik</td><td>EF GK2 (Anteil / 2 Std.)</td><td>HOF (5 Std. gesamt)</td><td><strong>HOF 3 Std. (offen: 2 Std.)</strong></td><td>Unterrichtssoll HOF gewahrt</td></tr>
+                </tbody>
+              </table>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn primary" onclick="alert('Demo: Übergabeliste CSV/Excel wird erzeugt.')">Übergabeliste exportieren (CSV/Excel)</button>
+                <button class="btn" onclick="alert('Demo: Untis GPU002-Export (nach Prüfung am eigenen System).')">Untis GPU002 exportieren</button>
+                <button class="btn" onclick="alert('Demo: Rückmeldeblatt für Fachschaft Mathematik mit markierter Abweichung.')">Rückmeldeblatt für Fachschaft drucken</button>
+              </div>
+              <div class="subtle" style="margin-top:8px">Hinweis: Rückkopplungen aus dem Stundenplanprogramm (Freistunden, rechtlich gesicherte freie Tage bei Teilzeit) lassen sich hier gezielt nachführen.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 3: FÄCHER & VORSCHAU -->
+        <div class="view-section" id="view-faecher">
+          <div class="split-master">
+            <div class="panel">
+              <h3 class="panel-title">Fächer</h3>
+              <button class="list-item selected" id="fach-item-ch" onclick="selectFach('ch')">
+                <div><strong>Chemie</strong><div class="subtle">46 / 46 Std. · 4 fachfremd</div></div><span class="tag red">2028 −20</span>
+              </button>
+              <button class="list-item" id="fach-item-ma" onclick="selectFach('ma')">
+                <div><strong>Mathematik</strong><div class="subtle">118 / 118 Std. · 0 fachfremd</div></div><span class="tag amber">Zügigkeit</span>
+              </button>
+              <button class="list-item" onclick="selectFach('ch')">
+                <div><strong>Biologie</strong><div class="subtle">54 / 54 Std. · 0 fachfremd</div></div><span class="tag green">Stabil</span>
+              </button>
+              <button class="list-item" onclick="selectFach('ch')">
+                <div><strong>Physik</strong><div class="subtle">42 / 42 Std. · 0 fachfremd</div></div><span class="tag green">Stabil</span>
+              </button>
+            </div>
+
+            <div class="panel">
+              <div class="subtabs">
+                <button class="subtab active" data-ftab="vorschau" onclick="setFachTab('vorschau')">Mehrjahres-Vorschau &amp; Ganzkurs-Korridor</button>
+                <button class="subtab" data-ftab="bilanz" onclick="setFachTab('bilanz')">Aktuelle Fachbilanz</button>
+                <button class="subtab" data-ftab="varianten" onclick="setFachTab('varianten')">Variantenvergleich V1 vs. V2</button>
+              </div>
+
+              <!-- Subtab: Mehrjahres-Vorschau -->
+              <div id="ftab-vorschau">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+                  <div class="sim-group">
+                    <span class="sim-label">Prognoseszenario:</span>
+                    <button class="pill-btn active" id="sc-4z" onclick="setScenario('4z')">Dauerhaft 4-zügig</button>
+                    <button class="pill-btn" id="sc-3z" onclick="setScenario('3z')">Dreizügig ab 2027/28</button>
+                  </div>
+                  <div class="sim-group">
+                    <span class="sim-label">Vergleichsfach:</span>
+                    <button class="pill-btn active" id="cf-ch" onclick="selectFach('ch')">Wahlfach Chemie</button>
+                    <button class="pill-btn" id="cf-ma" onclick="selectFach('ma')">Pflichtfach Mathe (EF)</button>
+                  </div>
+                </div>
+
+                <div class="chart-box" id="forecast-chart"></div>
+                <div id="forecast-explain" class="callout" style="margin-top:10px;margin-bottom:0"></div>
+              </div>
+
+              <!-- Subtab: Aktuelle Bilanz -->
+              <div id="ftab-bilanz" style="display:none">
+                <div class="kpi-row">
+                  <div class="kpi"><div class="kpi-val">46 Std.</div><div class="kpi-lbl">Bedarf Chemie (24 Sek I · 22 Sek II)</div></div>
+                  <div class="kpi"><div class="kpi-val" style="color:var(--warn-txt)">4 Std. (9 %)</div><div class="kpi-lbl">Fachfremd erteilt (YIL)</div></div>
+                  <div class="kpi"><div class="kpi-val">72,5 Std.</div><div class="kpi-lbl">Fachpotenzial (Obergrenze, inkl. Zweitfächer)</div></div>
+                </div>
+                <table class="tbl">
+                  <thead><tr><th>Person</th><th>Lehrbefähigung</th><th class="num">Sek I</th><th class="num">Sek II</th><th class="num">Andere Fächer</th><th>Status / Abgang</th></tr></thead>
+                  <tbody>
+                    <tr class="clickable" onclick="goSL('kollegium'); selectPerson('HOF', true)"><td><strong>HOF</strong></td><td>Ch I/II, Ma I/II</td><td class="num">0</td><td class="num">16</td><td class="num">Ma 5</td><td><span class="tag amber">Ruhestand 2028 (angek.)</span></td></tr>
+                    <tr class="clickable" onclick="goSL('kollegium'); selectPerson('DEM')"><td><strong>DEM</strong></td><td>Ch I/II, Bio I/II</td><td class="num">12</td><td class="num">6</td><td class="num">Bio 8</td><td><span class="tag dashed">rechnerisch &gt;2035</span></td></tr>
+                    <tr class="clickable" onclick="goSL('kollegium'); selectPerson('NOW')"><td><strong>NOW</strong></td><td>Ch I/II, En I/II</td><td class="num">8</td><td class="num">0</td><td class="num">En 17</td><td><span class="tag">Probezeit</span></td></tr>
+                    <tr class="clickable" onclick="goSL('kollegium'); selectPerson('YIL')"><td><strong>YIL</strong></td><td>Ph I/II, Ma I/II</td><td class="num"><span class="tag amber">4 (ff)</span></td><td class="num">0</td><td class="num">Ph 8, Ma 6</td><td><span class="tag">Teilzeit 18</span></td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Subtab: Varianten -->
+              <div id="ftab-varianten" style="display:none">
+                <div class="callout"><strong>Live-Nebenwirkungen über alle betroffenen Fächer:</strong> Beide Varianten beseitigen die 4 fachfremden Stunden Chemie – aber nur V2 hält Englisch und den Saldo von YIL stabil (legt dafür 4 Std. mehr auf den 2028 ausscheidenden HOF).</div>
+                <table class="tbl">
+                  <thead><tr><th>Kennzahl (2026/27-2)</th><th>Hauptplan</th><th>Variante V1 (NOW +4 Ch, −4 En)</th><th>Variante V2 (HOF +4 Ch, YIL +4 Ma)</th></tr></thead>
+                  <tbody>
+                    <tr><td>Chemie Sek I fachfremd</td><td><span class="tag amber">4 Std.</span></td><td><span class="tag green">0 Std.</span></td><td><span class="tag green">0 Std.</span></td></tr>
+                    <tr><td>Englisch Besetzung</td><td>unverändert</td><td><span class="tag red">−4 Std. Lücke</span></td><td><span class="tag green">unverändert</span></td></tr>
+                    <tr><td>Saldo YIL</td><td>0</td><td><span class="tag red">−4 Std.</span></td><td><span class="tag green">0</span></td></tr>
+                    <tr><td>Chemiestunden bei HOF (geht 2028)</td><td>16 von 46</td><td><span class="tag green">16 von 46</span></td><td><span class="tag amber">20 von 46</span></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 4: AUFGABEN & GVP -->
+        <div class="view-section" id="view-aufgaben">
+          <div class="chips" id="aufg-chips">
+            <button class="chip active" onclick="filterAufgaben('alle')">Alle (5 Beispielaufgaben)</button>
+            <button class="chip" onclick="filterAufgaben('unbesetzt')">Unbesetzt (1)</button>
+            <button class="chip" onclick="filterAufgaben('allein')">Allein besetzt (2)</button>
+            <button class="chip" onclick="filterAufgaben('ohne_vert')">Ohne Vertretung (2)</button>
+            <button class="chip" onclick="filterAufgaben('programm')">Schulprogramm (1)</button>
+          </div>
+          <div class="split-master">
+            <div class="panel" id="aufg-list"></div>
+            <div class="panel" id="aufg-detail"></div>
+          </div>
+        </div>
+
+        <!-- VIEW 5: KOLLEGIUM & PERSONENBLATT -->
+        <div class="view-section" id="view-kollegium">
+          <div class="split-master">
+            <div class="panel">
+              <h3 class="panel-title">Kollegium (Auszug)</h3>
+              <button class="list-item selected" id="p-item-HOF" onclick="selectPerson('HOF')">
+                <div><strong>HOF · Hoffmann</strong><div class="subtle">Ch, Ma · 21 / 21,5 Std. · 4 Aufgaben</div></div><span class="tag amber">2028</span>
+              </button>
+              <button class="list-item" id="p-item-DEM" onclick="selectPerson('DEM')">
+                <div><strong>DEM · Demir</strong><div class="subtle">Ch, Bio · 26 / 25,5 Std. · 2 Aufgaben</div></div><span class="tag green">ok</span>
+              </button>
+              <button class="list-item" id="p-item-NOW" onclick="selectPerson('NOW')">
+                <div><strong>NOW · Nowak</strong><div class="subtle">Ch, En · 25 / 25,5 Std. · Probezeit</div></div><span class="tag blue">Wunsch</span>
+              </button>
+              <button class="list-item" id="p-item-BRA" onclick="selectPerson('BRA')">
+                <div><strong>BRA · Brandt</strong><div class="subtle">Ph, Sp · 15,5 hier (10 abgeordnet)</div></div><span class="tag blue">Abord.</span>
+              </button>
+              <button class="list-item" id="p-item-KRA" onclick="selectPerson('KRA')">
+                <div><strong>KRA · Kramer</strong><div class="subtle">LAA · 9 Std. · bis 31.10.2027</div></div><span class="tag amber">LAA</span>
+              </button>
+              <button class="list-item" id="p-item-SOM" onclick="selectPerson('SOM')">
+                <div><strong>SOM · Sommer</strong><div class="subtle">Schulsozialarbeit · 30 Zeitstd.</div></div><span class="tag amber">Vertrag</span>
+              </button>
+            </div>
+            <div class="panel" id="person-detail"></div>
+          </div>
+        </div>
+
+        <!-- VIEW 6: SVWS-IMPORT -->
+        <div class="view-section" id="view-import">
+          <div class="panel">
+            <h3 class="panel-title">SVWS-SQLite-Import (Standardweg · ohne direkte API) <span class="tag svws">Profil: klassisch erkannt</span></h3>
+            <div class="callout" style="border-style:dashed;text-align:center;padding:16px">
+              <strong>SVWS-Sicherung (.sqlite oder .zip) hier ablegen</strong><br>
+              <span class="subtle">Letzter Import: 15.10.2026 (Amtliche Schuldaten) · Geplante Zeilen in Planständen werden nie stillschweigend überschrieben.</span>
+            </div>
+            <h4 style="margin:10px 0 6px;font-size:13px">Prüfliste vor Übernahme (Beispiel-Diff)</h4>
+            <table class="tbl" style="margin-bottom:12px">
+              <thead><tr><th>Typ</th><th>Objekt</th><th>Befund aus SQLite-Sicherung</th><th>Aktion</th></tr></thead>
+              <tbody>
+                <tr><td><span class="tag green">Neu</span></td><td>LAA KRA</td><td>Neue Person im Status Vorbereitungsdienst (9 Std.)</td><td><label><input type="checkbox" checked> Übernehmen</label></td></tr>
+                <tr><td><span class="tag blue">Geändert</span></td><td>YIL Kapazität</td><td>Pflichtstunden von 20 auf 18 geändert</td><td><label><input type="checkbox" checked> Übernehmen</label></td></tr>
+                <tr><td><span class="tag amber">Konflikt</span></td><td>Plan 2027/28 · HOF</td><td>Geplante Zeile weicht von Import ab</td><td><label><input type="checkbox"> Geplante Zeile behalten</label></td></tr>
+              </tbody>
+            </table>
+            <div class="callout" style="margin-bottom:0">
+              <strong>Automatische Summenprobe:</strong> 79 von 80 Lehrkräften stimmen exakt mit <code>LehrerAbschnittsdaten</code> überein · <strong>1 Abweichung</strong> (Doppelbesetzung Teamunterricht 2 Std. – automatisch getrennt in <code>doppelbesetzung_std</code>).
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== ROLLE: LEHRKRAFT (NOW) ==================== -->
+      <div id="role-lk" style="display:none">
+        <div class="callout">
+          <strong>Mein Personenblatt (Nowak, NOW)</strong> – Reduzierte Ansicht ohne Schulleitungsmenü. Sie sehen alle über Sie gespeicherten Daten (keine verdeckten Felder).
+        </div>
+        <div class="grid-2">
+          <div class="panel">
+            <h3 class="panel-title">1. Meine Daten (aus SVWS) <span class="tag svws">Schutzklasse 1</span></h3>
+            <table class="tbl" style="margin-bottom:10px">
+              <tbody>
+                <tr><td class="muted">Lehrbefähigungen</td><td>Chemie Sek I/II, Englisch Sek I/II</td></tr>
+                <tr><td class="muted">Pflichtstunden / Soll</td><td>25,5 Std. (Vollzeit, keine Ermäßigung)</td></tr>
+                <tr><td class="muted">Aktueller Einsatz 2026/27-1</td><td>Chemie Sek I (8 Std.), Englisch (17 Std.) · Summe 25,0</td></tr>
+                <tr><td class="muted">Aufgaben außerhalb Unterricht</td><td>keine</td></tr>
+              </tbody>
+            </table>
+            <button class="btn sm" onclick="alert('Demo: Kurze Korrekturmeldung an Sekretariat/Schulleitung öffnen.')">Unstimmigkeit melden</button>
+          </div>
+
+          <div class="panel">
+            <h3 class="panel-title">2. Meine freiwilligen Wünsche &amp; Kenntnisse <span class="tag blue">Klasse 2 · freiwillig</span></h3>
+            <div class="subtle" style="margin-bottom:8px">Nur Sie tragen hier ein. Eine leere Liste hat keine Folgen. Sie bestimmen je Eintrag, wer ihn sieht:</div>
+            <div class="callout klasse2">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+                <strong>Betreuung „Jugend forscht“ – übernehmen</strong>
+                <span class="subtle">ab 2027/28 · verfällt 03/2029</span>
+              </div>
+              <div style="margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span class="subtle">Sichtbar für:</span>
+                <button class="pill-btn active" onclick="cycleVis(this)">🔒 Nur Schulleitung</button>
+                <span class="subtle">(Klick wechselt Sichtbarkeit)</span>
+              </div>
+            </div>
+            <div class="callout klasse2" style="margin-bottom:8px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+                <strong>Chemie Sek II – 12 bis 16 Std., Oberstufe unterrichten</strong>
+                <span class="subtle">2027/28 · gilt 1 Schuljahr</span>
+              </div>
+              <div style="margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span class="subtle">Sichtbar für:</span>
+                <button class="pill-btn active" onclick="cycleVis(this)">📘 Auch eigene Fachschaft</button>
+              </div>
+            </div>
+            <button class="btn sm primary" onclick="alert('Demo: Neuen freiwilligen Wunsch oder selbst gemeldete Kenntnis hinzufügen.')">+ Wunsch oder Kenntnis ergänzen</button>
+          </div>
+        </div>
+        <div class="panel" style="margin-top:14px">
+          <h3 class="panel-title">3. Gemeinsame Vereinbarungen <span class="tag amber">Klasse 3 · nur SL &amp; ich</span></h3>
+          <div class="callout klasse3" style="margin-bottom:0">
+            <strong>Betreuung „Jugend forscht“</strong> (Gespräch 12.01.2027 · <span class="tag green">von beiden bestätigt</span>)<br>
+            Ziel: Eigene Projektgruppe 2027/28, Organisation im Tandem mit HOF · Rückblick: Februar 2028 · <em>Hinweis „Rücksprache vor Zusatzaufgaben“: nicht gesetzt</em>.
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== ROLLE: SEKRETARIAT ==================== -->
+      <div id="role-sek" style="display:none">
+        <div class="callout">
+          <strong>Sekretariat – Nachweise &amp; externe Beschäftigte</strong> – Fokussierte Arbeitsliste ohne Zugriff auf Wünsche, Vereinbarungen oder Planvarianten.
+        </div>
+        <div class="panel">
+          <h3 class="panel-title">Pflichtnachweise &amp; Ablaufdaten <button class="btn sm primary" onclick="alert('Demo: Vorgelegte Bescheinigung mit Ablaufdatum eintragen.')">+ Nachweis eintragen</button></h3>
+          <table class="tbl">
+            <thead><tr><th>Person</th><th>Pflichtnachweis</th><th>Gültig bis</th><th>Status</th><th>Aktion</th></tr></thead>
+            <tbody>
+              <tr><td><strong>DEM</strong></td><td>Erste-Hilfe-Auffrischung (2 Jahre)</td><td>31.03.2027</td><td><span class="tag amber">läuft bald ab</span></td><td><button class="btn sm">Verlängern</button></td></tr>
+              <tr><td><strong>BRA</strong></td><td>Rettungsfähigkeit Schwimmen (4 Jahre)</td><td>31.07.2027</td><td><span class="tag amber">dieses Schuljahr</span></td><td><button class="btn sm">Verlängern</button></td></tr>
+              <tr><td><strong>HOF</strong></td><td>Fachkunde Strahlenschutz (5 Jahre)</td><td>30.11.2029</td><td><span class="tag green">gültig</span></td><td><button class="btn sm">Details</button></td></tr>
+              <tr><td><strong>SOM</strong></td><td>Vertragsende (Schulsozialarbeit · Stadt)</td><td>31.12.2027</td><td><span class="tag blue">Stammdaten Träger</span></td><td><button class="btn sm">Aktualisieren</button></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="footer-note">
+    <span>Interaktiver Wireframe-Prototyp zu <code>ui-ux-konzept.md</code> (B2) · Alle Personen und Zahlen erfunden (Abschnitt 3).</span>
+    <span>Klickbar: Rollen, Planstände, Schnellsuche, UV-Stepper, 📌-Vorbelegung, Live-Konfliktlösung HOF, Zügigkeits-Szenarien, Aufgaben- &amp; Personenblätter.</span>
+  </div>
+</div>
+
+<script>
+let currentRole = 'sl';
+let currentPlan = 'planung';
+let currentScenario = '4z';
+let currentFach = 'ch';
+let hofMa = 5;
+
+const AUFGABEN = [
+  {
+    id: 'gefahrstoff', titel: 'Gefahrstoffbeauftragung', art: 'Beauftragung mit Rechtspflicht',
+    zustand: 'allein', tags: ['allein', 'ohne_vert'],
+    badge: '<span class="tag red">Allein · keine 2. Fachkunde</span>',
+    herkunft: 'Pflicht der Schulleitung, übertragen mit Zustimmung (RISU-NRW)',
+    besetzung: 'Schulleitung (schriftlich, mit Zustimmung)', anrechnung: 'Aus Leitungszeit (ohne feste Zahl)',
+    traeger: 'HOF (Leitung · seit 6 J. · <strong style="color:var(--warn-txt)">Ruhestand 31.07.2028!</strong>)',
+    reserve: 'Niemand im Haus besitzt die Fachkunde Gefahrstoffe.',
+    wuensche: 'Keine Wünsche eingetragen.',
+    hinweis: 'Ohne Nachfolge fällt die Pflicht an die Schulleitung zurück. Rechtzeitig eine zweite Person qualifizieren.'
+  },
+  {
+    id: 'sammlung', titel: 'Sammlungsleitung Chemie', art: 'Organisation',
+    zustand: 'ok', tags: ['ok'],
+    badge: '<span class="tag amber">Abgabewunsch HOF</span>',
+    herkunft: 'Geschäftsverteilungsplan (BASS 21-02 Nr. 7)',
+    besetzung: 'Schulleitung', anrechnung: '1,0 Std. aus Schulkontingent',
+    traeger: 'HOF (Leitung, möchte ab 2027/28 abgeben) · DEM (Stellvertretung)',
+    reserve: 'NOW (Lehrbefähigung Chemie)',
+    wuensche: 'HOF: abgeben ab 2027/28-1 (sichtbar für Schulleitung).',
+    hinweis: 'Übergabe an Stellvertretung DEM liegt nahe; Gespräch und Zusage stehen noch aus.'
+  },
+  {
+    id: 'jufo', titel: 'Betreuung „Jugend forscht“', art: 'Schulprogramm',
+    zustand: 'unbesetzt', tags: ['unbesetzt', 'allein', 'ohne_vert', 'programm'],
+    badge: '<span class="tag amber">Soll 2 · Ist 1 (Unterdeckung)</span>',
+    herkunft: 'Schulprogrammziel „Forschendes Lernen in den Naturwissenschaften“',
+    besetzung: 'Schulleitung', anrechnung: 'keine',
+    traeger: 'HOF (1 von 2 Personen · Ruhestand 2028)',
+    reserve: 'Keine formale Pflichtvoraussetzung',
+    wuensche: 'NOW (übernehmen ab 2027/28, Tandem-Vereinbarung offen) · YIL (übernehmen).',
+    hinweis: 'Muss nicht in die Stellenausschreibung Chemie – voraussichtlich intern besetzbar.'
+  },
+  {
+    id: 'fako', titel: 'Vorsitz der Fachkonferenz Chemie', art: 'Wahlamt',
+    zustand: 'ok', tags: ['allein', 'ohne_vert'],
+    badge: '<span class="tag blue">Wahlamt · 1 Schuljahr</span>',
+    herkunft: 'Rechtspflicht (§ 70 Abs. 1 SchulG)',
+    besetzung: 'Wahl durch Fachkonferenz (nicht durch Schulleitung!)', anrechnung: 'keine',
+    traeger: 'HOF (Wahlperiode endet 31.07.2027)',
+    reserve: 'Alle Mitglieder der Fachkonferenz Chemie',
+    wuensche: 'Keine.',
+    hinweis: 'Schulleitung besetzt nicht, erinnert aber rechtzeitig an die Neuwahl.'
+  },
+  {
+    id: 'soz', titel: 'Schulsozialarbeit', art: 'Nichtlehrendes Personal',
+    zustand: 'allein', tags: ['allein', 'ohne_vert'],
+    badge: '<span class="tag amber">Vertrag endet 31.12.2027</span>',
+    herkunft: 'Schulträger / Jugendhilfe',
+    besetzung: 'Schulträger (Stadt)', anrechnung: '30 Zeitstunden (nicht in Unterrichtsbilanz)',
+    traeger: 'SOM (Sommer · Vertrag befristet bis 31.12.2027)',
+    reserve: 'Keine zweite Stelle an der Schule.',
+    wuensche: 'Für Beschäftigte anderer Träger bewusst nicht geführt.',
+    hinweis: 'Frühzeitig Verlängerung mit dem Schulträger klären (Wechsel mitten im Halbjahr).'
+  }
+];
+
+const PERSONEN = {
+  HOF: {
+    name: 'Hoffmann (HOF)', meta: 'Lebenszeit · Vollzeit · Chemie I/II, Mathematik I/II, Fachkunde Gefahrstoffe',
+    kap: '25,5 Pflicht − 3,0 Ermäßigung − 1,0 Anrechnung = <strong>21,5 Unterrichtssoll</strong> (aktuell 21,0 · Saldo −0,5)',
+    abgang: 'Ruhestand zum 31.07.2028 (<span class="tag amber">angekündigt</span>)',
+    einsaetze: 'Chemie Sek II (16 Std.: 2 LK, 2 GK) · Mathematik (5 Std.) · Sammlungsleitung (1 Anr.) · Gefahrstoffbeauftragung · Vorsitz Fachkonferenz Chemie · Jugend forscht',
+    wuensche: 'Sammlungsleitung Chemie abgeben ab 2027/28-1 · Wunschspanne Chemie: 16–20 Std.',
+    abgangsvorschau: [
+      ['Chemie Sek II (16 Std.)', 'DEM (6 Std., GK), NOW (bisher ohne Sek II)', 'Ausschreibungsbaustein: Sek II + LK; Übergabe 2027/28 starten'],
+      ['Mathematik (5 Std.)', 'Übrige Fachschaft', 'In Fachbilanz Mathematik prüfen'],
+      ['Sammlungsleitung', 'DEM (Stellvertretung)', 'Intern lösbar – Zusage einholen'],
+      ['Gefahrstoffbeauftragung', 'Niemand fachkundig', 'Kritisch: Fachkunde in Ausschreibung oder Fortbildung!'],
+      ['Jugend forscht', 'Wünsche: NOW, YIL', 'Intern lösbar – nicht in Ausschreibung aufnehmen']
+    ]
+  },
+  DEM: {
+    name: 'Demir (DEM)', meta: 'Lebenszeit · Vollzeit · Chemie I/II, Biologie I/II',
+    kap: '25,5 Pflicht = <strong>25,5 Unterrichtssoll</strong> (aktuell 26,0 · Saldo +0,5)',
+    abgang: 'nicht vor 2035 (<span class="tag dashed">rechnerisch</span>)',
+    einsaetze: 'Chemie Sek I (12) + Sek II (6) · Biologie (8) · Stellv. Sammlungsleitung · Lehrerrat (Wahlamt bis 31.07.2028)',
+    wuensche: 'Chemie 14–18 Std. · einen Leistungskurs übernehmen (für Fachschaft freigegeben).',
+    abgangsvorschau: null
+  },
+  NOW: {
+    name: 'Nowak (NOW)', meta: 'Probezeit · Vollzeit · Chemie I/II, Englisch I/II',
+    kap: '25,5 Pflicht = <strong>25,5 Unterrichtssoll</strong> (aktuell 25,0 · Saldo −0,5)',
+    abgang: 'nicht vor 2035 (<span class="tag dashed">rechnerisch</span>)',
+    einsaetze: 'Chemie Sek I (8) · Englisch (17) · keine Aufgaben außerhalb des Unterrichts',
+    wuensche: 'Jugend forscht übernehmen (ab 2027/28) · Chemie 12–16 Std., Oberstufe unterrichten · Vereinbarung: Tandem Jugend forscht mit HOF.',
+    abgangsvorschau: null
+  },
+  BRA: {
+    name: 'Brandt (BRA)', meta: 'Lebenszeit · Vollzeit · Physik I/II, Sport I/II · Stammschule hier',
+    kap: '25,5 Pflicht − 10,0 andere Schule (Abordnung bis 31.07.2027) = <strong>15,5 verfügbar hier</strong>',
+    abgang: 'Ende der Abordnung am 31.07.2027 → ab 2027/28 wieder 25,5 Std. hier.',
+    einsaetze: 'Physik (10) · Sport (6) · Rettungsfähigkeit gültig bis 31.07.2027',
+    wuensche: 'Keine eingetragen.',
+    abgangsvorschau: null
+  },
+  KRA: {
+    name: 'Kramer (KRA)', meta: 'Vorbereitungsdienst (LAA) · Biologie, Sport',
+    kap: '<strong>9,0 Std.</strong> selbstständiger Unterricht (2026/27-1 und -2), danach 0',
+    abgang: 'Ende der Ausbildung am 31.10.2027 (<span class="tag red">feststehend</span>)',
+    einsaetze: 'Biologie (5) · Sport (4) – zählt in der Vorschau ab 2027/28 automatisch nicht mehr mit.',
+    wuensche: 'Keine.',
+    abgangsvorschau: null
+  },
+  SOM: {
+    name: 'Sommer (SOM)', meta: 'Schulsozialarbeit · Dienstherr: Stadt (Schulträger)',
+    kap: '<strong>30 Zeitstunden</strong> (zählt nie in Unterrichtsstunden-Bilanzen)',
+    abgang: 'Vertragsende 31.12.2027 (<span class="tag amber">feststehend · mitten im HJ</span>)',
+    einsaetze: 'Aufgabe „Schulsozialarbeit“ (allein besetzt)',
+    wuensche: 'Für Personal anderer Träger bewusst nicht geführt.',
+    abgangsvorschau: null
+  }
+};
+
+function setRole(r) {
+  currentRole = r;
+  document.querySelectorAll('[data-role]').forEach(b => b.classList.toggle('active', b.dataset.role === r));
+  document.getElementById('role-sl').style.display = r === 'sl' ? 'block' : 'none';
+  document.getElementById('role-lk').style.display = r === 'lk' ? 'block' : 'none';
+  document.getElementById('role-sek').style.display = r === 'sek' ? 'block' : 'none';
+  document.getElementById('sl-nav').style.display = r === 'sl' ? 'flex' : 'none';
+  document.getElementById('plan-switcher').style.display = r === 'sl' ? 'flex' : 'none';
+  document.getElementById('variant-banner').classList.toggle('show', r === 'sl' && currentPlan === 'variante');
+  const labels = { sl: 'OIDC · Schulleitung (2FA)', lk: 'OIDC · Lehrkraft (NOW)', sek: 'OIDC · Sekretariat' };
+  document.getElementById('ctx-role-chip').textContent = labels[r];
+}
+
+function setPlan(p) {
+  currentPlan = p;
+  document.querySelectorAll('[data-plan]').forEach(b => b.classList.toggle('active', b.dataset.plan === p));
+  const badge = document.getElementById('ctx-plan-badge');
+  badge.className = 'plan-badge ' + p;
+  if (p === 'gueltig') badge.textContent = '🔒 2026/27-1 · Gültig (SVWS-Zeilen gesperrt)';
+  if (p === 'planung') badge.textContent = '✏️ 2027/28-1 · Planung (gekoppelt mit HJ 2)';
+  if (p === 'variante') badge.textContent = '🧪 Variante V2 · Tausch HOF ↔ YIL';
+  document.getElementById('variant-banner').classList.toggle('show', currentRole === 'sl' && p === 'variante');
+}
+
+function goSL(tab) {
+  if (currentRole !== 'sl') setRole('sl');
+  document.querySelectorAll('#sl-nav .nav-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.view-section').forEach(s => s.classList.toggle('active', s.id === 'view-' + tab));
+}
+
+function setUvStep(n) {
+  document.querySelectorAll('.step-btn').forEach(b => b.classList.toggle('active', Number(b.dataset.step) === n));
+  document.querySelectorAll('.step-pane').forEach(p => p.classList.toggle('active', p.id === 'uv-step-' + n));
+}
+
+function togglePin(btn, label) {
+  const pinned = btn.classList.toggle('pinned');
+  btn.textContent = pinned ? '📌 ' + label : 'Offen für Fachschaft';
+}
+
+function setAbgMode(mode) {
+  document.getElementById('abg-tab-konflikte').classList.toggle('active', mode === 'konflikte');
+  document.getElementById('abg-tab-matrix').classList.toggle('active', mode === 'matrix');
+  document.getElementById('abg-konflikte').style.display = mode === 'konflikte' ? 'block' : 'none';
+  document.getElementById('abg-matrix').style.display = mode === 'matrix' ? 'block' : 'none';
+}
+
+function openAbgDrawer(person) {
+  if (person !== 'HOF') {
+    document.getElementById('drw-feedback').innerHTML = '<strong>' + person + ':</strong> Aktuell kein Soll-Konflikt. Klicken Sie auf <strong>HOF</strong>, um die Live-Konfliktlösung zu testen.';
+  }
+}
+
+function setHofMa(val) {
+  hofMa = val;
+  const sum = 18 + val;
+  const saldo = +(sum - 21.5).toFixed(1);
+  const ok = saldo <= 0.5 && saldo >= -1.0;
+  document.getElementById('drw-ma-val').textContent = val + ' Std.';
+  document.getElementById('hof-ma-inline').textContent = val;
+  document.getElementById('hof-sum-inline').textContent = sum.toFixed(1).replace('.', ',');
+  document.getElementById('hof-saldo-inline').textContent = (saldo > 0 ? '+' : '') + saldo.toFixed(1).replace('.', ',');
+  document.getElementById('mtx-hof-ma').textContent = val;
+  document.getElementById('mtx-hof-sum').textContent = sum.toFixed(1).replace('.', ',');
+  document.getElementById('mtx-hof-saldo').innerHTML = ok
+    ? '<span class="tag green">' + saldo.toFixed(1).replace('.', ',') + '</span>'
+    : '<span class="tag red">+' + saldo.toFixed(1).replace('.', ',') + '</span>';
+  document.getElementById('mtx-row-hof').classList.toggle('conflict', !ok);
+  const card = document.getElementById('hof-conflict-card');
+  const tag = document.getElementById('hof-status-tag');
+  card.style.borderColor = ok ? 'var(--ok)' : 'var(--danger)';
+  tag.className = ok ? 'tag green' : 'tag red';
+  tag.textContent = ok ? '✓ Konflikt gelöst (Saldo −0,5)' : '🔴 Unterrichtssoll +1,5 Std.';
+  document.getElementById('abg-badge').textContent = ok ? '0' : '1';
+  document.getElementById('lb-konflikt-count').textContent = ok ? '0' : '1';
+  document.getElementById('lb-konflikt-count').style.color = ok ? 'var(--ok)' : 'var(--danger-txt)';
+  const navBadge = document.getElementById('nav-uv-badge');
+  navBadge.className = ok ? 'tag green' : 'tag red';
+  navBadge.textContent = ok ? '0 Konflikte' : '1 Konflikt';
+  document.getElementById('drw-feedback').innerHTML = ok
+    ? '<strong>Gelöst:</strong> HOF liegt mit 21,0 Std. sauber im Soll (Saldo −0,5). Der ursprüngliche Fachschaftsvorschlag (5 Std. Mathe) bleibt daneben als Referenz sichtbar; die 2 offenen Mathe-Stunden erscheinen auf dem Rückmeldeblatt.'
+    : '<strong>Live-Wirkung:</strong> Bei 5 Std. Mathematik liegt HOF <strong>+1,5 Std.</strong> über dem Unterrichtssoll. Klicken Sie auf „Auf 3 Std. senken“, um den Konflikt zu lösen.';
+}
+
+function setFachTab(tab) {
+  document.querySelectorAll('[data-ftab]').forEach(b => b.classList.toggle('active', b.dataset.ftab === tab));
+  ['vorschau', 'bilanz', 'varianten'].forEach(t => {
+    document.getElementById('ftab-' + t).style.display = t === tab ? 'block' : 'none';
+  });
+}
+
+function selectFach(f) {
+  currentFach = f;
+  document.getElementById('fach-item-ch').classList.toggle('selected', f === 'ch');
+  document.getElementById('fach-item-ma').classList.toggle('selected', f === 'ma');
+  document.getElementById('cf-ch').classList.toggle('active', f === 'ch');
+  document.getElementById('cf-ma').classList.toggle('active', f === 'ma');
+  renderForecast();
+}
+
+function setScenario(sc) {
+  currentScenario = sc;
+  document.getElementById('sc-4z').classList.toggle('active', sc === '4z');
+  document.getElementById('sc-3z').classList.toggle('active', sc === '3z');
+  renderForecast();
+}
+
+function renderForecast() {
+  const box = document.getElementById('forecast-chart');
+  const exp = document.getElementById('forecast-explain');
+  if (currentFach === 'ma') {
+    box.innerHTML = `
+      <div style="font-weight:600;margin-bottom:8px">Gegenprobe Pflichtfach Mathematik (nur EF · heute 3 GK à 27 SuS = 81 SuS, Richtgröße max. 28)</div>
+      <table class="tbl">
+        <thead><tr><th>Jahrgang EF</th><th class="num">Schülerzahl</th><th class="num">Mind. Kurse (max. 28)</th><th class="num">Ganzkurs-Korridor</th><th>Bewertung</th></tr></thead>
+        <tbody>
+          <tr><td>2026/27–2030/31 (3-zügig)</td><td class="num">81</td><td class="num">3 GK</td><td class="num"><strong>9 bis 9 Std.</strong></td><td><span class="tag green">Auslastung 96 %</span></td></tr>
+          <tr><td>ab 2031/32 (4-zügig)</td><td class="num">108</td><td class="num">4 GK (108/28 = 3,86)</td><td class="num"><strong>12 bis 12 Std.</strong></td><td><span class="tag red">+3 Std. sicher</span></td></tr>
+        </tbody>
+      </table>`;
+    exp.innerHTML = '<strong>Warum der Korridor wichtig ist:</strong> In einem voll ausgelasteten Pflichtfach fallen Unter- und Obergrenze zusammen (<strong>+3 Std. sicher</strong>). Im Wahlfach Chemie dagegen fangen halbleere Kurse einen Teil des Zuwachses auf – wechseln Sie oben auf <em>Wahlfach Chemie</em> zum Vergleich.';
+    return;
+  }
+
+  const rows = currentScenario === '4z'
+    ? [
+        ['2026/27', 24, 22, 22, 22, 46, '46–46', 46],
+        ['2027/28', 26, 22, 22, 22, 48, '48–48', 48],
+        ['2028/29', 28, 22, 22, 22, 50, '50–50', 30],
+        ['2029/30', 30, 22, 22, 22, 52, '52–52', 30],
+        ['2030/31', 32, 22, 22, 22, 54, '54–54', 30],
+        ['2031/32', 32, 24, 22, 25, 56, '54–57', 30],
+        ['2032/33', 32, 26.7, 22, 28, 58.7, '54–60', 30],
+        ['2033/34', 32, 29.3, 22, 31, 61.3, '54–63', 30]
+      ]
+    : [
+        ['2026/27', 24, 22, 22, 22, 46, '46–46', 46],
+        ['2027/28', 26, 22, 22, 22, 48, '48–48', 48],
+        ['2028/29', 28, 22, 22, 22, 50, '50–50', 30],
+        ['2029/30', 28, 22, 22, 22, 50, '50–50', 30],
+        ['2030/31', 28, 22, 22, 22, 50, '50–50', 30],
+        ['2031/32', 26, 24, 22, 25, 50, '48–51', 30],
+        ['2032/33', 24, 26.7, 22, 28, 50.7, '46–52', 30],
+        ['2033/34', 24, 27.3, 22, 28, 51.3, '46–52', 30]
+      ];
+
+  let html = `<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+    <strong>Chemie 2026/27–2033/34 (${currentScenario === '4z' ? 'Dauerhaft 4-zügig' : 'Dreizügig ab 2027/28'})</strong>
+    <span class="subtle">Aktuelle Kursauslastung Sek II: 65 % (Richtgrößen GK 28 / LK 24)</span>
+  </div>
+  <table class="tbl"><thead><tr><th>Schuljahr</th><th class="num">Sek I (berechnet)</th><th class="num">Sek II Trend</th><th class="num">Gesamt-Korridor</th><th>Bedarf vs. Bestand (ab 2028 ohne HOF)</th></tr></thead><tbody>`;
+  for (const r of rows) {
+    const pctNeed = Math.round((r[5] / 66) * 100);
+    const pctCap = Math.round((r[7] / 66) * 100);
+    const gap = Math.round((r[5] - r[7]) * 10) / 10;
+    html += `<tr>
+      <td><strong>${r[0]}</strong></td>
+      <td class="num">${r[1]}</td>
+      <td class="num">${String(r[2]).replace('.', ',')}</td>
+      <td class="num"><strong>${r[6]} Std.</strong></td>
+      <td style="min-width:190px">
+        <div style="position:relative;height:14px;background:var(--bg-muted);border-radius:4px;overflow:hidden">
+          <div style="position:absolute;left:0;top:0;bottom:0;width:${pctNeed}%;background:color-mix(in srgb, var(--danger) 30%, transparent)"></div>
+          <div style="position:absolute;left:0;top:0;bottom:0;width:${pctCap}%;background:var(--accent-brand)"></div>
+        </div>
+        <div class="subtle">${gap > 0 ? 'Lücke ca. ' + String(gap).replace('.', ',') + ' Std. (HOF ausgeschieden)' : 'Gedeckt (' + r[7] + ' Std. Bestand)'}</div>
+      </td>
+    </tr>`;
+  }
+  html += '</tbody></table>';
+  box.innerHTML = html;
+  exp.innerHTML = currentScenario === '4z'
+    ? '<strong>Lesart (Dauerhaft 4-zügig):</strong> Sek I wächst sicher von 24 auf 32 Std. (+8). In Sek II zeigt der <strong>Ganzkurs-Korridor 54 bis 63 Std.</strong> (statt nur 61,3), dass 0 bis +9 zusätzliche Sek-II-Stunden von Kursauslastung und Wahlen abhängen. Externe EF-Übergänger werden über <code>zuzug_extern</code> additiv statt multiplikativ gerechnet.'
+    : '<strong>Lesart (Dreizügig ab 2027/28):</strong> Der Mehrbedarf bleibt vorübergehend (Spitze ca. 46–52 Std. in 2032/34) und fällt danach zurück auf 46 Std. – wichtig für die Entscheidung über eine Dauerstelle.';
+}
+
+function filterAufgaben(filter) {
+  document.querySelectorAll('#aufg-chips .chip').forEach(c => c.classList.remove('active'));
+  const labels = { alle: 'Alle', unbesetzt: 'Unbesetzt', allein: 'Allein', ohne_vert: 'Ohne Vertretung', programm: 'Schulprogramm' };
+  document.querySelectorAll('#aufg-chips .chip').forEach(c => {
+    if (c.textContent.startsWith(labels[filter])) c.classList.add('active');
+  });
+  const list = AUFGABEN.filter(a => filter === 'alle' || a.tags.includes(filter));
+  const cont = document.getElementById('aufg-list');
+  cont.innerHTML = '<h3 class="panel-title">Aufgabenkatalog</h3>' + list.map(a => `
+    <button class="list-item" id="aufg-btn-${a.id}" onclick="selectAufgabe('${a.id}')">
+      <div><strong>${a.titel}</strong><div class="subtle">${a.art}</div></div>${a.badge}
+    </button>`).join('');
+  if (list.length) selectAufgabe(list[0].id);
+}
+
+function selectAufgabe(id) {
+  const a = AUFGABEN.find(x => x.id === id) || AUFGABEN[0];
+  document.querySelectorAll('#aufg-list .list-item').forEach(b => b.classList.remove('selected'));
+  const btn = document.getElementById('aufg-btn-' + a.id);
+  if (btn) btn.classList.add('selected');
+  document.getElementById('aufg-detail').innerHTML = `
+    <h3 class="panel-title">${a.titel} ${a.badge}</h3>
+    <table class="tbl" style="margin-bottom:10px">
+      <tbody>
+        <tr><td class="muted" style="width:150px">Herkunft / Fundstelle</td><td>${a.herkunft}</td></tr>
+        <tr><td class="muted">Besetzungsweg</td><td>${a.besetzung}</td></tr>
+        <tr><td class="muted">Anrechnung / Topf</td><td>${a.anrechnung}</td></tr>
+        <tr><td class="muted">Aktuelle Träger</td><td>${a.traeger}</td></tr>
+        <tr><td class="muted">Weitere Qualifizierte</td><td>${a.reserve}</td></tr>
+        <tr><td class="muted">Freigegebene Wünsche</td><td>${a.wuensche}</td></tr>
+      </tbody>
+    </table>
+    <div class="callout" style="margin-bottom:0"><strong>Einordnung (nur Übersicht, keine Entscheidung):</strong> ${a.hinweis}</div>`;
+}
+
+function selectPerson(id, showAbgang = false) {
+  const p = PERSONEN[id] || PERSONEN.HOF;
+  document.querySelectorAll('#view-kollegium .list-item').forEach(b => b.classList.remove('selected'));
+  const el = document.getElementById('p-item-' + id);
+  if (el) el.classList.add('selected');
+  let abgHtml = '';
+  if (p.abgangsvorschau) {
+    abgHtml = `<div style="margin-top:12px">
+      <div style="font-weight:700;margin-bottom:6px">Abgangsvorschau ${p.name} (was frei wird &amp; was im Haus lösbar ist)</div>
+      <table class="tbl"><thead><tr><th>Aufgabe</th><th>Reserve / Wünsche</th><th>Befund</th></tr></thead><tbody>`
+      + p.abgangsvorschau.map(r => `<tr><td><strong>${r[0]}</strong></td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('')
+      + '</tbody></table></div>';
+  }
+  document.getElementById('person-detail').innerHTML = `
+    <h3 class="panel-title">${p.name} <span class="tag svws">SVWS + Werkzeug</span></h3>
+    <div class="subtle" style="margin-bottom:10px">${p.meta}</div>
+    <table class="tbl">
+      <tbody>
+        <tr><td class="muted" style="width:140px">Kapazität</td><td>${p.kap}</td></tr>
+        <tr><td class="muted">Abgang / Befristung</td><td>${p.abgang}</td></tr>
+        <tr><td class="muted">Aktuelle Einsätze</td><td>${p.einsaetze}</td></tr>
+        <tr><td class="muted">Wünsche (Klasse 2)</td><td>${p.wuensche}</td></tr>
+      </tbody>
+    </table>
+    ${abgHtml}`;
+}
+
+function cycleVis(btn) {
+  const states = ['🔒 Nur Schulleitung', '👥 Auch Aufgabenplanung', '📘 Auch eigene Fachschaft'];
+  const idx = (states.indexOf(btn.textContent) + 1) % states.length;
+  btn.textContent = states[idx];
+}
+
+const SEARCH_INDEX = [
+  { label: 'HOF · Hoffmann (Personenblatt & Abgangsvorschau)', type: 'Person', run: () => { goSL('kollegium'); selectPerson('HOF', true); } },
+  { label: 'DEM · Demir (Personenblatt)', type: 'Person', run: () => { goSL('kollegium'); selectPerson('DEM'); } },
+  { label: 'NOW · Nowak (Personenblatt)', type: 'Person', run: () => { goSL('kollegium'); selectPerson('NOW'); } },
+  { label: 'SOM · Sommer (Vertragsende 2027)', type: 'Person', run: () => { goSL('kollegium'); selectPerson('SOM'); } },
+  { label: 'Chemie (Fachbilanz & Zügigkeits-Korridor)', type: 'Fach', run: () => { goSL('faecher'); selectFach('ch'); setFachTab('vorschau'); } },
+  { label: 'Mathematik (Pflichtfach-Gegenprobe)', type: 'Fach', run: () => { goSL('faecher'); selectFach('ma'); setFachTab('vorschau'); } },
+  { label: 'Gefahrstoffbeauftragung (Kritische Aufgabe)', type: 'Aufgabe', run: () => { goSL('aufgaben'); filterAufgaben('alle'); selectAufgabe('gefahrstoff'); } },
+  { label: 'Sammlungsleitung Chemie (Abgabewunsch)', type: 'Aufgabe', run: () => { goSL('aufgaben'); filterAufgaben('alle'); selectAufgabe('sammlung'); } },
+  { label: 'UV-Abgleich 2027/28 (Konflikt HOF)', type: 'UV', run: () => { goSL('uv'); setUvStep(4); } }
+];
+
+function handleSearch(q) {
+  const box = document.getElementById('search-results');
+  const term = (q || '').trim().toLowerCase();
+  if (!term) { box.classList.remove('open'); return; }
+  const hits = SEARCH_INDEX.filter(i => i.label.toLowerCase().includes(term));
+  if (!hits.length) {
+    box.innerHTML = '<div class="subtle" style="padding:6px 8px">Keine Treffer im Beispielbestand.</div>';
+  } else {
+    box.innerHTML = hits.map((h, i) => `<button class="search-item" onclick="runSearch(${SEARCH_INDEX.indexOf(h)})"><span>${h.label}</span><span class="tag">${h.type}</span></button>`).join('');
+  }
+  box.classList.add('open');
+}
+function runSearch(idx) {
+  document.getElementById('search-results').classList.remove('open');
+  document.getElementById('quick-search').value = '';
+  SEARCH_INDEX[idx].run();
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest('.ctx-right')) document.getElementById('search-results').classList.remove('open');
+});
+
+// Init
+renderForecast();
+filterAufgaben('alle');
+selectPerson('HOF', true);
+</script>
+</body>
+</html>

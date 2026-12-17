@@ -62,7 +62,7 @@ Fachwerk soll eine Website werden, die nur im Verwaltungsnetz der Schule erreich
 
 Namen, Fächer, Stundenumfang und Unterrichtseinsatz soll niemand doppelt pflegen müssen. Das Werkzeug liest sie standardmäßig aus einer SVWS-SQLite-Sicherung ein (perspektivisch auch direkt vom SVWS-Server, der Datenbank hinter SchILD-NRW 3). Von Hand kommt nur hinzu, was dort nicht steht, vor allem der Aufgabenkatalog und die Wünsche der Lehrkräfte.
 
-Für die Unterrichtsverteilung ist dieser Ablauf vorgesehen: Die Schulleitung gibt je Fach die zu belegenden Lerngruppen aus (bei Bedarf mit einzelnen Vorbelegungen für Kontinuität), die Fachschaften reichen über strukturierte Formulare ihren Vorschlag ein, und das Werkzeug zeigt beim Abgleich über alle Fächer, wo die Vorschläge nicht zusammenpassen. Es rechnet keine Verteilung aus und schlägt niemanden für eine Aufgabe vor. Die Entscheidung bleibt bei der Schulleitung. Für das eigene Personenblatt und freiwillige Selbstauskünfte ist eine abgesicherte Anmeldung über das Schul-SSO (zum Beispiel Keycloak) vorgesehen, sodass Lehrkräfte dafür keinen direkten Zugang zum Verwaltungsnetz benötigen.
+Für die Unterrichtsverteilung ist dieser Ablauf vorgesehen: Die Schulleitung gibt je Fach die zu belegenden Lerngruppen aus (bei Bedarf mit einzelnen Vorbelegungen für Kontinuität), die Fachschaften reichen über strukturierte Formulare ihren Vorschlag ein, und das Werkzeug zeigt beim Abgleich über alle Fächer, wo die Vorschläge nicht zusammenpassen. Es rechnet keine Verteilung aus und schlägt niemanden für eine Aufgabe vor. Die Entscheidung bleibt bei der Schulleitung. Für das eigene Personenblatt und freiwillige Selbstauskünfte ist eine offene Anmeldung über OpenID Connect (OIDC, zum Beispiel über Keycloak – erweiterbar für weitere Schul-Anmeldungen) vorgesehen, sodass Lehrkräfte dafür keinen direkten Zugang zum Verwaltungsnetz benötigen.
 
 Einschätzungen über Personen, etwa zu Kompetenz oder Engagement, speichert das Werkzeug bewusst nicht. Festgehalten wird nur, was Schulleitung und Lehrkraft gemeinsam vereinbaren.
 
@@ -83,6 +83,7 @@ Die ausführliche Liste steht in `ROADMAP.md`. Dort steht auch, welche Stellen d
 | in fünf Minuten wissen wollen, worum es geht | `gesamtwerkzeug-kurzfassung.md` |
 | die Idee prüfen oder an Ihrer Schule besprechen wollen | `gesamtwerkzeug-hauptentwurf.md`, Abschnitte 1, 3, 4 und 6 |
 | wissen wollen, wie die Daten aufgebaut sind und woher sie kommen | `gesamtwerkzeug-hauptentwurf.md`, Abschnitte 2 und 7. Das Schaubild steht dort in Abschnitt 2.1 |
+| wissen wollen, wie die Oberfläche aufgebaut ist und bedient wird | `ui-ux-konzept.md` und die interaktiven Wireframe-Mockups in `ui-ux-mockups.html` (im Browser öffnen) |
 | eine Rechtsaussage nachprüfen wollen | die acht Berichte in `recherche/`, jeweils mit Fundstellen |
 
 Die Dateien mit der Endung `.md` sind einfache Textdateien. Ein Klick darauf genügt, die Seite zeigt sie fertig formatiert an. Die Datei `gesamtwerkzeug-datenmodell.html` enthält dasselbe Schaubild für den Browser, wenn man die Dateien heruntergeladen hat.

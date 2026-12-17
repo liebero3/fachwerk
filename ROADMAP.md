@@ -13,8 +13,8 @@ Stand 16. Dezember 2026. Reihenfolge nach Abhängigkeit.
 
 ## B. Vom Datenmodell zur Website (weiterhin Konzept)
 
-- [x] B1. Zugang der Lehrkräfte geklärt (17.12.2026): Standardweg ist die Anmeldung über das Schul-SSO (Keycloak / OIDC) für eigenes Personenblatt und freiwillige Selbstauskunft (mit besonders geschütztem Zugriff für Schulleitungssichten), während Fachschaftsvorschläge über Formulare und Import laufen. Datenschutz-Prüfung dazu bleibt Teil von D.
-- [ ] B2. Seitenplan: Welche Seiten hat die Website, welche Sicht aus Abschnitt 4 liegt auf welcher Seite, was sieht welche Rolle? Dazu einfache Skizzen der wichtigsten Seiten (Lagebild, Fachbilanz/Vorschau, Aufgabenblatt, Personenblatt/Selbstauskunft, UV-Abgleich und Formular-Import).
+- [x] B1. Zugang der Lehrkräfte geklärt (17.12.2026): Standardweg ist eine erweiterbare OpenID-Connect-Anbindung (OIDC, z. B. Keycloak als erster Provider, offen für weitere Provider) für eigenes Personenblatt und freiwillige Selbstauskunft (mit besonders geschütztem Zugriff für Schulleitungssichten), während Fachschaftsvorschläge über Formulare und Import laufen. Datenschutz-Prüfung dazu bleibt Teil von D.
+- [x] B2. Seitenplan und Usability-Konzept erstellt (17.12.2026): `ui-ux-konzept.md` (5 Arbeitsräume für die Schulleitung, reduzierter Einstieg für Lehrkräfte und Sekretariat, Zuordnung aller 26 Sichten) samt interaktiven Wireframe-Mockups in `ui-ux-mockups.html`.
 - [ ] B3. Ablauf des Imports aus der SVWS-SQLite-Sicherung im Einzelnen: welche Tabellen, welche Reihenfolge, Deduplizierung von `SchuelerLeistungsdaten`, was die Prüfliste zeigt, und wie der Export der entschiedenen Unterrichtsverteilung (CSV / ggf. Untis-`GPU002`) abläuft; REST-API nur perspektivisch. Grundlage ist `recherche/datenquellen-svws-schema.md`.
 - [ ] B4. Erfundener Datensatz einer ganzen Schule (etwa 80 Lehrkräfte, alle Fächer) für Lückenprobe und Vorführung. Das Beispiel im Entwurf hat nur wenige Personen und ein Fach.
 - [ ] B5. Umsetzungsplan: Technik, Betrieb, Ausbaustufen nach Abschnitt 7.8. Erst danach Programmierung. Dann ist auch eine Lizenz für den Code festzulegen.
