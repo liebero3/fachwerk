@@ -1,4 +1,4 @@
-import { berechneSekretariatWorkspace, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { berechneSekretariatWorkspace, ladePlanAbzugAusDb, lokalesDatumDe } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSekretariatOderSchulleitung } from "@/lib/session";
@@ -11,13 +11,16 @@ export default async function SekretariatPage({
 }: {
   searchParams: Promise<{ plan?: string; tab?: string }>;
 }) {
-  await requireSekretariatOderSchulleitung();
+  const session = await requireSekretariatOderSchulleitung();
+  const role = (session.user as { role?: string }).role ?? "schulleitung";
   const sp = await searchParams;
   const { db } = getKernConnection();
   const abzug = ladePlanAbzugAusDb(db);
   const ctx = loesePlanKontext(abzug, sp.plan);
-  const heute = new Date().toISOString().slice(0, 10);
-  const workspace = berechneSekretariatWorkspace(abzug, ctx.plan?.plan_id ?? null, heute);
+  const heute = lokalesDatumDe();
+  const workspace = berechneSekretariatWorkspace(abzug, ctx.plan?.plan_id ?? null, heute, {
+    nurGueltigeAufgaben: role === "sekretariat",
+  });
 
   return (
     <section className="space-y-4">

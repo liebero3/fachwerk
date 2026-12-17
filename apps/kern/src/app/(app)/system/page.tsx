@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Link from "next/link";
 import { schule_einstellung } from "@fachwerk/schema";
+import { listBenutzerKonten } from "@/lib/auth";
 import { getBackupDir, getKernConnection } from "@/lib/db";
 import { isTwoFactorRequired, requireSekretariatOderSchulleitung } from "@/lib/session";
 import { SystemPanel } from "./SystemPanel";
@@ -39,6 +40,8 @@ export default async function SystemPage({
     istSchulleitung && !twoFactorPending
       ? Boolean(getKernConnection().db.select().from(schule_einstellung).limit(1).all()[0]?.gvp_anrechnung_kollegium)
       : false;
+
+  const benutzerKonten = istSchulleitung && !twoFactorPending ? listBenutzerKonten() : [];
 
   return (
     <section className="space-y-6">
@@ -103,6 +106,7 @@ export default async function SystemPage({
         backupsDisabled={twoFactorPending}
         showSchulleitungCards={istSchulleitung && !twoFactorPending}
         initialGvpAnrechnungKollegium={gvpAnrechnungKollegium}
+        initialKonten={benutzerKonten}
       />
     </section>
   );

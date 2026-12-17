@@ -4,6 +4,7 @@ import {
   berechneLagebild,
   berechneUvWorkspace,
   ladePlanAbzugAusDb,
+  lokalesDatumDe,
 } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
 import { getKernConnection } from "@/lib/db";
@@ -52,7 +53,7 @@ export default async function LagebildPage({
   const { db } = getKernConnection();
   const abzug = ladePlanAbzugAusDb(db);
   const ctx = loesePlanKontext(abzug, sp.plan, sp.variante);
-  const heute = new Date().toISOString().slice(0, 10);
+  const heute = lokalesDatumDe();
   const lagebild = berechneLagebild(abzug, ctx.planId, heute, ctx.zuteilungenOverride, ctx.varianteId);
   const gvpWs = ctx.planId ? berechneAufgabenGvpWorkspace(abzug, ctx.planId, heute) : null;
   const lauf = jahreslaufHinweis(ctx.plan?.halbjahr);
@@ -425,50 +426,61 @@ export default async function LagebildPage({
               </div>
               {gvpWs && (
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
-                  <Link
-                    href={`/aufgaben?plan=${encodeURIComponent(ctx.plan.plan_id)}&filter=unbesetzt`}
-                    className={`rounded px-2 py-1 font-medium ${
-                      gvpWs.zaehler.unbesetzt > 0
-                        ? "bg-red-100 text-red-900 hover:bg-red-200"
-                        : "bg-slate-100 text-slate-600"
-                    }`}
-                  >
-                    Unbesetzt: {gvpWs.zaehler.unbesetzt}
-                  </Link>
-                  <Link
-                    href={`/aufgaben?plan=${encodeURIComponent(ctx.plan.plan_id)}&filter=allein`}
-                    className="rounded bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
-                  >
-                    Allein besetzt: {gvpWs.zaehler.allein_besetzt}
-                  </Link>
-                  <Link
-                    href={`/aufgaben?plan=${encodeURIComponent(ctx.plan.plan_id)}&filter=ohne_vertretung`}
-                    className={`rounded px-2 py-1 font-medium ${
-                      gvpWs.zaehler.ohne_vertretung > 0
-                        ? "bg-amber-100 text-amber-950 hover:bg-amber-200"
-                        : "bg-slate-100 text-slate-600"
-                    }`}
-                  >
-                    Ohne Vertretung: {gvpWs.zaehler.ohne_vertretung}
-                  </Link>
-                  <Link
-                    href={`/aufgaben?plan=${encodeURIComponent(ctx.plan.plan_id)}&filter=ohne_zweite_qual`}
-                    className={`rounded px-2 py-1 font-medium ${
-                      gvpWs.zaehler.ohne_zweite_qualifizierte_person > 0
-                        ? "bg-amber-100 text-amber-950 hover:bg-amber-200"
-                        : "bg-slate-100 text-slate-600"
-                    }`}
-                  >
-                    Ohne 2. qual. Person: {gvpWs.zaehler.ohne_zweite_qualifizierte_person}
-                  </Link>
-                  {gvpWs.zaehler.schulprogramm_ungedeckt > 0 && (
-                    <Link
-                      href={`/aufgaben?plan=${encodeURIComponent(ctx.plan.plan_id)}&tab=schulprogramm`}
-                      className="rounded bg-red-100 px-2 py-1 font-medium text-red-900 hover:bg-red-200"
-                    >
-                      SP ungedeckt: {gvpWs.zaehler.schulprogramm_ungedeckt}
-                    </Link>
-                  )}
+                  {(() => {
+                    const mkAufgHref = (extra: Record<string, string>) => {
+                      const qs = new URLSearchParams(planQs);
+                      for (const [k, v] of Object.entries(extra)) qs.set(k, v);
+                      return `/aufgaben?${qs.toString()}`;
+                    };
+                    return (
+                      <>
+                        <Link
+                          href={mkAufgHref({ filter: "unbesetzt" })}
+                          className={`rounded px-2 py-1 font-medium ${
+                            gvpWs.zaehler.unbesetzt > 0
+                              ? "bg-red-100 text-red-900 hover:bg-red-200"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          Unbesetzt: {gvpWs.zaehler.unbesetzt}
+                        </Link>
+                        <Link
+                          href={mkAufgHref({ filter: "allein" })}
+                          className="rounded bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
+                        >
+                          Allein besetzt: {gvpWs.zaehler.allein_besetzt}
+                        </Link>
+                        <Link
+                          href={mkAufgHref({ filter: "ohne_vertretung" })}
+                          className={`rounded px-2 py-1 font-medium ${
+                            gvpWs.zaehler.ohne_vertretung > 0
+                              ? "bg-amber-100 text-amber-950 hover:bg-amber-200"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          Ohne Vertretung: {gvpWs.zaehler.ohne_vertretung}
+                        </Link>
+                        <Link
+                          href={mkAufgHref({ filter: "ohne_zweite_qual" })}
+                          className={`rounded px-2 py-1 font-medium ${
+                            gvpWs.zaehler.ohne_zweite_qualifizierte_person > 0
+                              ? "bg-amber-100 text-amber-950 hover:bg-amber-200"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          Ohne 2. qual. Person: {gvpWs.zaehler.ohne_zweite_qualifizierte_person}
+                        </Link>
+                        {gvpWs.zaehler.schulprogramm_ungedeckt > 0 && (
+                          <Link
+                            href={mkAufgHref({ tab: "schulprogramm" })}
+                            className="rounded bg-red-100 px-2 py-1 font-medium text-red-900 hover:bg-red-200"
+                          >
+                            SP ungedeckt: {gvpWs.zaehler.schulprogramm_ungedeckt}
+                          </Link>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               )}
             </div>

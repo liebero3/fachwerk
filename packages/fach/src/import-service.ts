@@ -1,5 +1,7 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import {
+  aenderungsprotokoll,
   aufgabe,
   bedarf,
   besetzungsvorgang,
@@ -1510,13 +1512,34 @@ export function uebernehmeImportPaketInTransaktion(
     }
   }
 
-  // 9. Stufe 3 Sekretariatsliste „Im SVWS zu berichtigen“ synchronisieren & behobene automatisch abhaken
+  // 9. Stufe 3 Sekretariatsliste „Im SVWS zu berichtigen“ synchronisieren & behobene automatisch abhaken (P2-2, P2-3)
   const aktiveSvwsSchluessel = new Set<string>();
   const jetztIso = new Date().toISOString();
+  const existingByKey = new Map(
+    (
+      conn.sqlite
+        .prepare(
+          `SELECT berichtigung_id, schluessel, status, erledigt_von FROM svws_berichtigung
+           WHERE plan_id = ? AND quelle = 'SVWS-Import'`,
+        )
+        .all(planId) as Array<{
+        berichtigung_id: string;
+        schluessel: string;
+        status: string;
+        erledigt_von: string | null;
+      }>
+    ).map((r) => [r.schluessel, r]),
+  );
+
   for (const w of paket.warnungen) {
     if (w.kategorie !== "im_svws_berichtigen") continue;
-    const schluessel = `${w.code}::${w.bezug ?? w.text}`;
+    // P2-2: Text-Hash in Schlüssel einbeziehen, damit gleichnamige Kurse in verschiedenen Jahrgängen nicht kollidieren
+    const textHash = crypto.createHash("sha256").update(w.text, "utf-8").digest("hex").slice(0, 10);
+    const schluessel = `${w.code}::${w.bezug ?? ""}::${textHash}`;
     aktiveSvwsSchluessel.add(schluessel);
+    const prev = existingByKey.get(schluessel);
+    const berId = prev?.berichtigung_id ?? newId("BER");
+
     conn.sqlite
       .prepare(
         `INSERT INTO svws_berichtigung
@@ -1529,22 +1552,46 @@ export function uebernehmeImportPaketInTransaktion(
            erledigt_am = NULL,
            erledigt_von = NULL`,
       )
-      .run(newId("BER"), planId, schluessel, w.code, w.text, w.bezug ?? null, jetztIso);
+      .run(berId, planId, schluessel, w.code, w.text, w.bezug ?? null, jetztIso);
+
+    // P2-3: Wiederöffnen nach manuellem Erledigt protokollieren
+    if (prev && prev.status === "erledigt") {
+      conn.db
+        .insert(aenderungsprotokoll)
+        .values({
+          log_id: newId("LOG"),
+          zeitpunkt: jetztIso,
+          benutzer_kennung: "SVWS-Import",
+          tabelle: "svws_berichtigung",
+          datensatz_id: prev.berichtigung_id,
+          aktion: "svws_berichtigung_wiedergeoeffnet_import",
+          alt_wert_json: JSON.stringify({ status: prev.status, erledigt_von: prev.erledigt_von }),
+          neu_wert_json: JSON.stringify({ status: "offen", code: w.code }),
+        })
+        .run();
+    }
   }
-  const bestehendeBerichtigungen = conn.sqlite
-    .prepare(
-      `SELECT berichtigung_id, schluessel FROM svws_berichtigung
-       WHERE plan_id = ? AND quelle = 'SVWS-Import' AND status = 'offen'`,
-    )
-    .all(planId) as Array<{ berichtigung_id: string; schluessel: string }>;
   const updBerErledigt = conn.sqlite.prepare(
     `UPDATE svws_berichtigung
      SET status = 'erledigt', erledigt_am = ?, erledigt_von = 'Auto-Abgleich Folgeimport'
      WHERE berichtigung_id = ?`,
   );
-  for (const row of bestehendeBerichtigungen) {
-    if (!aktiveSvwsSchluessel.has(row.schluessel)) {
+  for (const row of existingByKey.values()) {
+    if (row.status === "offen" && !aktiveSvwsSchluessel.has(row.schluessel)) {
       updBerErledigt.run(jetztIso, row.berichtigung_id);
+      conn.db
+        .insert(aenderungsprotokoll)
+        .values({
+          log_id: newId("LOG"),
+          zeitpunkt: jetztIso,
+          benutzer_kennung: "SVWS-Import",
+          tabelle: "svws_berichtigung",
+          datensatz_id: row.berichtigung_id,
+          aktion: "svws_berichtigung_auto_erledigt",
+          alt_wert_json: JSON.stringify({ status: "offen" }),
+          neu_wert_json: JSON.stringify({ status: "erledigt", erledigt_von: "Auto-Abgleich Folgeimport" }),
+        })
+        .run();
     }
   }
 

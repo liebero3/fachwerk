@@ -1,10 +1,12 @@
 import crypto from "node:crypto";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
+import { hashPassword } from "better-auth/crypto";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { genericOAuth, twoFactor } from "better-auth/plugins";
 import * as schema from "@fachwerk/schema";
+import { Fachfehler } from "@fachwerk/fach";
 import { getKernConnection } from "./db";
 
 declare global {
@@ -111,3 +113,129 @@ export const auth = betterAuth({
   },
   plugins: buildPlugins(),
 });
+
+export interface BenutzerKontoEintrag {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  twoFactorEnabled: boolean;
+  createdAt: string;
+}
+
+/** Liefert alle lokalen Benutzerkonten ohne Geheimnisse (nur für Schulleitung). */
+export function listBenutzerKonten(): BenutzerKontoEintrag[] {
+  const { db } = getKernConnection();
+  return db
+    .select({
+      id: schema.user.id,
+      name: schema.user.name,
+      email: schema.user.email,
+      role: schema.user.role,
+      twoFactorEnabled: schema.user.twoFactorEnabled,
+      createdAt: schema.user.createdAt,
+    })
+    .from(schema.user)
+    .all()
+    .map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      role: u.role,
+      twoFactorEnabled: Boolean(u.twoFactorEnabled),
+      createdAt: u.createdAt instanceof Date ? u.createdAt.toISOString() : String(u.createdAt),
+    }))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/**
+ * Legt ein lokales Benutzerkonto (Sekretariat oder weitere Schulleitung) ausschließlich
+ * über die authentisierte Schulleitungs-API an (P1-13).
+ * Die öffentliche Selbstregistrierung über Better Auth bleibt dadurch dauerhaft gesperrt,
+ * und die aktive Schulleitungs-Session wird nicht überschrieben.
+ */
+export async function createAccountAsSchulleitung(params: {
+  name: string;
+  email: string;
+  password: string;
+  role: "schulleitung" | "sekretariat";
+  benutzer_kennung: string;
+}): Promise<BenutzerKontoEintrag> {
+  const name = params.name.trim();
+  const email = params.email.trim().toLowerCase();
+  if (!name || name.length > 120) {
+    throw new Fachfehler("Name muss zwischen 1 und 120 Zeichen lang sein.", 400);
+  }
+  if (!email || email.length > 200 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Fachfehler("Bitte eine gültige E-Mail-Adresse angeben.", 400);
+  }
+  if (params.password.length < 10 || params.password.length > 128) {
+    throw new Fachfehler("Das Startpasswort muss zwischen 10 und 128 Zeichen lang sein.", 400);
+  }
+
+  const passwordHash = await hashPassword(params.password);
+  const conn = getKernConnection();
+  const now = new Date();
+  const jetztIso = now.toISOString();
+  const userId = crypto.randomUUID();
+  const accountId = crypto.randomUUID();
+
+  schema.withImmediateTransaction(conn.sqlite, () => {
+    const existing = conn.sqlite
+      .prepare(`SELECT id FROM "user" WHERE LOWER(email) = ?`)
+      .get(email) as { id: string } | undefined;
+    if (existing) {
+      throw new Fachfehler(`Ein Benutzerkonto mit der E-Mail „${email}“ existiert bereits.`, 409, "KONTO_BEREITS_VORHANDEN");
+    }
+
+    conn.db
+      .insert(schema.user)
+      .values({
+        id: userId,
+        name,
+        email,
+        emailVerified: true,
+        role: params.role,
+        twoFactorEnabled: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    conn.db
+      .insert(schema.account)
+      .values({
+        id: accountId,
+        accountId: userId,
+        providerId: "credential",
+        userId,
+        password: passwordHash,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    conn.db
+      .insert(schema.aenderungsprotokoll)
+      .values({
+        log_id: schema.newId("LOG"),
+        zeitpunkt: jetztIso,
+        benutzer_kennung: params.benutzer_kennung,
+        tabelle: "user",
+        datensatz_id: userId,
+        aktion: "benutzerkonto_erstellt",
+        alt_wert_json: null,
+        neu_wert_json: JSON.stringify({ email, role: params.role }),
+      })
+      .run();
+  });
+
+  return {
+    id: userId,
+    name,
+    email,
+    role: params.role,
+    twoFactorEnabled: false,
+    createdAt: jetztIso,
+  };
+}

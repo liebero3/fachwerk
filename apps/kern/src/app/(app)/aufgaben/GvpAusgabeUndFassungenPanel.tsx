@@ -116,14 +116,18 @@ export function GvpAusgabeUndFassungenPanel({
   function buildDruckHref(profil: "struktur" | "kollegium" | "vollfassung") {
     const qs = new URLSearchParams({ profil, plan: ws.plan.plan_id });
     if (selectedFassungId) qs.set("fassung", selectedFassungId);
-    if (profil === "kollegium") qs.set("anrechnung", anrKollegiumOverride ? "1" : "0");
+    if (profil === "kollegium") {
+      qs.set("anrechnung", ws.gvp_anrechnung_kollegium && anrKollegiumOverride ? "1" : "0");
+    }
     return `/aufgaben/gvp-druck?${qs.toString()}`;
   }
 
   function buildCsvHref(profil: "struktur" | "kollegium" | "vollfassung") {
     const qs = new URLSearchParams({ profil, plan: ws.plan.plan_id, format: "csv" });
     if (selectedFassungId) qs.set("fassung", selectedFassungId);
-    if (profil === "kollegium") qs.set("anrechnung", anrKollegiumOverride ? "1" : "0");
+    if (profil === "kollegium") {
+      qs.set("anrechnung", ws.gvp_anrechnung_kollegium && anrKollegiumOverride ? "1" : "0");
+    }
     return `/api/aufgaben/gvp?${qs.toString()}`;
   }
 
@@ -220,8 +224,8 @@ export function GvpAusgabeUndFassungenPanel({
               </span>
               <h3 className="mt-2 text-sm font-semibold text-slate-900">Aufgabenstruktur (ohne Namen)</h3>
               <p className="mt-1 text-xs text-slate-600">
-                Funktionsbezogene Gliederung nach BASS 21-02 Nr. 7 (1.1–1.5, 2 + Gremien). Enthält garantiert
-                keine Personennamen, keine Kürzel und keine Abgangsdaten.
+                Funktionsbezogene Gliederung nach BASS 21-02 Nr. 7 (1.1–1.5, 2 + Gremien) ohne Personenzuordnungen,
+                Abgangsdaten und Freitext-Nachweise; erkannte Personennamen und Kürzel im Freitext werden automatisch geschwärzt.
               </p>
             </div>
             <div className="mt-4 flex flex-wrap gap-2 text-xs">
@@ -250,14 +254,24 @@ export function GvpAusgabeUndFassungenPanel({
               <p className="mt-1 text-xs text-slate-600">
                 Zuständige (Leitung/Stellvertretung) ohne Abgangsdaten, Befristungen oder Wünsche.
               </p>
-              <label className="mt-3 flex items-center gap-2 text-xs text-slate-800">
-                <input
-                  type="checkbox"
-                  checked={anrKollegiumOverride}
-                  onChange={(e) => setAnrKollegiumOverride(e.target.checked)}
-                />
-                <span>Anrechnungsstunden anzeigen (Standard: aus)</span>
-              </label>
+              {ws.gvp_anrechnung_kollegium ? (
+                <label className="mt-3 flex items-center gap-2 text-xs text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={anrKollegiumOverride}
+                    onChange={(e) => setAnrKollegiumOverride(e.target.checked)}
+                  />
+                  <span>Anrechnungsstunden in dieser Ausgabe anzeigen</span>
+                </label>
+              ) : (
+                <p className="mt-3 rounded border border-blue-200 bg-white/80 px-2 py-1 text-[11px] text-slate-600">
+                  Anrechnungsstunden sind durch die Schuleinstellung verbindlich ausgeblendet (Änderung unter{" "}
+                  <Link href="/system" className="text-blue-700 underline">
+                    System → Schuleinstellungen
+                  </Link>
+                  ).
+                </p>
+              )}
             </div>
             <div className="mt-4 flex flex-wrap gap-2 text-xs">
               <Link
@@ -363,15 +377,17 @@ export function GvpAusgabeUndFassungenPanel({
                     <span className="ml-2 text-slate-500">Stand {f.stand}</span>
                     {f.bemerkung && <span className="ml-2 text-slate-600">· {f.bemerkung}</span>}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => startEditNachweise(f)}
-                      className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      Prüfung / Benehmen / Genehmigung pflegen
-                    </button>
-                  </div>
+                  {!readOnly && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => startEditNachweise(f)}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Prüfung / Benehmen / Genehmigung pflegen
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-3 text-[11px] text-slate-600">
                   <span>Jährl. Prüfung (Nr. 7): <strong>{f.geprueft_am ?? "offen"}</strong></span>

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { erzeugeGvpAusgabeDaten, ladePlanAbzugAusDb, type GvpAusgabeProfil } from "@fachwerk/fach";
+import { erzeugeGvpAusgabeDaten, ladePlanAbzugAusDb, lokalesDatumDe, type GvpAusgabeProfil } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
 import { PrintButton } from "@/app/(app)/uv/druck/PrintButton";
 import { getKernConnection } from "@/lib/db";
@@ -36,13 +36,13 @@ export default async function GvpDruckPage({
   const ausgabe = erzeugeGvpAusgabeDaten(abzug, ctx.planId ?? "", profil, {
     fassungId: sp.fassung || null,
     anrechnungAnzeigen,
-    heuteIso: new Date().toISOString().slice(0, 10),
+    heuteIso: lokalesDatumDe(),
   });
 
   const backHref = `/aufgaben?plan=${encodeURIComponent(ctx.planId ?? "")}&tab=ausgabe`;
 
   return (
-    <section className="space-y-5">
+    <section className="space-y-4">
       <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
         <Link href={backHref} className="text-xs font-medium text-blue-700 hover:underline">
           ← Zurück zu Aufgaben & GVP
@@ -58,19 +58,49 @@ export default async function GvpDruckPage({
         </div>
       </div>
 
-      {/* Verwechslungsschutz & Wasserzeichen */}
-      {ausgabe.vertraulich_hinweis && (
-        <div className="rounded border-2 border-red-700 bg-red-50 px-3 py-2 text-center text-xs font-bold tracking-wide text-red-950">
-          {ausgabe.vertraulich_hinweis}
-        </div>
-      )}
-      {ausgabe.wasserzeichen && (
-        <div className="rounded border border-amber-400 bg-amber-50 px-3 py-1.5 text-center text-xs font-semibold text-amber-950">
-          {ausgabe.wasserzeichen}
+      {ctx.kontextHinweis && (
+        <div role="status" className="no-print rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+          {ctx.kontextHinweis}
         </div>
       )}
 
-      <header className="border-b-2 border-slate-800 pb-3">
+      {/* P1-9: Rahmen-Tabelle wiederholt Vertraulichkeits-/Entwurf-Kopfzeile & Pflicht-Fußzeile auf JEDER Druckseite */}
+      <table className="gvp-print-frame w-full border-collapse">
+        <thead>
+          <tr>
+            <td>
+              <div className="space-y-1.5 pb-3">
+                {ausgabe.vertraulich_hinweis && (
+                  <div className="rounded border-2 border-red-700 bg-red-50 px-3 py-1.5 text-center text-xs font-bold tracking-wide text-red-950">
+                    {ausgabe.vertraulich_hinweis} · {ausgabe.schulname} · {ausgabe.halbjahr} · Fassung {ausgabe.versionsnummer}
+                  </div>
+                )}
+                {ausgabe.wasserzeichen && (
+                  <div className="rounded border border-amber-400 bg-amber-50 px-3 py-1 text-center text-xs font-semibold text-amber-950">
+                    {ausgabe.wasserzeichen}
+                  </div>
+                )}
+              </div>
+            </td>
+          </tr>
+        </thead>
+        <tfoot>
+          <tr>
+            <td>
+              <div className="mt-4 border-t border-slate-400 pt-2 text-[11px] text-slate-700 flex flex-wrap justify-between gap-2">
+                <span className={ausgabe.vertraulich_hinweis ? "font-semibold text-red-950" : ""}>
+                  {ausgabe.fusszeile}
+                </span>
+                <span>{ausgabe.schulname}</span>
+              </div>
+            </td>
+          </tr>
+        </tfoot>
+        <tbody>
+          <tr>
+            <td>
+              <div className="space-y-5">
+                <header className="border-b-2 border-slate-800 pb-3">
         <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">{ausgabe.schulname}</div>
         <h1 className="mt-0.5 text-xl font-bold text-slate-900">{ausgabe.titel}</h1>
         <p className="mt-1 text-xs text-slate-700">{ausgabe.untertitel}</p>
@@ -214,7 +244,9 @@ export default async function GvpDruckPage({
                       </td>
                       <td className="border border-slate-300 px-2 py-1.5 text-right font-mono">
                         {(() => {
-                          const verg = z.zustaendige.reduce((s, t) => s + (t.anrechnungsstunden_ch ?? 0), 0);
+                          const verg = z.zustaendige
+                            .filter((t) => t.wirksam_am_stichtag !== false)
+                            .reduce((s, t) => s + (t.anrechnungsstunden_ch ?? 0), 0);
                           const vorg = z.anrechnung_vorgesehen_ch ?? 0;
                           if (verg === 0 && vorg === 0) return "–";
                           return (
@@ -244,10 +276,11 @@ export default async function GvpDruckPage({
         </div>
       ))}
 
-      <footer className="border-t border-slate-400 pt-2 text-[11px] text-slate-600 flex flex-wrap justify-between gap-2">
-        <span>{ausgabe.fusszeile}</span>
-        <span>{ausgabe.schulname}</span>
-      </footer>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </section>
   );
 }

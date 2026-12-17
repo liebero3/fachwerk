@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { berechneAufgabenGvpWorkspace, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { berechneAufgabenGvpWorkspace, ladePlanAbzugAusDb, lokalesDatumDe } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -41,7 +41,7 @@ export default async function AufgabenPage({
     );
   }
 
-  const heute = new Date().toISOString().slice(0, 10);
+  const heute = lokalesDatumDe();
   const workspace = berechneAufgabenGvpWorkspace(abzug, ctx.plan.plan_id, heute);
   if (!workspace) {
     return <p className="text-sm text-slate-600">Planstand konnte nicht geladen werden.</p>;

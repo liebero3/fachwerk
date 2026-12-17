@@ -1,5 +1,13 @@
 import type { Centihours } from "@fachwerk/schema";
 import { berechneAbgangsvorschau, berechneFachbilanz, berechneKollegiumListe, ermittleWirksameZuteilungen } from "./abfragen.ts";
+import {
+  ermittleAktuellsteNachweise,
+  ermittleWirksameAufgabenEinsaetze,
+  hatEinsatzNachfolge,
+  lokalesDatumDe,
+  neutralisiereAbgangGrund,
+  stichtagFuerPlan,
+} from "./stufe3-helfer.ts";
 import type { PlanAbzug, ZuteilungRec } from "./types.ts";
 
 function addMonthsIso(isoDate: string, months: number): string {
@@ -126,12 +134,13 @@ export interface KollegiumStufe3Daten {
 export function berechneKollegiumStufe3Daten(
   abzug: PlanAbzug,
   zielPlanId: string,
-  heuteIso = new Date().toISOString().slice(0, 10),
+  heuteIso = lokalesDatumDe(),
   zuteilungenOverride?: ZuteilungRec[],
 ): KollegiumStufe3Daten | null {
   const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
   if (!plan) return null;
 
+  const stichtag = stichtagFuerPlan(plan, heuteIso);
   const selbstauskunftAktiv = Boolean(abzug.schule_einstellung?.selbstauskunft_aktiv);
   const kollegium = berechneKollegiumListe(abzug, zielPlanId, zuteilungenOverride);
   const kollegiumById = new Map(kollegium.map((z) => [z.person_id, z]));
@@ -143,9 +152,10 @@ export function berechneKollegiumStufe3Daten(
   const in6Monaten = addMonthsIso(heuteIso, 6);
   const in18Monaten = addMonthsIso(heuteIso, 18);
 
-  const einsaetzeImPlan = abzug.einsaetze.filter((e) => e.plan_id === zielPlanId);
-  const einsaetzeByPerson = new Map<string, typeof einsaetzeImPlan>();
-  for (const e of einsaetzeImPlan) {
+  // P1-5: Einheitliche Stichtags-Wirksamkeit aktiver Aufgaben (kein Doppelzählen nach Wechsel!)
+  const wirksameEinsaetze = ermittleWirksameAufgabenEinsaetze(abzug, zielPlanId, stichtag);
+  const einsaetzeByPerson = new Map<string, typeof wirksameEinsaetze>();
+  for (const e of wirksameEinsaetze) {
     const arr = einsaetzeByPerson.get(e.person_id) ?? [];
     arr.push(e);
     einsaetzeByPerson.set(e.person_id, arr);
@@ -199,15 +209,19 @@ export function berechneKollegiumStufe3Daten(
         aufgaben_angerechnet: angerechnet,
         aufgaben_ohne_anrechnung: ohneAnrechnung,
         hat_klassenleitung: hatKl,
-        anrechnung_gesamt_ch: anrSchule + anrLeitung + anrZweck + aufgList
-          .filter(
-            (a) =>
-              a.anrechnungsstunden_ch > 0 &&
-              a.anrechnung_aus !== "Anrechnungsstunden der Schule" &&
-              a.anrechnung_aus !== "Leitungszeit" &&
-              a.anrechnung_aus !== "zweckgebunden",
-          )
-          .reduce((s, a) => s + a.anrechnungsstunden_ch, 0),
+        anrechnung_gesamt_ch:
+          anrSchule +
+          anrLeitung +
+          anrZweck +
+          aufgList
+            .filter(
+              (a) =>
+                a.anrechnungsstunden_ch > 0 &&
+                a.anrechnung_aus !== "Anrechnungsstunden der Schule" &&
+                a.anrechnung_aus !== "Leitungszeit" &&
+                a.anrechnung_aus !== "zweckgebunden",
+            )
+            .reduce((s, a) => s + a.anrechnungsstunden_ch, 0),
         anrechnung_schule_ch: anrSchule,
         anrechnung_leitungszeit_ch: anrLeitung,
         anrechnung_zweckgebunden_ch: anrZweck,
@@ -250,20 +264,20 @@ export function berechneKollegiumStufe3Daten(
     aufgabenJeQual.set(v.qualifikation_id, arr);
   }
   const traegerCountByAufgabe = new Map<string, number>();
-  for (const e of einsaetzeImPlan) {
+  for (const e of wirksameEinsaetze) {
     traegerCountByAufgabe.set(e.aufgabe_id, (traegerCountByAufgabe.get(e.aufgabe_id) ?? 0) + 1);
   }
 
+  // P1-11: Nur den jeweils aktuellsten Nachweis je (person_id, qualifikation_id) auswerten
+  const aktuellsteNachweise = ermittleAktuellsteNachweise(abzug.person_qualifikationen);
   const ungenutzte: UngenutzteQualifikationZeile[] = [];
-  const seenPq = new Set<string>();
 
-  for (const pq of abzug.person_qualifikationen) {
+  for (const { neuester: pq } of aktuellsteNachweise.values()) {
     if (pq.gueltig_bis && pq.gueltig_bis < heuteIso) continue; // Abgelaufener Nachweis ist keine sofort nutzbare Qualifikation
     const kz = kollegiumById.get(pq.person_id);
     if (!kz || kz.ist_platzhalter) continue;
-    const dedup = `${pq.person_id}::${pq.qualifikation_id}`;
-    if (seenPq.has(dedup)) continue;
-    seenPq.add(dedup);
+    // P2-25: Voll abwesende Personen (verfuegbar_ch <= 0) nicht als ungenutzte Reserve zeigen
+    if (kz.verfuegbar_ch <= 0) continue;
 
     const q = qualById.get(pq.qualifikation_id);
     if (!q) continue;
@@ -353,22 +367,24 @@ export function berechneKollegiumStufe3Daten(
     if (eins.length === 0) continue;
 
     const av = berechneAbgangsvorschau(abzug, zielPlanId, kz.person_id);
-    if (av.aufgaben.length === 0) continue;
-
-    const aufgabenDetails = av.aufgaben.map((a) => ({
-      aufgabe_id: a.aufgabe_id,
-      bezeichnung: a.bezeichnung,
-      rolle: a.rolle,
-      anrechnung_ch: a.anrechnung_ch,
-      weitere_traeger_kuerzel: a.weitere_traeger
-        .map((pid) => personById.get(pid)?.kuerzel ?? pid)
-        .sort((x, y) => x.localeCompare(y, "de")),
-      reserve_kuerzel: a.qualifizierte_reserve
-        .map((pid) => personById.get(pid)?.kuerzel ?? pid)
-        .sort((x, y) => x.localeCompare(y, "de")),
-      einzelabhaengig_ohne_reserve: a.einzelabhaengig_ohne_reserve,
-      hat_besetzungsvorgang: vorgangSet.has(a.aufgabe_id),
-    }));
+    const wirksameIds = new Set(eins.map((e) => e.aufgabe_id));
+    const aufgabenDetails = av.aufgaben
+      .filter((a) => wirksameIds.has(a.aufgabe_id))
+      .map((a) => ({
+        aufgabe_id: a.aufgabe_id,
+        bezeichnung: a.bezeichnung,
+        rolle: a.rolle,
+        anrechnung_ch: a.anrechnung_ch,
+        weitere_traeger_kuerzel: a.weitere_traeger
+          .map((pid) => personById.get(pid)?.kuerzel ?? pid)
+          .sort((x, y) => x.localeCompare(y, "de")),
+        reserve_kuerzel: a.qualifizierte_reserve
+          .map((pid) => personById.get(pid)?.kuerzel ?? pid)
+          .sort((x, y) => x.localeCompare(y, "de")),
+        einzelabhaengig_ohne_reserve: a.einzelabhaengig_ohne_reserve,
+        hat_besetzungsvorgang: vorgangSet.has(a.aufgabe_id),
+      }));
+    if (aufgabenDetails.length === 0) continue;
 
     abgangsvorschau.push({
       person_id: kz.person_id,
@@ -376,7 +392,7 @@ export function berechneKollegiumStufe3Daten(
       name: kz.name,
       vorname: kz.vorname,
       datum,
-      grund: kz.abgang_voraussichtlich ? (kz.abgang_art ?? "Abgang") : "Befristung endet",
+      grund: kz.abgang_voraussichtlich ? neutralisiereAbgangGrund(kz.abgang_art) : "Befristung endet",
       sicherheit: kz.abgang_voraussichtlich ? (kz.abgang_sicherheit ?? "angekündigt") : "feststehend",
       aufgaben_anzahl: aufgabenDetails.length,
       anrechnung_gesamt_ch: aufgabenDetails.reduce((s, a) => s + a.anrechnung_ch, 0),
@@ -433,8 +449,10 @@ export function berechneKollegiumStufe3Daten(
     }
   }
 
-  for (const e of einsaetzeImPlan) {
-    if (!e.endet_am || e.endet_am > in18Monaten) continue;
+  // P2-5: Nur anstehende (nicht bereits beendete und nicht bereits übergebene) Einsätze als Gesprächsanlass!
+  for (const e of wirksameEinsaetze) {
+    if (!e.endet_am || e.endet_am < heuteIso || e.endet_am > in18Monaten) continue;
+    if (hatEinsatzNachfolge(abzug.einsaetze, e, plan.partner_plan_id)) continue;
     const p = personById.get(e.person_id);
     const a = aufgabeById.get(e.aufgabe_id);
     if (!p || !a || p.ist_platzhalter) continue;
@@ -452,7 +470,8 @@ export function berechneKollegiumStufe3Daten(
     });
   }
 
-  for (const pq of abzug.person_qualifikationen) {
+  // P1-11: Nur den jeweils aktuellsten Nachweis auswerten (erneuerte Nachweise lösen keinen Alarm mehr aus!)
+  for (const { neuester: pq } of aktuellsteNachweise.values()) {
     if (!pq.gueltig_bis || pq.gueltig_bis > in6Monaten) continue;
     const kz = kollegiumById.get(pq.person_id);
     if (!kz || kz.ist_platzhalter) continue;

@@ -298,26 +298,11 @@ export function AufgabenGvpWorkspace({
   async function handleToggleAktiv(a: GvpAufgabeKnoten) {
     await postAktion(
       {
-        aktion: "speichere_aufgabe",
+        aktion: "setze_aufgabe_aktiv",
         aufgabe_id: a.aufgabe_id,
         plan_id: ws.plan.plan_id,
-        erwartete_version: a.version,
-        bezeichnung: a.bezeichnung,
-        art: a.art,
-        funktionsart: a.funktionsart,
-        gvp_bereich: a.gvp_bereich,
-        gvp_sortierung: a.gvp_sortierung,
-        aufgabenbeschreibung: a.aufgabenbeschreibung,
-        uebergeordnete_aufgabe_id: a.uebergeordnete_aufgabe_id,
-        ziel_id: a.ziel_id,
-        fundstelle: a.fundstelle,
-        besetzung_durch: a.besetzung_durch,
         aktiv: !a.aktiv,
-        herkunft: a.herkunft,
-        soll_personen: a.soll_personen,
-        soll_vertretung: a.soll_vertretung,
-        anrechnung_vorgesehen_std: a.anrechnung_vorgesehen_ch / 100,
-        anrechnung_aus: a.anrechnung_aus,
+        erwartete_version: a.version,
       },
       a.aktiv
         ? `Aufgabe „${a.bezeichnung}“ deaktiviert (Einsatzgeschichte bleibt erhalten).`
@@ -581,10 +566,14 @@ export function AufgabenGvpWorkspace({
                               </div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
                                 <span>
-                                  {k.traeger.length > 0
-                                    ? k.traeger.map((t) => t.kuerzel).slice(0, 4).join(", ") +
-                                      (k.traeger.length > 4 ? ` (+${k.traeger.length - 4})` : "")
-                                    : "N. N."}
+                                  {(() => {
+                                    const aktivTr = k.traeger.filter((t) => t.wirksam_am_stichtag);
+                                    if (aktivTr.length === 0) return "N. N.";
+                                    return (
+                                      aktivTr.map((t) => t.kuerzel).slice(0, 4).join(", ") +
+                                      (aktivTr.length > 4 ? ` (+${aktivTr.length - 4})` : "")
+                                    );
+                                  })()}
                                 </span>
                                 {k.zustaende.unbesetzt && k.nn_rueckfall && (
                                   <span className="text-red-800">
@@ -620,6 +609,7 @@ export function AufgabenGvpWorkspace({
                                       postAktion({
                                         aktion: "verschiebe_sortierung",
                                         aufgabe_id: k.aufgabe_id,
+                                        plan_id: ws.plan.plan_id,
                                         richtung: "hoch",
                                       })
                                     }
@@ -635,6 +625,7 @@ export function AufgabenGvpWorkspace({
                                       postAktion({
                                         aktion: "verschiebe_sortierung",
                                         aufgabe_id: k.aufgabe_id,
+                                        plan_id: ws.plan.plan_id,
                                         richtung: "runter",
                                       })
                                     }
@@ -675,13 +666,20 @@ export function AufgabenGvpWorkspace({
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2">
+                    {editMode === "edit" && ws.plan.art === "gültig" && selectedAufgabe?.fuehrende_quelle === "SVWS" && (
+                      <div className="sm:col-span-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                        Diese Aufgabe wird im gültigen Planstand im SVWS geführt. Bezeichnung und Aufgabenart sind
+                        gesperrt; GVP-Bereich, Beschreibung, Fundstelle und Bedarf können im Werkzeug gepflegt werden.
+                      </div>
+                    )}
                     <label className="block sm:col-span-2">
                       <span className="font-medium text-slate-700">Bezeichnung *</span>
                       <input
                         required
+                        disabled={editMode === "edit" && ws.plan.art === "gültig" && selectedAufgabe?.fuehrende_quelle === "SVWS"}
                         value={fBezeichnung}
                         onChange={(e) => setFBezeichnung(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm"
+                        className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm disabled:bg-slate-100 disabled:text-slate-500"
                       />
                     </label>
                     <label className="block">
@@ -713,9 +711,10 @@ export function AufgabenGvpWorkspace({
                     <label className="block">
                       <span className="font-medium text-slate-700">Aufgabenart</span>
                       <select
+                        disabled={editMode === "edit" && ws.plan.art === "gültig" && selectedAufgabe?.fuehrende_quelle === "SVWS"}
                         value={fArt}
                         onChange={(e) => setFArt(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                        className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 disabled:bg-slate-100 disabled:text-slate-500"
                       >
                         {AUFGABE_ARTEN.map((a) => (
                           <option key={a} value={a}>{a}</option>
@@ -900,13 +899,15 @@ export function AufgabenGvpWorkspace({
                         >
                           Bearbeiten
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleAktiv(selectedAufgabe)}
-                          className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
-                        >
-                          {selectedAufgabe.aktiv ? "Deaktivieren" : "Reaktivieren"}
-                        </button>
+                        {!(ws.plan.art === "gültig" && selectedAufgabe.fuehrende_quelle === "SVWS" && selectedAufgabe.aktiv) && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAktiv(selectedAufgabe)}
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            {selectedAufgabe.aktiv ? "Deaktivieren" : "Reaktivieren"}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -999,19 +1000,26 @@ export function AufgabenGvpWorkspace({
                                     {formatHours(t.anrechnungsstunden_ch)} Std. ({t.anrechnung_aus ?? "ohne Topf"})
                                   </span>
                                 )}
+                                {!t.wirksam_am_stichtag && (
+                                  <span className="ml-2 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                                    {t.endet_am && t.endet_am < ws.stichtag ? "beendet" : "künftig"}
+                                  </span>
+                                )}
                               </div>
                               {!readOnly && !(ws.plan.art === "gültig" && selectedAufgabe.fuehrende_quelle === "SVWS") && (
                                 <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setWechselEinsatzId(t.einsatz_id);
-                                      setWechselDatum(ws.plan.gilt_bis);
-                                    }}
-                                    className="rounded border border-slate-300 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
-                                  >
-                                    Wechsel ab Datum
-                                  </button>
+                                  {t.wirksam_am_stichtag && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setWechselEinsatzId(t.einsatz_id);
+                                        setWechselDatum(ws.stichtag > ws.plan.gilt_ab ? ws.stichtag : ws.plan.gilt_bis);
+                                      }}
+                                      className="rounded border border-slate-300 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
+                                    >
+                                      Wechsel ab Datum
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() =>

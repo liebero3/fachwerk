@@ -312,6 +312,7 @@ export interface GvpFassungRec {
   plan_id: string;
   versionsnummer: string;
   stand: string;
+  erstellt_am?: string | null;
   abzug_json: string;
   geprueft_am: string | null;
   benehmen_am: string | null;

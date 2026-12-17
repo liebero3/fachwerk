@@ -122,6 +122,8 @@ async function main() {
         ["GET", "/api/sekretariat?plan=2026/27-1"],
         ["POST", "/api/sekretariat"],
         ["POST", "/api/einstellungen"],
+        ["GET", "/api/benutzer"],
+        ["POST", "/api/benutzer"],
         ["POST", "/api/stundentafel"],
         ["POST", "/api/varianten"],
         ["POST", "/api/szenarien"],
@@ -156,6 +158,7 @@ async function main() {
         ["POST", "/api/aufgaben"],
         ["POST", "/api/sekretariat"],
         ["POST", "/api/einstellungen"],
+        ["POST", "/api/benutzer"],
         ["POST", "/api/stundentafel"],
         ["POST", "/api/varianten"],
         ["POST", "/api/szenarien"],
@@ -337,7 +340,7 @@ async function main() {
       });
       assert(uvOnGueltig.status === 400, "Stufe 2: UV-Änderung auf gültigem Plan abgewiesen (400)");
 
-      // Stufe 3 Live-Checks: GVP Struktur ohne Personennamen, Vollfassung CSV mit Formelschutz, Sekretariat Nachweis-Validierung
+      // Stufe 3 Live-Checks: GVP Struktur ohne Personennamen, P1-7 verbindlicher Schalter, P1-8 CSV-Kennzeichnung, P1-9 Druck-Rahmen
       const gvpStrukturCsv = await fetch(`${base}/api/aufgaben/gvp?profil=struktur&plan=2026/27-1&format=csv`, {
         headers: { Cookie: cookies },
       });
@@ -345,24 +348,197 @@ async function main() {
       assert(
         gvpStrukturCsv.status === 200 &&
           gvpStrukturText.includes("1.1 Schulleitung") &&
+          gvpStrukturText.includes("# Ausgabe;") &&
           !gvpStrukturText.includes("(HOF,"),
-        "Stufe 3: GVP-Ausgabe Aufgabenstruktur CSV ohne Personennamen/Kürzel",
+        "Stufe 3: GVP-Ausgabe Aufgabenstruktur CSV mit Metadaten und ohne Personennamen/Kürzel",
       );
 
-      const gvpVollJson = await fetch(`${base}/api/aufgaben/gvp?profil=vollfassung&plan=2026/27-1`, {
+      // P1-7 live: ?anrechnung=1 darf gvp_anrechnung_kollegium=false NICHT umgehen!
+      const gvpKolBypass = await fetch(
+        `${base}/api/aufgaben/gvp?profil=kollegium&plan=2026/27-1&anrechnung=1`,
+        { headers: { Cookie: cookies } },
+      );
+      const gvpKolBypassJson = await gvpKolBypass.json();
+      assert(
+        gvpKolBypass.status === 200 &&
+          gvpKolBypassJson.ok &&
+          gvpKolBypassJson.ausgabe?.anrechnung_angezeigt === false &&
+          !JSON.stringify(gvpKolBypassJson.ausgabe).includes("anrechnungsstunden_ch"),
+        "P1-7: ?anrechnung=1 kann ausgeschaltetes gvp_anrechnung_kollegium nicht umgehen",
+      );
+
+      // P1-8 live: Vollfassung-CSV trägt Vertraulichkeit im Dateinamen, Kopfzeile und Spalte Ausgabe
+      const gvpVollCsv = await fetch(`${base}/api/aufgaben/gvp?profil=vollfassung&plan=2026/27-1&format=csv`, {
         headers: { Cookie: cookies },
       });
-      const gvpVollData = await gvpVollJson.json();
+      const gvpVollCsvText = await gvpVollCsv.text();
+      const gvpVollDisp = gvpVollCsv.headers.get("content-disposition") ?? "";
       assert(
-        gvpVollJson.status === 200 &&
-          gvpVollData.ok &&
-          String(gvpVollData.ausgabe?.vertraulich_hinweis).includes("NICHT ZUR VERÖFFENTLICHUNG"),
-        "Stufe 3: GVP-Vollfassung trägt Verwechslungsschutz-Hinweis",
+        gvpVollCsv.status === 200 &&
+          gvpVollDisp.includes("VERTRAULICH") &&
+          gvpVollDisp.includes("Arbeitsstand") &&
+          gvpVollCsvText.includes("NICHT ZUR VERÖFFENTLICHUNG") &&
+          gvpVollCsvText.includes("VERTRAULICH – Vollfassung"),
+        "P1-8: GVP-Vollfassung CSV trägt Vertraulichkeit & Fassung in Dateiname, Kopfzeile & Spalte",
       );
 
-      const badNachweis = await fetch(`${base}/api/sekretariat`, {
+      // P1-9 live: Druckansicht Vollfassung hat wiederholten table-header/footer-Rahmen
+      const gvpDruckVoll = await fetch(`${base}/aufgaben/gvp-druck?profil=vollfassung&plan=2026/27-1`, {
+        headers: { Cookie: cookies },
+      });
+      const gvpDruckVollHtml = await gvpDruckVoll.text();
+      assert(
+        gvpDruckVoll.status === 200 &&
+          gvpDruckVollHtml.includes("gvp-print-frame") &&
+          gvpDruckVollHtml.includes("<tfoot>") &&
+          gvpDruckVollHtml.includes("NICHT ZUR VERÖFFENTLICHUNG"),
+        "P1-9: GVP-Vollfassung Druckansicht nutzt wiederholten Kopf-/Fußzeilen-Rahmen",
+      );
+
+      // P2-14 live: Variante an /api/aufgaben/gvp -> 400
+      const gvpVar = await fetch(`${base}/api/aufgaben/gvp?profil=struktur&plan=2027/28-1-V1`, {
+        headers: { Cookie: cookies },
+      });
+      assert(gvpVar.status === 400, "P2-14: Variante an /api/aufgaben/gvp abgewiesen (400)");
+
+      // P1-13 live: Schulleitung legt Sekretariatskonto über /api/benutzer an; Selbstregistrierung bleibt gesperrt!
+      const secondPublicSignUp = await fetch(`${base}/api/auth/sign-up/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ name: "Angreifer", email: "evil@e2e.test", password: "TestPassword123!" }),
+      });
+      assert(secondPublicSignUp.status === 403, "P1-13: Öffentliche Zweit-Registrierung bleibt gesperrt (403)");
+
+      const createSek = await fetch(`${base}/api/benutzer`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({
+          name: "E2E Sekretariat",
+          email: "sek@e2e.test",
+          password: "SekPassword123!",
+          role: "sekretariat",
+        }),
+      });
+      const createSekJson = await createSek.json();
+      assert(
+        createSek.status === 201 && createSekJson.ok && createSekJson.konto?.role === "sekretariat",
+        "P1-13: Schulleitung legt Sekretariatskonto über /api/benutzer an (201)",
+      );
+
+      // Schulleitungs-Session wurde durch Kontoanlage NICHT überschrieben!
+      const slCheck = await fetch(`${base}/api/benutzer`, { headers: { Cookie: cookies } });
+      assert(slCheck.status === 200, "P1-13: Schulleitungs-Session bleibt nach Kontoanlage aktiv");
+
+      // Sekretariatskonto meldet sich normal an
+      const sekLogin = await fetch(`${base}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ email: "sek@e2e.test", password: "SekPassword123!" }),
+      });
+      assert(sekLogin.status === 200, "P1-13: Anmeldung mit Sekretariatskonto -> 200");
+      const sekCookies = sekLogin.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+
+      // Rollengrenze (HTML & RSC): Sekretariat wird von allen Schulleitungsseiten nach /sekretariat umgeleitet
+      for (const slPage of [
+        "/",
+        "/uv",
+        "/aufgaben",
+        "/aufgaben/gvp-druck?profil=vollfassung&plan=2026/27-1",
+        "/kollegium",
+        "/kollegium/P_001",
+        "/faecher",
+        "/varianten",
+        "/import",
+        "/system/stundentafel",
+        "/system/szenarien",
+      ]) {
+        const rHtml = await fetch(`${base}${slPage}`, { headers: { Cookie: sekCookies }, redirect: "manual" });
+        assert(
+          rHtml.status === 307 && rHtml.headers.get("location")?.includes("/sekretariat"),
+          `RBAC Sekretariat HTML ${slPage} -> 307 /sekretariat`,
+        );
+        const rRsc = await fetch(`${base}${slPage}`, {
+          headers: { Cookie: sekCookies, RSC: "1" },
+          redirect: "manual",
+        });
+        const rRscBody = await rRsc.text();
+        const rscRedirectOk =
+          rRsc.status === 307 ||
+          (rRsc.status === 200 && rRscBody.includes("NEXT_REDIRECT") && rRscBody.includes("/sekretariat"));
+        assert(
+          rscRedirectOk && !rRscBody.includes("Belastungsbilanz") && !rRscBody.includes("Fachampel"),
+          `RBAC Sekretariat RSC ${slPage} -> Redirect /sekretariat ohne SL-Daten`,
+        );
+      }
+
+      // Rollengrenze APIs: Sekretariat erhält auf allen Schulleitungs-APIs 403
+      for (const [m, p] of [
+        ["GET", "/api/suche?q=HOF"],
+        ["GET", "/api/personen/P_001"],
+        ["GET", "/api/uv?plan=2027/28-1"],
+        ["POST", "/api/uv"],
+        ["GET", "/api/aufgaben?plan=2026/27-1"],
+        ["POST", "/api/aufgaben"],
+        ["GET", "/api/aufgaben/gvp?profil=struktur&plan=2026/27-1"],
+        ["POST", "/api/einstellungen"],
+        ["GET", "/api/benutzer"],
+        ["POST", "/api/benutzer"],
+        ["GET", "/api/backup"],
+        ["POST", "/api/backup"],
+      ]) {
+        const r = await fetch(`${base}${p}`, {
+          method: m,
+          headers: { "Content-Type": "application/json", Cookie: sekCookies, Origin: base },
+          body: m === "POST" ? "{}" : undefined,
+        });
+        assert(r.status === 403, `RBAC Sekretariat ${m} ${p} -> 403`);
+      }
+
+      // Selbsthochstufung über Better Auth update-user darf Rolle nicht ändern
+      await fetch(`${base}/api/auth/update-user`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: sekCookies, Origin: base },
+        body: JSON.stringify({ name: "E2E Sekretariat", role: "schulleitung" }),
+      });
+      const stillBlocked = await fetch(`${base}/api/aufgaben?plan=2026/27-1`, {
+        headers: { Cookie: sekCookies },
+      });
+      assert(stillBlocked.status === 403, "RBAC: Rollen-Selbsthochstufung blockiert (weiterhin 403)");
+
+      // Sekretariat darf /sekretariat + /api/sekretariat nutzen (ohne Geburtsdaten!)
+      const sekPage = await fetch(`${base}/sekretariat?plan=2026/27-1`, { headers: { Cookie: sekCookies } });
+      const sekPageHtml = await sekPage.text();
+      assert(sekPage.status === 200 && sekPageHtml.includes("Im SVWS zu berichtigen"), "RBAC: Sekretariat GET /sekretariat -> 200");
+      for (const gd of geburtsdaten) {
+        if (sekPageHtml.includes(gd)) {
+          throw new Error(`DATENSCHUTZ-LEAK im Sekretariat: Geburtsdatum ${gd}`);
+        }
+      }
+
+      // P2-19 live: Varianten-ID an /api/sekretariat -> 400
+      const sekVar = await fetch(`${base}/api/sekretariat?plan=2027/28-1-V1`, { headers: { Cookie: sekCookies } });
+      assert(sekVar.status === 400, "P2-19: Variante an /api/sekretariat abgewiesen (400)");
+
+      // P1-12 live: Sekretariat darf KEINE Fach-Lehrbefähigung eintragen -> 403!
+      const lbQual = musterschuleJson.qualifikation.find((q) => q.art === "Lehrbefähigung");
+      const sekLb = await fetch(`${base}/api/sekretariat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: sekCookies, Origin: base },
+        body: JSON.stringify({
+          aktion: "neuer_nachweis",
+          person_id: "P_001",
+          qualifikation_id: lbQual.qualifikation_id,
+          nachweis: "Unzulässige Lehrbefähigung",
+          erworben_am: "2026-09-01",
+          gueltig_bis: null,
+        }),
+      });
+      assert(sekLb.status === 403, "P1-12: Sekretariat kann keine Fach-Lehrbefähigung eintragen (403)");
+
+      // Ungültiges Datum über Sekretariat -> 400
+      const badNachweis = await fetch(`${base}/api/sekretariat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: sekCookies, Origin: base },
         body: JSON.stringify({
           aktion: "neuer_nachweis",
           person_id: "P_001",
@@ -372,11 +548,11 @@ async function main() {
           gueltig_bis: "2029-01-01",
         }),
       });
-      assert(badNachweis.status === 400, "Stufe 3: Ungültiges Nachweisdatum abgewiesen (400)");
+      assert(badNachweis.status === 400, "Stufe 3: Ungültiges Nachweisdatum im Sekretariat abgewiesen (400)");
 
       // 2. Durchlauf: 2FA-Pflicht aktiv -> RSC-Abruf ohne 2FA darf KEINE Schul-/Plan-/Variantennamen leaken (P2-1)!
       await stopServer(srv.proc);
-      console.log("2) Live-Prüfung 2FA-Grenze im Layout (P2-1)…");
+      console.log("2) Live-Prüfung 2FA-Grenze im Layout (Schulleitung & Sekretariat)…");
       srv = await startServer({ port: 3428, dbPath, backupDir, require2fa: true });
       const r2faRsc = await fetch(`${srv.base}/kollegium`, {
         headers: { Cookie: cookies, RSC: "1" },
@@ -388,7 +564,27 @@ async function main() {
       assert(!body2fa.includes("2027/28-1"), "P2-1: Keine Planstände im RSC ohne 2FA");
 
       const r2faApi = await fetch(`${srv.base}/api/suche?q=HOF`, { headers: { Cookie: cookies } });
-      assert(r2faApi.status === 403, "API ohne 2FA -> 403 2FA_REQUIRED");
+      assert(r2faApi.status === 403, "API ohne 2FA (SL) -> 403 2FA_REQUIRED");
+
+      // Auch Sekretariat ohne 2FA wird umgeleitet und bekommt 403 auf /api/sekretariat + keine SL-Karten auf /system
+      const r2faSekPage = await fetch(`${srv.base}/sekretariat`, {
+        headers: { Cookie: sekCookies },
+        redirect: "manual",
+      });
+      assert(
+        r2faSekPage.status === 307 && r2faSekPage.headers.get("location")?.includes("/system?setup2fa=1"),
+        "2FA-Pflicht: Sekretariat ohne 2FA auf /sekretariat -> 307 /system?setup2fa=1",
+      );
+      const r2faSekApi = await fetch(`${srv.base}/api/sekretariat`, { headers: { Cookie: sekCookies } });
+      assert(r2faSekApi.status === 403, "2FA-Pflicht: Sekretariat API ohne 2FA -> 403");
+      const r2faSekSystem = await fetch(`${srv.base}/system`, { headers: { Cookie: sekCookies } });
+      const sekSysHtml = await r2faSekSystem.text();
+      assert(
+        r2faSekSystem.status === 200 &&
+          !sekSysHtml.includes("SQLite-Sicherungspunkte") &&
+          !sekSysHtml.includes("Benutzerkonten (Schulleitung"),
+        "2FA-Pflicht: /system zeigt Sekretariat keine Backups & keine Kontoverwaltung",
+      );
     } finally {
       await stopServer(srv.proc);
     }

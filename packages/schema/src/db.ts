@@ -648,7 +648,7 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
   },
   {
     version: 4,
-    name: "004_stufe3_svws_berichtigung",
+    name: "004_stufe3_svws_berichtigung_und_gvp_haertung",
     run: (sqlite) => {
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS "svws_berichtigung" (
@@ -667,6 +667,26 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
         );
         CREATE UNIQUE INDEX IF NOT EXISTS "ux_svws_berichtigung_plan_schluessel"
           ON "svws_berichtigung" ("plan_id", "schluessel");
+        CREATE UNIQUE INDEX IF NOT EXISTS "ux_svws_berichtigung_null_plan_schluessel"
+          ON "svws_berichtigung" ("schluessel")
+          WHERE "plan_id" IS NULL;
+      `);
+
+      // P1-10 & P2-15: Erstellungszeitstempel, Eindeutigkeit (plan_id, versionsnummer) & Unveränderlichkeits-Trigger auf gvp_fassung
+      const gvpCols = sqlite.prepare(`PRAGMA table_info("gvp_fassung")`).all() as Array<{ name: string }>;
+      if (!gvpCols.some((c) => c.name === "erstellt_am")) {
+        sqlite.exec(`ALTER TABLE "gvp_fassung" ADD COLUMN "erstellt_am" TEXT;`);
+        sqlite.exec(`UPDATE "gvp_fassung" SET "erstellt_am" = "stand" WHERE "erstellt_am" IS NULL;`);
+      }
+      sqlite.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS "ux_gvp_fassung_plan_version"
+          ON "gvp_fassung" ("plan_id", "versionsnummer");
+        DROP TRIGGER IF EXISTS "trg_gvp_fassung_abzug_immutable";
+        CREATE TRIGGER "trg_gvp_fassung_abzug_immutable"
+        BEFORE UPDATE OF "abzug_json", "plan_id", "versionsnummer", "stand", "erstellt_am" ON "gvp_fassung"
+        BEGIN
+          SELECT RAISE(ABORT, 'GVP-Fassung ist unveraenderlich');
+        END;
       `);
     },
   },

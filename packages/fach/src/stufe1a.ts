@@ -18,6 +18,7 @@ import {
   ermittleWirksameZuteilungen,
   pruefeUnterrichtsQualifikation,
 } from "./abfragen.ts";
+import { ermittleAktuellsteNachweise, hatEinsatzNachfolge } from "./stufe3-helfer.ts";
 import {
   Fachfehler,
   istGueltigesIsoDatum,
@@ -759,7 +760,9 @@ export function berechneLagebild(
 
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const aktivePersonIds = new Set(kollegium.map((z) => z.person_id));
-  for (const pq of abzug.person_qualifikationen) {
+  // P1-11: Nur den jeweils aktuellsten Nachweis je (person_id, qualifikation_id) auswerten!
+  const aktuellsteNachweise = ermittleAktuellsteNachweise(abzug.person_qualifikationen);
+  for (const { neuester: pq } of aktuellsteNachweise.values()) {
     if (!pq.gueltig_bis || !aktivePersonIds.has(pq.person_id)) continue;
     if (pq.gueltig_bis > inZwoelfMonaten) continue;
     const p = personById.get(pq.person_id);
@@ -776,8 +779,11 @@ export function berechneLagebild(
     });
   }
 
+  // P2-5: Nur anstehende (nicht bereits beendete und nicht bereits übergebene) Fristen anzeigen
   for (const e of abzug.einsaetze) {
-    if (e.plan_id !== plan.plan_id || !e.endet_am || e.endet_am > inZwoelfMonaten) continue;
+    if (e.plan_id !== plan.plan_id || !e.endet_am) continue;
+    if (e.endet_am < heuteIso || e.endet_am > inZwoelfMonaten) continue;
+    if (hatEinsatzNachfolge(abzug.einsaetze, e, plan.partner_plan_id)) continue;
     const a = aufgabeById.get(e.aufgabe_id);
     const p = personById.get(e.person_id);
     if (!a || !p || a.art === "Unterricht" || a.aktiv === false) continue;

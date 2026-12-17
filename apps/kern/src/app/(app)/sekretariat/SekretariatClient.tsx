@@ -520,27 +520,25 @@ export function SekretariatClient({
                     </td>
                     <td className="px-3 py-2 font-mono text-slate-500">{b.erstellt_am.slice(0, 10)}</td>
                     <td className="no-print px-3 py-2 text-right">
-                      {!b.ist_rueckmeldung && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            postAktion(
-                              {
-                                aktion: "berichtigung_status",
-                                berichtigung_id: b.berichtigung_id,
-                                status: b.status === "offen" ? "erledigt" : "offen",
-                              },
-                              b.status === "offen"
-                                ? "Als im SVWS berichtigt abgehakt."
-                                : "Hinweis wieder geöffnet.",
-                            )
-                          }
-                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                        >
-                          {b.status === "offen" ? "✓ Abhaken" : "Wieder öffnen"}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          postAktion(
+                            {
+                              aktion: "berichtigung_status",
+                              berichtigung_id: b.berichtigung_id,
+                              status: b.status === "offen" ? "erledigt" : "offen",
+                            },
+                            b.status === "offen"
+                              ? "Als im SVWS berichtigt abgehakt."
+                              : "Hinweis wieder geöffnet.",
+                          )
+                        }
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        {b.status === "offen" ? "✓ Abhaken" : "Wieder öffnen"}
+                      </button>
                     </td>
                   </tr>
                 ))}

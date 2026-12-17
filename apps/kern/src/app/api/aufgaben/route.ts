@@ -9,7 +9,9 @@ import {
   erstelleGvpFassung,
   importiereGvpTabelle,
   ladePlanAbzugAusDb,
+  lokalesDatumDe,
   parseGvpTabellenText,
+  setzeAufgabeAktiv,
   speichereAufgabe,
   speichereAufgabeEinsatz,
   speichereBesetzungsvorgang,
@@ -50,8 +52,16 @@ const actionSchema = z.discriminatedUnion("aktion", [
     voraussetzung_ids: z.array(z.string().max(80)).max(20).optional(),
   }),
   z.object({
+    aktion: z.literal("setze_aufgabe_aktiv"),
+    aufgabe_id: z.string().min(1).max(80),
+    plan_id: z.string().min(1).max(60),
+    aktiv: z.boolean(),
+    erwartete_version: z.number().int().min(1),
+  }),
+  z.object({
     aktion: z.literal("verschiebe_sortierung"),
     aufgabe_id: z.string().min(1).max(80),
+    plan_id: z.string().min(1).max(60).optional(),
     richtung: z.enum(["hoch", "runter"]),
   }),
   z.object({
@@ -146,7 +156,7 @@ export async function GET(req: Request) {
     if (!planId) {
       return NextResponse.json({ ok: true, workspace: null });
     }
-    const heute = new Date().toISOString().slice(0, 10);
+    const heute = lokalesDatumDe();
     const workspace = berechneAufgabenGvpWorkspace(abzug, planId, heute);
     if (!workspace) {
       return NextResponse.json({ error: `Planstand nicht gefunden: ${planId}` }, { status: 404 });
@@ -192,6 +202,10 @@ export async function POST(req: Request) {
     switch (data.aktion) {
       case "speichere_aufgabe": {
         const res = speichereAufgabe(conn, { ...data, benutzer_kennung: benutzer });
+        return NextResponse.json({ ok: true, ...res });
+      }
+      case "setze_aufgabe_aktiv": {
+        const res = setzeAufgabeAktiv(conn, { ...data, benutzer_kennung: benutzer });
         return NextResponse.json({ ok: true, ...res });
       }
       case "verschiebe_sortierung": {
