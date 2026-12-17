@@ -1,16 +1,30 @@
 import Link from "next/link";
-import { berechneFachbilanz, berechneFachDetail, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import {
+  berechneAusschreibungsgrundlagen,
+  berechneFachbilanz,
+  berechneFachDetail,
+  berechneMehrjahresVorschau,
+  ladePlanAbzugAusDb,
+} from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
+import { AusschreibungPanel } from "./AusschreibungPanel";
 import { FaecherWorkspace } from "./FaecherWorkspace";
+import { MehrjahresVorschauPanel } from "./MehrjahresVorschauPanel";
 
 export const dynamic = "force-dynamic";
 
 export default async function FaecherPage({
   searchParams,
 }: {
-  searchParams: Promise<{ plan?: string; variante?: string; fach?: string; tab?: string }>;
+  searchParams: Promise<{
+    plan?: string;
+    variante?: string;
+    fach?: string;
+    tab?: string;
+    szenario?: string;
+  }>;
 }) {
   await requireSchulleitung();
   const sp = await searchParams;
@@ -56,15 +70,48 @@ export default async function FaecherPage({
   const activeTab =
     sp.tab === "vorschau" || sp.tab === "ausschreibung" ? sp.tab : "bilanz";
 
+  let extraTabContent: React.ReactNode = null;
+  if (selectedFachId && activeTab === "vorschau") {
+    const vorschau = berechneMehrjahresVorschau(abzug, ctx.plan.plan_id, selectedFachId, sp.szenario, 7);
+    if (vorschau) {
+      extraTabContent = (
+        <MehrjahresVorschauPanel daten={vorschau} planId={ctx.plan.plan_id} varianteId={ctx.varianteId} />
+      );
+    }
+  } else if (selectedFachId && activeTab === "ausschreibung") {
+    const grundlagen = berechneAusschreibungsgrundlagen(
+      abzug,
+      ctx.plan.plan_id,
+      selectedFachId,
+      sp.szenario,
+      3,
+    );
+    if (grundlagen) {
+      extraTabContent = (
+        <AusschreibungPanel daten={grundlagen} planId={ctx.plan.plan_id} varianteId={ctx.varianteId} />
+      );
+    }
+  }
+
   return (
     <section className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold text-slate-900">Fächer & Vorschau</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Planstand <strong>{ctx.plan.halbjahr}</strong> ({ctx.plan.art})
-          {ctx.variante ? ` · Variante „${ctx.variante.bezeichnung}“` : ""} · Qualifikationsrangfolge:
-          Lehrbefähigung &gt; Unterrichtserlaubnis &gt; Unterrichtspraxis &gt; fachfremd.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900">Fächer & Vorschau</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Planstand <strong>{ctx.plan.halbjahr}</strong> ({ctx.plan.art})
+            {ctx.variante ? ` · Variante „${ctx.variante.bezeichnung}“` : ""} · Qualifikationsrangfolge:
+            Lehrbefähigung &gt; Unterrichtserlaubnis &gt; Unterrichtspraxis &gt; fachfremd.
+          </p>
+        </div>
+        {ctx.plan.art === "Planung" && (
+          <Link
+            href={`/varianten?plan=${encodeURIComponent(ctx.plan.plan_id)}${ctx.varianteId ? `&variante=${encodeURIComponent(ctx.varianteId)}` : ""}`}
+            className="rounded border border-purple-300 bg-purple-50 px-3 py-1.5 text-xs font-medium text-purple-900 hover:bg-purple-100"
+          >
+            Delta-Varianten vergleichen / anlegen →
+          </Link>
+        )}
       </div>
 
       <FaecherWorkspace
@@ -74,6 +121,7 @@ export default async function FaecherPage({
         selectedFachId={selectedFachId}
         fachDetail={fachDetail}
         activeTab={activeTab}
+        extraTabContent={extraTabContent}
       />
     </section>
   );
