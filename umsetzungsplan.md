@@ -84,14 +84,15 @@ Entscheidung des Auftraggebers (17. Dezember 2026) für den schulnahen Eigenbetr
 | Schicht | Festgelegte Technik | Begründung |
 | --- | --- | --- |
 | **Sprache & Typisierung** | **TypeScript** durchgängig (Backend, Frontend, Extraktor) + **Zod** / JSON-Schema | Eine einzige Typdefinition von der Datenbank über API und Importpaket bis in die Browser-Oberfläche; sehr hohe Sicherheit gegen Feld- und Status-Abweichungen. |
-| **Web-Framework & UI** | **SvelteKit** oder **Vue 3 + Fastify/Hono** (100 % lokal gebündelt, ohne CDN) | Besonders stark für die interaktive UV-Gesamtmatrix (80 Lehrkräfte × 20 Fächer, Live-Salden, Filter-Chips, Detail-Schubladen) und nah am SVWS-Webclient (Vue 3 / TypeScript). Alle Assets liegen lokal im Bundle (offline-fähig im Verwaltungsnetz). |
+| **Web-Framework & UI** | **Next.js (App Router) + React + Tailwind CSS** (`output: "standalone"`, ausschließlich lokale bzw. System-Schriften – kein `next/font/google`, keine CDNs) | Stark für die interaktive UV-Gesamtmatrix (80 Lehrkräfte × 20 Fächer, Live-Salden, Filter-Chips, Detail-Schubladen), verbreiteter Standard für langlebige Webanwendungen und 100 % offline-fähig im Verwaltungsnetz. |
+| **Anmeldung (OIDC)** | **Auth.js / NextAuth** mit offener OIDC-Provider-Konfiguration (z. B. Keycloak als erster Provider, erweiterbar) | Saubere, bewährte OIDC-Anbindung für den ausgelagerten Lehrkräfte-Eingabeteil (ab Stufe 4) und – sofern im Verwaltungsnetz erreichbar – auch für den Kern. |
 | **Datenbank** | **SQLite 3** (WAL-Modus, `PRAGMA foreign_keys = ON`) mit **Drizzle ORM** und SQL-Migrationen | Für 80–250 Lehrkräfte extrem schnell und wartungsarm im Eigenbetrieb (H2); einzelne Datei für konsistente Sicherungen über die SQLite Backup API. Über Drizzle bei Bedarf später auf **PostgreSQL** übertragbar. |
-| **Lokaler SVWS-Extraktor** | Ebenfalls **TypeScript** mit eingebautem **`node:sqlite`** (Node 22+) bzw. **`bun:sqlite`** (`bun build --compile` als einzelne ausführbare Datei für Windows/Linux) | Nutzt dieselben Zod-Schemas und Validierungsregeln wie der Kern und vermeidet native C++-Build-Probleme (`better-sqlite3`) auf Verwaltungs-Arbeitsplätzen. |
+| **Lokaler SVWS-Extraktor** | Ebenfalls **TypeScript** mit eingebautem **`node:sqlite`** (Node 22+) bzw. **`bun:sqlite`** (`bun build --compile` als einzelne ausführbare Datei für Windows/Linux) | Nutzt dieselben Zod-Schemas und Validierungsregeln wie der Kern und vermeidet native C++-Build-Probleme auf Verwaltungs-Arbeitsplätzen. |
 | **Excel-Formulare (Fachschaften)** | **`exceljs`** (`.xlsx` mit Schreibschutz auf ID- und Vorbelegungsspalten) + CSV-Fallback | Lehrkräfte und Fachschaften füllen Vorlagen in Excel, LibreOffice Calc oder OnlyOffice aus; geschützte Metadaten sichern idempotenten Rücklauf. |
 | **Druck & PDF (GVP, Übergabeliste)** | **Typst** (lokales Binary) oder HTML/CSS `@media print` | Saubere, reproduzierbare PDF-Ausgaben für die drei GVP-Profile und Übergabelisten, 100 % offline. |
-| **Auslieferung (H2)** | OCI-Container (**Docker / Podman** mit `compose.yaml`) + verschlüsseltes Backup-Skript | Einheitliche, wiederholbare Installation auf einem kleinen Linux-Server im Verwaltungsnetz; ab Stufe 4 zweiter schlanker Container für den OIDC-Eingabeteil beim Schul-Hosting. |
+| **Tests & Auslieferung (H2)** | **Vitest** + Testing Library; OCI-Container (**Docker / Podman** mit `compose.yaml`) + verschlüsseltes Backup-Skript | Einheitliche, wiederholbare Installation auf einem kleinen Linux-Server im Verwaltungsnetz; ab Stufe 4 zweiter schlanker Container für den OIDC-Eingabeteil beim Schul-Hosting. |
 
-*Hinweis:* Die Konkretisierung zwischen SvelteKit und Vue 3 (+ Fastify/Hono) erfolgt direkt zum Auftakt von Stufe 0 anhand der Präferenz des umsetzenden Teams.
+*Offline-Regel für Next.js im Verwaltungsnetz:* Im Build dürfen keinerlei externe Schriftarten oder Skripte eingebunden werden (System- oder lokal gebündelte Schriften, `output: "standalone"`, strenge Content-Security-Policy).
 
 ---
 
@@ -192,7 +193,7 @@ Entscheidung des Auftraggebers (17. Dezember 2026) für eine **duale Lizenzstruk
 Die technischen Grundentscheidungen vor Stufe 0 sind damit getroffen:
 
 - [x] **Code-Lizenz:** **EUPL-1.2** (Texte weiterhin CC BY 4.0, SVWS-Kataloge BSD-3-Clause).
-- [x] **Technik-Stack:** **TypeScript Full-Stack** (SQLite + Drizzle + Zod, lokaler Extraktor ebenfalls TypeScript mit eingebautem `node:sqlite`/`bun:sqlite`).
+- [x] **Technik-Stack:** **Next.js + React + TypeScript + Tailwind CSS + Drizzle ORM + SQLite + Auth.js (OIDC) + Zod + Vitest** (lokaler Extraktor ebenfalls in TypeScript mit eingebautem `node:sqlite`/`bun:sqlite`).
 - [x] **Ziel-Betriebsmodell:** **H2 (schulnaher Eigenbetrieb)**, offen für H1.
 - [ ] **Ausdrückliche Programmierungs-Freigabe für Stufe 0:** Start der Umsetzung auf reinen Testdaten/Musterschule (ohne echte Schuldaten), sobald der Auftraggeber dafür grünes Licht gibt.
 

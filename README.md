@@ -71,11 +71,10 @@ Einschätzungen über Personen, etwa zu Kompetenz oder Engagement, speichert das
 
 ## Wie es weitergeht
 
-Erledigt sind die gesamte Konzeptphase (4. Fassung samt unabhängigen Kritiken und Praxisabgleich), das UI/UX-Konzept samt Skizzen, die SVWS-Import-/Exportspezifikation, der synthetische Musterschul-Datensatz sowie der Umsetzungsplan (`umsetzungsplan.md`). Als Nächstes folgen:
+Erledigt sind die gesamte Konzeptphase (4. Fassung samt unabhängigen Kritiken und Praxisabgleich), die Kurzfassung auf einer Seite (`gesamtwerkzeug-kurzfassung.md`), das UI/UX-Konzept samt Skizzen, die SVWS-Import-/Exportspezifikation, der synthetische Musterschul-Datensatz sowie der Umsetzungsplan (`umsetzungsplan.md`). Als Nächstes folgen:
 
-1. Die **Kurzfassung** (`C1`) wieder straff auf eine Seite kürzen.
-2. Auf Auftrag: Start von **Stufe 0** (Schemabeschreibung, lokaler Extraktor, Kern-Grundgerüst auf reinen Testdaten in TypeScript unter EUPL-1.2).
-3. Erst nach Klärung von Datenschutz und Mitbestimmung (`D`): schrittweiser Probelauf mit echten Daten.
+1. Auf Auftrag: Start von **Stufe 0** (Schemabeschreibung, lokaler Extraktor, Kern-Grundgerüst auf reinen Testdaten mit Next.js/React/TypeScript/SQLite unter EUPL-1.2).
+2. Erst nach Klärung von Datenschutz und Mitbestimmung (`D`): schrittweiser Probelauf mit echten Daten.
 
 Die ausführliche Liste steht in `ROADMAP.md`. Dort steht auch, welche Stellen des Plans noch nicht ausreichend geprüft sind.
 
