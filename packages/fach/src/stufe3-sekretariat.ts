@@ -646,9 +646,14 @@ export function setzeSvwsBerichtigungStatus(
         .where(eq(svws_berichtigung.berichtigung_id, params.berichtigung_id))
         .run();
 
-      // P2-34: Wenn der Eintrag aus einer Portal-Rückmeldung stammt, deren `erledigt_am` synchron halten
+      // P2-34 / N-5: Wenn der Eintrag aus einer Portal-Rückmeldung stammt, deren `erledigt_am` synchron halten
+      let rmId: string | null = null;
       if (alt.schluessel.startsWith("RUECKMELDUNG::")) {
-        const rmId = alt.schluessel.slice("RUECKMELDUNG::".length);
+        rmId = alt.schluessel.slice("RUECKMELDUNG::".length);
+      } else if (alt.quelle === "Rueckmeldung" && alt.schluessel.startsWith("RM_")) {
+        rmId = alt.schluessel.slice("RM_".length);
+      }
+      if (rmId) {
         conn.db
           .update(rueckmeldung)
           .set({ erledigt_am: params.status === "erledigt" ? jetzt : null })

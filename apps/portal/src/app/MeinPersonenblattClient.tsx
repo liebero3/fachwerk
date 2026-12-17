@@ -272,6 +272,16 @@ export function MeinPersonenblattClient({
       </header>
 
       <main className="mx-auto max-w-4xl space-y-6 px-4 py-6">
+        {/* N-6: Sichtbarer Hinweis für die Lehrkraft, falls eine frühere Eingabe in Quarantäne isoliert wurde */}
+        {blatt.quarantaene_anzahl > 0 && (
+          <div role="alert" className="rounded-lg border border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            <strong>Hinweis zur Übermittlung:</strong> {blatt.quarantaene_anzahl}{" "}
+            {blatt.quarantaene_anzahl === 1 ? "frühere Eingabe konnte" : "frühere Eingaben konnten"} wegen eines
+            technischen Formatfehlers nicht an den Kern übermittelt werden (Quarantäne). Bitte prüfen Sie Ihre Angaben
+            unten und erfassen Sie fehlende Einträge bei Bedarf neu.
+          </div>
+        )}
+
         {msg && (
           <div
             role={msg.type === "err" ? "alert" : "status"}

@@ -98,13 +98,19 @@ export function validierePortalUrl(rawUrl: string): string {
     throw new Fachfehler("Portal-URL darf keine eingebetteten Zugangsdaten enthalten.", 400);
   }
   const host = parsed.hostname.toLowerCase();
-  // Link-Local / Cloud-Metadata-Adressen strikt sperren
+  // Link-Local / Cloud-Metadata-Adressen sowie IPv4-mapped IPv6 und Dezimal-/Hex-IP-Literale sperren (P1-8, P2-16, N-9)
+  const istNumerischeSonderIp = /^(?:0x[0-9a-f]+|\d+)$/i.test(host);
   if (
+    istNumerischeSonderIp ||
     host === "169.254.169.254" ||
     host.startsWith("169.254.") ||
     host === "0.0.0.0" ||
     host.startsWith("[fe80:") ||
-    host.startsWith("fe80:")
+    host.startsWith("fe80:") ||
+    host.includes("::ffff:169.254.") ||
+    host.includes("::ffff:a9fe:") ||
+    host.includes("::ffff:0.0.0.0") ||
+    host.includes("::ffff:0:")
   ) {
     throw new Fachfehler("Diese Zieladresse ist als Portal-URL aus Sicherheitsgründen gesperrt.", 400);
   }
@@ -564,10 +570,11 @@ export function erzeugeKopplungscode(
   const tage = Math.min(90, Math.max(1, Math.round(params.gueltig_tage ?? 30)));
   const heute = params.heuteIso ?? lokalesDatumDe();
   const gueltigBis = addDaysIso(heute, tage);
-  const code = generiereKopplungscode();
+  const codeId = newId("KPL");
+  // N-4: Code trägt ein nicht geheimes 4-Zeichen-Tag aus codeId für O(1)-Lookup im Portal
+  const code = generiereKopplungscode(codeId);
   const codeSalt = generiereKopplungscodeSalz();
   const codeHash = hashKopplungscode(code, codeSalt);
-  const codeId = newId("KPL");
   const jetzt = new Date().toISOString();
   const erwarteteKennung = params.erwartete_kennung?.trim().toLowerCase() || null;
 
@@ -2006,22 +2013,31 @@ export function beantworteRueckmeldung(
 
     const p = conn.db.select().from(person).where(eq(person.person_id, rm.person_id)).all()[0];
 
+    // N-5: Bei `im_svws_berichtigen` ist Station 4 (Sekretariat) noch offen -> `erledigt_am` erst beim Abhaken setzen!
     conn.db
       .update(rueckmeldung)
       .set({
         status: params.status,
         antwort_text: antwort,
-        erledigt_am: jetzt,
+        erledigt_am: params.status === "im_svws_berichtigen" ? null : jetzt,
       })
       .where(eq(rueckmeldung.rueckmeldung_id, rm.rueckmeldung_id))
       .run();
 
-    const schluessel = `RM_${rm.rueckmeldung_id}`;
-    const existingBer = conn.db
-      .select()
-      .from(svws_berichtigung)
-      .where(eq(svws_berichtigung.schluessel, schluessel))
-      .all()[0];
+    // N-5: Einheitliches Präfix `RUECKMELDUNG::<id>` (Abwärtskompatibilität für Alt-Einträge mit `RM_<id>`)
+    const schluessel = `RUECKMELDUNG::${rm.rueckmeldung_id}`;
+    const legacySchluessel = `RM_${rm.rueckmeldung_id}`;
+    const existingBer =
+      conn.db
+        .select()
+        .from(svws_berichtigung)
+        .where(eq(svws_berichtigung.schluessel, schluessel))
+        .all()[0] ??
+      conn.db
+        .select()
+        .from(svws_berichtigung)
+        .where(eq(svws_berichtigung.schluessel, legacySchluessel))
+        .all()[0];
 
     let berId: string | null = null;
     if (params.status === "im_svws_berichtigen") {

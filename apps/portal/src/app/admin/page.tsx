@@ -1,7 +1,11 @@
 import type { JWK } from "jose";
 import { berechneJwkFingerabdruck, formatiereFingerabdruckKurz } from "@fachwerk/portal-paket";
 import { getPortalDb } from "@/lib/db";
-import { holePortalPublicKeys, ladeOderInitialisierePortalConfig } from "@/lib/portal-store";
+import {
+  holePortalPublicKeys,
+  holeQuarantaeneGesamtAnzahl,
+  ladeOderInitialisierePortalConfig,
+} from "@/lib/portal-store";
 import { AdminExchangeClient } from "./AdminExchangeClient";
 
 export const dynamic = "force-dynamic";
@@ -10,6 +14,7 @@ export default async function PortalAdminPage() {
   const db = getPortalDb();
   const cfg = await ladeOderInitialisierePortalConfig(db);
   const pubKeys = await holePortalPublicKeys(db);
+  const quarantaeneAnzahl = holeQuarantaeneGesamtAnzahl(db);
 
   const kernSignFp = cfg.kern_sign_pub_jwk_json
     ? berechneJwkFingerabdruck(JSON.parse(cfg.kern_sign_pub_jwk_json) as JWK)
@@ -55,6 +60,7 @@ export default async function PortalAdminPage() {
         hatKernKeys={Boolean(kernSignFp && kernEncFp)}
         letzteHinNr={cfg.letzte_hin_nr}
         letzteRueckNr={cfg.letzte_rueck_nr}
+        quarantaeneAnzahl={quarantaeneAnzahl}
         stand={cfg.stand}
       />
     </main>

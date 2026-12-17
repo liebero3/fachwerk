@@ -26,9 +26,24 @@ export function verbucheFehlversuch(key: string, fensterMs: number): void {
   rateBuckets.set(key, arr);
 }
 
-export function clientKeyAusRequest(req: Request, praefix: string): string {
-  const fwd = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "lokal";
-  return `${praefix}:${fwd}`;
+/**
+ * N-3: Übernimmt eine Client-IP NUR, wenn ausdrücklich ein vertrauenswürdiger Reverse-Proxy
+ * (`FACHWERK_TRUST_PROXY=1`) konfiguriert ist – und liest dann den vom Proxy rechts angehängten Hop.
+ * Ohne vertrauenswürdigen Proxy liefert die Funktion `null` (keine fälschbare XFF- oder gemeinsame "lokal"-Sperre).
+ */
+export function clientKeyAusRequest(req: Request, praefix: string): string | null {
+  const trustProxy = (process.env.FACHWERK_TRUST_PROXY ?? "").trim().toLowerCase();
+  if (trustProxy !== "1" && trustProxy !== "true") {
+    return null;
+  }
+  const rawXff = req.headers.get("x-forwarded-for");
+  if (!rawXff) return null;
+  const parts = rawXff
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const clientIp = parts[parts.length - 1];
+  return clientIp ? `${praefix}:${clientIp}` : null;
 }
 
 /** P2-19: Prüft Same-Origin (Origin gegen konfigurierten Host + Sec-Fetch-Site). */
@@ -103,14 +118,12 @@ export async function readLimitedBody(
 }
 
 /**
- * P1-6: Prüft das Transport-Secret für /api/sync/* und /api/admin/* (constant-time,
- * Mindestlänge >= 32 Zeichen in Produktion, mit Ratenbegrenzung gegen Durchprobieren).
+ * P1-6 & N-3: Prüft das Transport-Secret für /api/sync/* und /api/admin/* (constant-time,
+ * Mindestlänge >= 32 Zeichen in Produktion).
+ * Wichtig (N-3): Das Token wird ZUERST konstantzeitig geprüft – ein gültiges Token wird niemals
+ * durch unauthentisierte Fehlversuche Dritter ausgesperrt (kein DoS via 429).
  */
 export function assertSyncAuth(req: Request): NextResponse | null {
-  const rateKey = clientKeyAusRequest(req, "sync");
-  const rlErr = pruefeRateLimit(rateKey, 10, 15 * 60 * 1000);
-  if (rlErr) return rlErr;
-
   const expected = process.env.FACHWERK_PORTAL_SYNC_TOKEN?.trim() ?? "";
   if (expected.length < 32) {
     if (process.env.NODE_ENV === "production") {
@@ -125,13 +138,13 @@ export function assertSyncAuth(req: Request): NextResponse | null {
   const authHeader = req.headers.get("authorization") ?? "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
   if (!token) {
-    verbucheFehlversuch(rateKey, 15 * 60 * 1000);
+    console.warn("[fachwerk-portal] Sync-/Admin-Anfrage ohne Bearer-Token abgelehnt.");
     return NextResponse.json({ error: "Sync-Authentisierung erforderlich." }, { status: 401 });
   }
   const a = Buffer.from(token);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    verbucheFehlversuch(rateKey, 15 * 60 * 1000);
+    console.warn("[fachwerk-portal] Sync-/Admin-Anfrage mit ungültigem Bearer-Token abgelehnt.");
     return NextResponse.json({ error: "Ungültiges Sync-Token." }, { status: 401 });
   }
   return null;

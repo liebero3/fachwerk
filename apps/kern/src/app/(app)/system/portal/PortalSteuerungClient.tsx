@@ -217,7 +217,18 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
           }
         | null
         | undefined;
-      if (imp?.warnungen?.length) setWarnungen(imp.warnungen);
+      const alleWarnungen = [...(imp?.warnungen ?? [])];
+      if (typeof res.portal_quarantaene_anzahl === "number" && res.portal_quarantaene_anzahl > 0) {
+        alleWarnungen.push(
+          `Im Portal wurden ${res.portal_quarantaene_anzahl} fehlerhafte Einzelmutationen in Quarantäne isoliert und nicht übertragen.`,
+        );
+      }
+      if (res.portal_weitere_offen === true) {
+        alleWarnungen.push(
+          "Im Portal liegen weitere offene Änderungen vor (Paketaufteilung) – bitte den Abgleich nochmals auslösen.",
+        );
+      }
+      if (alleWarnungen.length > 0) setWarnungen(alleWarnungen);
       const impInfo = imp
         ? ` · Rücklauf Nr. ${imp.paket_nr} übernommen (${imp.wuensche_gesetzt} Wünsche gesetzt, ${imp.wuensche_geloescht} gelöscht, ${imp.rueckmeldungen_neu} Rückmeldungen, ${imp.vereinbarungen_bestaetigt} Vereinbarungs-Bestätigungen, ${imp.oidc_kopplungen} OIDC-Kopplungen)`
         : " · keine neuen Rückläufe vorhanden";

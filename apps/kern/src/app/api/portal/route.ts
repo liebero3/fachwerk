@@ -311,6 +311,8 @@ export async function POST(req: Request) {
     }
 
     let importErgebnis: Awaited<ReturnType<typeof uebernehmePortalRueckPaket>> | null = null;
+    let portalQuarantaeneAnzahl = 0;
+    let portalWeitereOffen = false;
     // Schritt 1: Offene Rückläufe vom Portal abholen (sofern Portal bereits Daten hat)
     const pullRes = await fetchJsonMitLimit(`${verb.portal_url}/api/sync/rueck`, {
       init: {
@@ -321,7 +323,15 @@ export async function POST(req: Request) {
       maxBytes: 10 * 1024 * 1024,
     });
     if (pullRes.ok) {
-      const pullJson = (pullRes.json ?? {}) as { ok?: boolean; leer?: boolean; umschlag?: unknown };
+      const pullJson = (pullRes.json ?? {}) as {
+        ok?: boolean;
+        leer?: boolean;
+        umschlag?: unknown;
+        quarantaene_anzahl?: number;
+        weitere_offen?: boolean;
+      };
+      portalQuarantaeneAnzahl = pullJson.quarantaene_anzahl ?? 0;
+      portalWeitereOffen = Boolean(pullJson.weitere_offen);
       if (pullJson.ok && !pullJson.leer && pullJson.umschlag) {
         importErgebnis = await uebernehmePortalRueckPaket(conn, {
           umschlag: pullJson.umschlag,
@@ -366,6 +376,8 @@ export async function POST(req: Request) {
       hin_paket_nr: hin.paket_nr,
       personen_anzahl: hin.personen_anzahl,
       import_ergebnis: importErgebnis,
+      portal_quarantaene_anzahl: portalQuarantaeneAnzahl,
+      portal_weitere_offen: portalWeitereOffen,
       status,
     });
   } catch (err) {

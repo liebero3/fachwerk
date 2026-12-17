@@ -28,6 +28,7 @@ import {
   wendeDeltaVarianteAn,
 } from "./abfragen.ts";
 import { ladePlanAbzugAusDb } from "./import-service.ts";
+import { lokalesDatumDe } from "./stufe3-helfer.ts";
 import {
   Fachfehler,
   istGueltigesIsoDatum,
@@ -687,7 +688,7 @@ export function berechneAusschreibungsgrundlagen(
   const kritisch: AusschreibungAufgabeBefund[] = [];
   const mitReserve: AusschreibungAufgabeBefund[] = [];
 
-  const heuteIso = new Date().toISOString().slice(0, 10);
+  const heuteIso = lokalesDatumDe();
   for (const abg of vorschau.abgaenge) {
     const av = berechneAbgangsvorschau(abzug, basisPlanId, abg.person_id, {
       heuteIso,

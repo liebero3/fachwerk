@@ -416,6 +416,13 @@ export const PortalOidcKopplungSchema = z.object({
 });
 export type PortalOidcKopplung = z.infer<typeof PortalOidcKopplungSchema>;
 
+/** Feste Paket-Obergrenzen für Rück-Pakete (werden sowohl im Schema als auch beim Aufteilen im Portal genutzt, N-2). */
+export const MAX_RUECK_WUENSCHE = 5000;
+export const MAX_RUECK_QUALIFIKATIONEN = 2000;
+export const MAX_RUECK_RUECKMELDUNGEN = 1000;
+export const MAX_RUECK_VEREINBARUNGEN = 1000;
+export const MAX_RUECK_OIDC_KOPPLUNGEN = 500;
+
 export const PortalRueckPaketSchema = z.object({
   schema_version: z.literal("1.0"),
   richtung: z.literal("rueck"),
@@ -424,11 +431,11 @@ export const PortalRueckPaketSchema = z.object({
   quittierte_hin_nr: z.number().int().min(0),
   erstellt_am: isoTimestampSchema,
   schulnummer: z.string().max(32),
-  wunsch_mutationen: z.array(PortalWunschMutationSchema).max(5000),
-  qualifikation_mutationen: z.array(PortalQualifikationMutationSchema).max(2000),
-  rueckmeldungen: z.array(PortalRueckmeldungNeuSchema).max(1000),
-  vereinbarung_bestaetigungen: z.array(PortalVereinbarungBestaetigungSchema).max(1000),
-  oidc_kopplungen: z.array(PortalOidcKopplungSchema).max(500),
+  wunsch_mutationen: z.array(PortalWunschMutationSchema).max(MAX_RUECK_WUENSCHE),
+  qualifikation_mutationen: z.array(PortalQualifikationMutationSchema).max(MAX_RUECK_QUALIFIKATIONEN),
+  rueckmeldungen: z.array(PortalRueckmeldungNeuSchema).max(MAX_RUECK_RUECKMELDUNGEN),
+  vereinbarung_bestaetigungen: z.array(PortalVereinbarungBestaetigungSchema).max(MAX_RUECK_VEREINBARUNGEN),
+  oidc_kopplungen: z.array(PortalOidcKopplungSchema).max(MAX_RUECK_OIDC_KOPPLUNGEN),
 });
 export type PortalRueckPaketV1 = z.infer<typeof PortalRueckPaketSchema>;
 
