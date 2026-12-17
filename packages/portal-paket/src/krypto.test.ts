@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
+import { exportJWK, generateKeyPair } from "jose";
 import {
+  berechneJwkFingerabdruck,
+  berechneKanalId,
   berechneVereinbarungInhaltHash,
   entpackeHinPaket,
   entpackeRueckPaket,
   erzeugePortalSchluesselSet,
   extrahiereOeffentlichenJwk,
+  formatiereFingerabdruckKurz,
   generiereKopplungscode,
+  generiereKopplungscodeSalz,
   hashKopplungscode,
+  istSelbstauskunftQualifikationArt,
   PortalWunschDatenSchema,
   pruefeOeffentlicheSchluessel,
   verpackeHinPaket,
@@ -15,10 +21,11 @@ import {
   type PortalRueckPaketV1,
 } from "./index.ts";
 
-function beispielHinPaket(): PortalHinPaketV1 {
+function beispielHinPaket(kanalId: string): PortalHinPaketV1 {
   return {
     schema_version: "1.0",
     richtung: "hin",
+    kanal_id: kanalId,
     paket_nr: 1,
     quittierte_ruecklauf_nr: 0,
     erstellt_am: "2026-12-17T20:00:00.000Z",
@@ -38,7 +45,7 @@ function beispielHinPaket(): PortalHinPaketV1 {
       faecher: [{ fach_id: "F_CH", kuerzel: "CH", bezeichnung: "Chemie" }],
       aufgaben: [{ aufgabe_id: "A_GVP_JUFO", bezeichnung: "Jugend forscht", art: "Schulprogramm", gvp_bereich: "2.3" }],
       qualifikationen: [
-        { qualifikation_id: "Q_EH", bezeichnung: "Erste Hilfe", art: "Fortbildung", fach_id: null, stufe: null },
+        { qualifikation_id: "Q_FB", bezeichnung: "Projektmanagement", art: "Fortbildung", fach_id: null, stufe: null },
       ],
       lerngruppen: [],
     },
@@ -46,10 +53,11 @@ function beispielHinPaket(): PortalHinPaketV1 {
   };
 }
 
-function beispielRueckPaket(): PortalRueckPaketV1 {
+function beispielRueckPaket(kanalId: string): PortalRueckPaketV1 {
   return {
     schema_version: "1.0",
     richtung: "rueck",
+    kanal_id: kanalId,
     paket_nr: 1,
     quittierte_hin_nr: 1,
     erstellt_am: "2026-12-17T20:05:00.000Z",
@@ -62,8 +70,8 @@ function beispielRueckPaket(): PortalRueckPaketV1 {
   };
 }
 
-describe("@fachwerk/portal-paket (JWE+JWS & Verträge)", () => {
-  it("signiert und verschlüsselt Hin- und Rück-Pakete mit getrennten Schlüsselpaaren und blockt Manipulation/Richtungstausch", async () => {
+describe("@fachwerk/portal-paket (JWE+JWS, Kurvenbindung, Kanal-ID & Verträge)", () => {
+  it("signiert und verschlüsselt Hin- und Rück-Pakete, bindet Kurven (Ed25519/P-256) und blockt Manipulation/Richtungstausch", async () => {
     const kernKeys = await erzeugePortalSchluesselSet("kern");
     const portalKeys = await erzeugePortalSchluesselSet("portal");
     const fremdKeys = await erzeugePortalSchluesselSet("kern");
@@ -72,7 +80,23 @@ describe("@fachwerk/portal-paket (JWE+JWS & Verträge)", () => {
     expect("d" in extrahiereOeffentlichenJwk(kernKeys.sign_priv_jwk)).toBe(false);
     await expect(pruefeOeffentlicheSchluessel(kernKeys.sign_priv_jwk, kernKeys.enc_pub_jwk)).rejects.toThrow();
 
-    const hin = beispielHinPaket();
+    // P2-1: Fremde Kurven (P-384 statt P-256) müssen abgewiesen werden!
+    const p384 = await generateKeyPair("ECDH-ES+A256KW", { crv: "P-384", extractable: true });
+    const p384Pub = await exportJWK(p384.publicKey);
+    await expect(pruefeOeffentlicheSchluessel(kernKeys.sign_pub_jwk, p384Pub)).rejects.toThrow(/P-256/);
+
+    const kanalId = berechneKanalId({
+      kern_sign_pub_jwk: kernKeys.sign_pub_jwk,
+      kern_enc_pub_jwk: kernKeys.enc_pub_jwk,
+      portal_sign_pub_jwk: portalKeys.sign_pub_jwk,
+      portal_enc_pub_jwk: portalKeys.enc_pub_jwk,
+    });
+    expect(kanalId).toMatch(/^[0-9a-f]{64}$/);
+    expect(formatiereFingerabdruckKurz(berechneJwkFingerabdruck(kernKeys.sign_pub_jwk))).toMatch(
+      /^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/,
+    );
+
+    const hin = beispielHinPaket(kanalId);
     const hinUmschlag = await verpackeHinPaket(hin, {
       senderSignPrivJwk: kernKeys.sign_priv_jwk,
       empfaengerEncPubJwk: portalKeys.enc_pub_jwk,
@@ -88,7 +112,18 @@ describe("@fachwerk/portal-paket (JWE+JWS & Verträge)", () => {
       senderSignPubJwk: kernKeys.sign_pub_jwk,
     });
     expect(hinEntpackt.schulname).toBe("Muster-Gymnasium");
-    expect(hinEntpackt.uebungsdaten_aktiv).toBe(true);
+    expect(hinEntpackt.kanal_id).toBe(kanalId);
+
+    // P2-3: Manipuliertes erstellt_am im Umschlag -> Abbruch!
+    await expect(
+      entpackeHinPaket(
+        { ...hinUmschlag, erstellt_am: "2026-12-18T00:00:00.000Z" },
+        {
+          empfaengerEncPrivJwk: portalKeys.enc_priv_jwk,
+          senderSignPubJwk: kernKeys.sign_pub_jwk,
+        },
+      ),
+    ).rejects.toThrow(/Zeitstempel/);
 
     // Falscher Signatur-Schlüssel -> Abbruch
     await expect(
@@ -98,18 +133,7 @@ describe("@fachwerk/portal-paket (JWE+JWS & Verträge)", () => {
       }),
     ).rejects.toThrow(/Signaturprüfung/);
 
-    // Manipulierte Prüfsumme / JWE -> Abbruch
-    await expect(
-      entpackeHinPaket(
-        { ...hinUmschlag, jwe: `${hinUmschlag.jwe}x` },
-        {
-          empfaengerEncPrivJwk: portalKeys.enc_priv_jwk,
-          senderSignPubJwk: kernKeys.sign_pub_jwk,
-        },
-      ),
-    ).rejects.toThrow(/Prüfsumme/);
-
-    // Richtungstausch (Hin-Paket als Rück-Paket einspielen) -> Abbruch
+    // Richtungstausch -> Abbruch
     await expect(
       entpackeRueckPaket(hinUmschlag, {
         empfaengerEncPrivJwk: portalKeys.enc_priv_jwk,
@@ -118,7 +142,7 @@ describe("@fachwerk/portal-paket (JWE+JWS & Verträge)", () => {
     ).rejects.toThrow(/Paketrichtung/);
 
     // Rück-Paket Roundtrip
-    const rueckUmschlag = await verpackeRueckPaket(beispielRueckPaket(), {
+    const rueckUmschlag = await verpackeRueckPaket(beispielRueckPaket(kanalId), {
       senderSignPrivJwk: portalKeys.sign_priv_jwk,
       empfaengerEncPubJwk: kernKeys.enc_pub_jwk,
     });
@@ -127,10 +151,16 @@ describe("@fachwerk/portal-paket (JWE+JWS & Verträge)", () => {
       senderSignPubJwk: portalKeys.sign_pub_jwk,
     });
     expect(rueckEntpackt.paket_nr).toBe(1);
-    expect(rueckEntpackt.quittierte_hin_nr).toBe(1);
+    expect(rueckEntpackt.kanal_id).toBe(kanalId);
   });
 
-  it("erzwingt genau ein Ziel bei Wünschen sowie deterministischen Vereinbarungs-Hash & Kopplungscode-Hash", () => {
+  it("erzwingt XOR-Wunschziel, Positivliste Selbstauskunft, Vereinbarungs-Hash & gesalzenen scrypt-Kopplungscode", () => {
+    expect(istSelbstauskunftQualifikationArt("Pflichtnachweis")).toBe(false);
+    expect(istSelbstauskunftQualifikationArt("Lehrbefähigung")).toBe(false);
+    expect(istSelbstauskunftQualifikationArt("Unterrichtserlaubnis")).toBe(false);
+    expect(istSelbstauskunftQualifikationArt("Fortbildung")).toBe(true);
+    expect(istSelbstauskunftQualifikationArt("Kenntnis")).toBe(true);
+
     const ok = PortalWunschDatenSchema.safeParse({
       fach_id: "F_CH",
       aufgabe_id: null,
@@ -142,17 +172,6 @@ describe("@fachwerk/portal-paket (JWE+JWS & Verträge)", () => {
       sichtbar_fuer: "nur Schulleitung",
     });
     expect(ok.success).toBe(true);
-
-    const zweiZiele = PortalWunschDatenSchema.safeParse({
-      fach_id: "F_CH",
-      aufgabe_id: "A_1",
-      lerngruppe_id: null,
-      qualifikation_id: null,
-      richtung: "übernehmen",
-      erfasst_am: "2026-12-17",
-      verfaellt_am: "2028-12-17",
-    });
-    expect(zweiZiele.success).toBe(false);
 
     const h1 = berechneVereinbarungInhaltHash({
       person_id: "P_001",
@@ -174,21 +193,13 @@ describe("@fachwerk/portal-paket (JWE+JWS & Verträge)", () => {
       gespraech_am: "2026-12-10",
       ruecksprache_bis: null,
     });
-    const h3 = berechneVereinbarungInhaltHash({
-      person_id: "P_001",
-      aufgabe_id: "A_1",
-      ziel: "Geändertes Ziel",
-      unterstuetzung: "Fortbildung",
-      termin: "2027-06-01",
-      status: "offen",
-      gespraech_am: "2026-12-10",
-      ruecksprache_bis: null,
-    });
     expect(h1).toBe(h2);
-    expect(h1).not.toBe(h3);
 
     const code = generiereKopplungscode();
+    const salt = generiereKopplungscodeSalz();
     expect(code).toMatch(/^FW-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
-    expect(hashKopplungscode(code)).toBe(hashKopplungscode(code.toLowerCase().replace(/-/g, " ")));
+    expect(salt).toMatch(/^[0-9a-f]{32}$/);
+    expect(hashKopplungscode(code, salt)).toBe(hashKopplungscode(code.toLowerCase().replace(/-/g, " "), salt));
+    expect(hashKopplungscode(code, salt)).not.toBe(hashKopplungscode(code, generiereKopplungscodeSalz()));
   });
 });

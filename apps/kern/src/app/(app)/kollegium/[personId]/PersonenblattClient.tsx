@@ -609,6 +609,7 @@ export function PersonenblattClient({
         planId={blatt.planstand.plan_id}
         selbstauskunftAktiv={Boolean(blatt.selbstauskunft_aktiv)}
         wuensche={blatt.wuensche ?? []}
+        selbstQualifikationen={blatt.selbst_qualifikationen ?? []}
         rueckmeldungen={blatt.rueckmeldungen ?? []}
         initialVereinbarungen={initialVereinbarungen}
         aufgabenOptionen={aufgabenOptionen}

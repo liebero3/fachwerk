@@ -6,6 +6,7 @@ import {
   berechnePersonenblatt,
   istGueltigesIsoDatum,
   ladePlanAbzugAusDb,
+  lokalesDatumDe,
 } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
@@ -46,11 +47,12 @@ export async function GET(
     return NextResponse.json({ error: "Kein Planstand vorhanden." }, { status: 404 });
   }
 
+  const heute = lokalesDatumDe();
   const blatt = berechnePersonenblatt(
     abzug,
     ctx.planId,
     personId,
-    new Date().toISOString().slice(0, 10),
+    heute,
     ctx.zuteilungenOverride,
   );
   if (!blatt) {
@@ -61,7 +63,10 @@ export async function GET(
   const selbstauskunftAktiv = abzug.schule_einstellung?.selbstauskunft_aktiv ?? false;
   let abgangsvorschau = null;
   if (mitAbgangsvorschau) {
-    const rawAv = berechneAbgangsvorschau(abzug, ctx.planId, personId);
+    const rawAv = berechneAbgangsvorschau(abzug, ctx.planId, personId, {
+      heuteIso: heute,
+      nurWennSelbstauskunftAktiv: true,
+    });
     const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
     abgangsvorschau = {
       ...rawAv,

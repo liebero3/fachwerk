@@ -49,8 +49,9 @@ export function MeinPersonenblattClient({
   const [wText, setWText] = useState("");
   const [wSichtbar, setWSichtbar] = useState<WunschSichtbarkeit>("nur Schulleitung");
 
-  // Karte 3: Selbst gemeldete Kenntnis
+  // Karte 3: Selbst gemeldete Kenntnis (Privacy by Default: "nur Schulleitung")
   const [qId, setQId] = useState(initialBlatt.kataloge.qualifikationen[0]?.qualifikation_id ?? "");
+  const [qSichtbar, setQSichtbar] = useState<WunschSichtbarkeit>("nur Schulleitung");
 
   async function postMe(body: Record<string, unknown>, okText: string) {
     setBusy(true);
@@ -168,10 +169,13 @@ export function MeinPersonenblattClient({
   async function handleAddSelbstQual(e: React.FormEvent) {
     e.preventDefault();
     if (!qId) return;
-    await postMe(
-      { aktion: "qual_speichern", qualifikation_id: qId },
+    const ok = await postMe(
+      { aktion: "qual_speichern", qualifikation_id: qId, sichtbar_fuer: qSichtbar },
       "Selbst gemeldete Kenntnis gespeichert – wird beim nächsten Abgleich übertragen.",
     );
+    if (ok) {
+      setQSichtbar("nur Schulleitung");
+    }
   }
 
   async function handleDeleteSelbstQual(id: string) {
@@ -580,11 +584,63 @@ export function MeinPersonenblattClient({
           </div>
 
           {!blatt.selbstauskunft_aktiv ? (
-            <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
-              Die freiwillige Selbstauskunft ist für diese Schule aktuell nicht aktiviert. Sobald sie nach
-              Mitbestimmung (D2) in den Schuleinstellungen eingeschaltet und abgeglichen wurde, können Sie hier Ihre
-              Einsatzwünsche und weiteren Kenntnisse eintragen.
-            </p>
+            <div className="space-y-4 text-xs">
+              <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-slate-600">
+                Die freiwillige Selbstauskunft ist für diese Schule aktuell nicht aktiviert. Neue Wünsche und
+                Kenntnisse können erst eingetragen werden, wenn sie nach Mitbestimmung (D2) in den Schuleinstellungen
+                eingeschaltet wurden. Bereits früher eingetragene Angaben können Sie jederzeit endgültig widerrufen.
+              </p>
+
+              {/* P1-2: Widerruf bestehender Angaben bleibt auch bei ausgeschaltetem Schalter möglich! */}
+              {(p.wuensche.length > 0 || selbstQuals.length > 0) && (
+                <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50/40 p-4">
+                  <div className="font-semibold text-amber-950">Widerruf bestehender eigener Angaben</div>
+                  {p.wuensche.length > 0 && (
+                    <ul className="divide-y divide-amber-100 rounded border border-amber-200 bg-white">
+                      {p.wuensche.map((w) => (
+                        <li key={w.wunsch_id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                          <div>
+                            <span className="font-semibold text-slate-900">
+                              {w.richtung}: {w.ziel_label}
+                              {w.stufe ? ` (${w.stufe})` : ""}
+                            </span>
+                            {w.text_inhalt && <span className="ml-2 text-slate-600">– {w.text_inhalt}</span>}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleDeleteWunsch(w.wunsch_id)}
+                            className="rounded border border-red-200 bg-white px-2.5 py-1 text-[11px] font-medium text-red-800 hover:bg-red-50"
+                          >
+                            Endgültig löschen
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {selbstQuals.length > 0 && (
+                    <ul className="flex flex-wrap gap-2">
+                      {selbstQuals.map((q) => (
+                        <li
+                          key={q.id}
+                          className="inline-flex items-center gap-2 rounded border border-amber-200 bg-white px-2.5 py-1"
+                        >
+                          <span className="font-medium text-slate-900">{q.bezeichnung}</span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleDeleteSelbstQual(q.id)}
+                            className="text-red-800 hover:underline"
+                          >
+                            Entfernen
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
           ) : (
             <div className="space-y-5">
               {/* Bestehende eigene Wünsche */}
@@ -792,6 +848,10 @@ export function MeinPersonenblattClient({
                 <h3 className="font-semibold uppercase tracking-wide text-slate-500">
                   Selbst gemeldete Kenntnisse &amp; Erfahrungen ({selbstQuals.length})
                 </h3>
+                <p className="text-[11px] text-slate-500">
+                  Freiwillige Zusatzangaben (Schutzklasse 2). Formale Pflichtnachweise werden ausschließlich über das
+                  Sekretariat/SVWS geführt.
+                </p>
                 {selbstQuals.length > 0 && (
                   <ul className="flex flex-wrap gap-2">
                     {selbstQuals.map((q) => (
@@ -800,6 +860,11 @@ export function MeinPersonenblattClient({
                         className="inline-flex items-center gap-2 rounded border border-indigo-200 bg-indigo-50/50 px-2.5 py-1"
                       >
                         <span className="font-medium text-slate-900">{q.bezeichnung}</span>
+                        {q.sichtbar_fuer && (
+                          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-600 border border-indigo-200">
+                            {q.sichtbar_fuer}
+                          </span>
+                        )}
                         <button
                           type="button"
                           disabled={busy}
@@ -823,6 +888,16 @@ export function MeinPersonenblattClient({
                         {q.bezeichnung} ({q.art})
                       </option>
                     ))}
+                  </select>
+                  <select
+                    aria-label="Sichtbarkeit der Kenntnis"
+                    value={qSichtbar}
+                    onChange={(e) => setQSichtbar(e.target.value as WunschSichtbarkeit)}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                  >
+                    <option value="nur Schulleitung">🔒 Nur Schulleitung (Standard)</option>
+                    <option value="auch Aufgabenplanung">👥 Auch Aufgabenplanung</option>
+                    <option value="auch die eigene Fachschaft">📘 Auch die eigene Fachschaft</option>
                   </select>
                   <button
                     type="submit"

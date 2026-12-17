@@ -4,6 +4,7 @@ import {
   ermittleAktuellsteNachweise,
   ermittleHalbjahresAnrechnungen,
   hatEinsatzNachfolge,
+  istFormaleQualifikation,
   lokalesDatumDe,
   neutralisiereAbgangGrund,
 } from "./stufe3-helfer.ts";
@@ -257,8 +258,10 @@ export function berechneKollegiumStufe3Daten(
     traegerCountByAufgabe.set(e.aufgabe_id, (traegerCountByAufgabe.get(e.aufgabe_id) ?? 0) + 1);
   }
 
-  // P1-11: Nur den jeweils aktuellsten Nachweis je (person_id, qualifikation_id) auswerten
-  const aktuellsteNachweise = ermittleAktuellsteNachweise(abzug.person_qualifikationen);
+  // P1-11 & P0-1: Nur aktuellste FORMALE Qualifikationen/Nachweise (ohne Selbstauskunft Klasse 2!)
+  const aktuellsteNachweise = ermittleAktuellsteNachweise(
+    abzug.person_qualifikationen.filter((pq) => istFormaleQualifikation(pq)),
+  );
   const ungenutzte: UngenutzteQualifikationZeile[] = [];
 
   for (const { neuester: pq } of aktuellsteNachweise.values()) {
@@ -355,7 +358,7 @@ export function berechneKollegiumStufe3Daten(
     const eins = einsaetzeByPerson.get(kz.person_id) ?? [];
     if (eins.length === 0) continue;
 
-    const av = berechneAbgangsvorschau(abzug, zielPlanId, kz.person_id);
+    const av = berechneAbgangsvorschau(abzug, zielPlanId, kz.person_id, { heuteIso });
     const wirksameIds = new Set(eins.map((e) => e.einsatz.aufgabe_id));
     const aufgabenDetails = av.aufgaben
       .filter((a) => wirksameIds.has(a.aufgabe_id))

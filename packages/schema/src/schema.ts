@@ -155,6 +155,7 @@ export const person_qualifikation = sqliteTable("person_qualifikation", {
   nachweis: text("nachweis").notNull(),
   erworben_am: text("erworben_am"),
   gueltig_bis: text("gueltig_bis"),
+  sichtbar_fuer: text("sichtbar_fuer"),
   erfasst_quelle: text("erfasst_quelle").notNull(),
   stand: text("stand").notNull(),
 });
@@ -324,6 +325,8 @@ export const wunsch = sqliteTable("wunsch", {
   erfasst_am: text("erfasst_am").notNull(),
   verfaellt_am: text("verfaellt_am").notNull(),
   sichtbar_fuer: text("sichtbar_fuer").notNull().default("nur Schulleitung"),
+  herkunft_paket_nr: integer("herkunft_paket_nr"),
+  herkunft_sign_fingerabdruck: text("herkunft_sign_fingerabdruck"),
   erfasst_quelle: text("erfasst_quelle").notNull(),
   stand: text("stand").notNull(),
 });
@@ -346,6 +349,8 @@ export const vereinbarung = sqliteTable("vereinbarung", {
   von_beiden_bestaetigt: integer("von_beiden_bestaetigt", { mode: "boolean" }).notNull().default(false),
   ruecksprache_bis: text("ruecksprache_bis"),
   inhalt_hash: text("inhalt_hash").notNull().default(""),
+  herkunft_paket_nr: integer("herkunft_paket_nr"),
+  herkunft_sign_fingerabdruck: text("herkunft_sign_fingerabdruck"),
   version: integer("version").notNull().default(1),
   erfasst_quelle: text("erfasst_quelle").notNull(),
   stand: text("stand").notNull(),
@@ -672,6 +677,9 @@ export const portal_verbindung = sqliteTable("portal_verbindung", {
   kern_enc_jwk_json: text("kern_enc_jwk_json").notNull(),
   portal_sign_pub_jwk_json: text("portal_sign_pub_jwk_json"),
   portal_enc_pub_jwk_json: text("portal_enc_pub_jwk_json"),
+  portal_sign_fingerabdruck: text("portal_sign_fingerabdruck"),
+  portal_enc_fingerabdruck: text("portal_enc_fingerabdruck"),
+  kanal_id: text("kanal_id"),
   letzte_hin_nr: integer("letzte_hin_nr").notNull().default(0),
   letzte_rueck_nr: integer("letzte_rueck_nr").notNull().default(0),
   letzter_export_am: text("letzter_export_am"),
@@ -684,22 +692,29 @@ export const portal_kopplungscode = sqliteTable("portal_kopplungscode", {
   person_id: text("person_id")
     .notNull()
     .references(() => person.person_id, { onDelete: "cascade" }),
+  code_salt: text("code_salt").notNull().default(""),
   code_hash: text("code_hash").notNull().unique(),
+  erwartete_kennung: text("erwartete_kennung"),
   gueltig_bis: text("gueltig_bis").notNull(),
   eingeloest_am: text("eingeloest_am"),
   erstellt_am: text("erstellt_am").notNull(),
 });
 
-export const portal_paket_log = sqliteTable("portal_paket_log", {
-  eintrag_id: text("eintrag_id").primaryKey(),
-  richtung: text("richtung").notNull(), // hin | rueck
-  paket_nr: integer("paket_nr").notNull(),
-  paket_sha256: text("paket_sha256").notNull(),
-  personen_anzahl: integer("personen_anzahl").notNull().default(0),
-  uebertragungsweg: text("uebertragungsweg").notNull(), // datei | https_sync
-  zeitpunkt: text("zeitpunkt").notNull(),
-  benutzer_kennung: text("benutzer_kennung").notNull(),
-});
+export const portal_paket_log = sqliteTable(
+  "portal_paket_log",
+  {
+    eintrag_id: text("eintrag_id").primaryKey(),
+    kanal_id: text("kanal_id").notNull().default(""),
+    richtung: text("richtung").notNull(), // hin | rueck
+    paket_nr: integer("paket_nr").notNull(),
+    paket_sha256: text("paket_sha256").notNull(),
+    personen_anzahl: integer("personen_anzahl").notNull().default(0),
+    uebertragungsweg: text("uebertragungsweg").notNull(), // datei | https_sync
+    zeitpunkt: text("zeitpunkt").notNull(),
+    benutzer_kennung: text("benutzer_kennung").notNull(),
+  },
+  (t) => [uniqueIndex("ux_portal_paket_log_kanal_richtung_nr").on(t.kanal_id, t.richtung, t.paket_nr)],
+);
 
 // ---------------------------------------------------------------------------
 // 8. Better Auth Tabellen (lokale Anmeldung + TOTP 2FA + OIDC)

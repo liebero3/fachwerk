@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { isoDateSchema, WunschSichtbarkeitSchema } from "@fachwerk/portal-paket";
 import { getActivePortalSession } from "@/lib/auth";
 import { getPortalDb } from "@/lib/db";
 import { assertSameOrigin, portalErrorResponse, readLimitedBody } from "@/lib/http";
@@ -30,8 +31,9 @@ const actionSchema = z.discriminatedUnion("aktion", [
   z.object({
     aktion: z.literal("qual_speichern"),
     qualifikation_id: z.string().min(1).max(120),
-    erworben_am: z.string().max(10).nullable().optional(),
-    gueltig_bis: z.string().max(10).nullable().optional(),
+    sichtbar_fuer: WunschSichtbarkeitSchema.optional(),
+    erworben_am: isoDateSchema.nullable().optional(),
+    gueltig_bis: isoDateSchema.nullable().optional(),
   }),
   z.object({
     aktion: z.literal("qual_loeschen"),
@@ -103,6 +105,7 @@ export async function POST(req: Request) {
     } else if (a.aktion === "qual_speichern") {
       speichereSelbstQualImPortal(db, personId, {
         qualifikation_id: a.qualifikation_id,
+        sichtbar_fuer: a.sichtbar_fuer,
         erworben_am: a.erworben_am ?? null,
         gueltig_bis: a.gueltig_bis ?? null,
       });

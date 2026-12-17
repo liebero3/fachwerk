@@ -3,8 +3,10 @@ import { notFound } from "next/navigation";
 import {
   berechneAbgangsvorschau,
   berechnePersonenblatt,
+  bereinigeVerfalleneWuensche,
   ladePlanAbzugAusDb,
   listeVereinbarungenFuerPerson,
+  lokalesDatumDe,
 } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
@@ -24,6 +26,8 @@ export default async function PersonenblattPage({
   const { personId } = await params;
   const sp = await searchParams;
   const conn = getKernConnection();
+  const heute = lokalesDatumDe();
+  bereinigeVerfalleneWuensche(conn, heute);
   const abzug = ladePlanAbzugAusDb(conn.db);
   const ctx = loesePlanKontext(abzug, sp.plan, sp.variante);
 
@@ -31,7 +35,6 @@ export default async function PersonenblattPage({
     notFound();
   }
 
-  const heute = new Date().toISOString().slice(0, 10);
   const blatt = berechnePersonenblatt(
     abzug,
     ctx.plan.plan_id,

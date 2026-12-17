@@ -739,6 +739,19 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
     version: 6,
     name: "006_stufe4_portal_und_vereinbarung",
     run: (sqlite) => {
+      const pqCols = sqlite.prepare(`PRAGMA table_info("person_qualifikation")`).all() as Array<{ name: string }>;
+      if (!pqCols.some((c) => c.name === "sichtbar_fuer")) {
+        sqlite.exec(`ALTER TABLE "person_qualifikation" ADD COLUMN "sichtbar_fuer" TEXT;`);
+      }
+
+      const wCols = sqlite.prepare(`PRAGMA table_info("wunsch")`).all() as Array<{ name: string }>;
+      if (!wCols.some((c) => c.name === "herkunft_paket_nr")) {
+        sqlite.exec(`ALTER TABLE "wunsch" ADD COLUMN "herkunft_paket_nr" INTEGER;`);
+      }
+      if (!wCols.some((c) => c.name === "herkunft_sign_fingerabdruck")) {
+        sqlite.exec(`ALTER TABLE "wunsch" ADD COLUMN "herkunft_sign_fingerabdruck" TEXT;`);
+      }
+
       const vCols = sqlite.prepare(`PRAGMA table_info("vereinbarung")`).all() as Array<{ name: string }>;
       if (!vCols.some((c) => c.name === "sl_bestaetigt_am")) {
         sqlite.exec(`ALTER TABLE "vereinbarung" ADD COLUMN "sl_bestaetigt_am" TEXT;`);
@@ -749,11 +762,19 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
       if (!vCols.some((c) => c.name === "inhalt_hash")) {
         sqlite.exec(`ALTER TABLE "vereinbarung" ADD COLUMN "inhalt_hash" TEXT NOT NULL DEFAULT '';`);
       }
+      if (!vCols.some((c) => c.name === "herkunft_paket_nr")) {
+        sqlite.exec(`ALTER TABLE "vereinbarung" ADD COLUMN "herkunft_paket_nr" INTEGER;`);
+      }
+      if (!vCols.some((c) => c.name === "herkunft_sign_fingerabdruck")) {
+        sqlite.exec(`ALTER TABLE "vereinbarung" ADD COLUMN "herkunft_sign_fingerabdruck" TEXT;`);
+      }
       if (!vCols.some((c) => c.name === "version")) {
         sqlite.exec(`ALTER TABLE "vereinbarung" ADD COLUMN "version" INTEGER NOT NULL DEFAULT 1;`);
       }
 
-      // Bestehende Vereinbarungen deterministisch mit inhalt_hash & Bestätigungszeitpunkten nachziehen
+      // Bestehende Vereinbarungen deterministisch mit inhalt_hash & Bestätigungszeitpunkten nachziehen.
+      // Hinweis (P2-7): Bei bereits vor Migration v6 als `von_beiden_bestaetigt = 1` importierten
+      // Bestandsdaten wird `lk_bestaetigt_am` historisch aus `stand`/`gespraech_am` abgeleitet (keine Portal-Signatur).
       const rows = sqlite
         .prepare(
           `SELECT "vereinbarung_id", "person_id", "aufgabe_id", "ziel", "unterstuetzung", "termin",
@@ -801,13 +822,16 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 
       sqlite.exec(`
         CREATE TABLE IF NOT EXISTS "portal_verbindung" (
-          "id" INTEGER PRIMARY KEY NOT NULL,
+          "id" INTEGER PRIMARY KEY NOT NULL CHECK ("id" = 1),
           "portal_url" TEXT,
           "sync_token" TEXT,
           "kern_sign_jwk_json" TEXT NOT NULL,
           "kern_enc_jwk_json" TEXT NOT NULL,
           "portal_sign_pub_jwk_json" TEXT,
           "portal_enc_pub_jwk_json" TEXT,
+          "portal_sign_fingerabdruck" TEXT,
+          "portal_enc_fingerabdruck" TEXT,
+          "kanal_id" TEXT,
           "letzte_hin_nr" INTEGER NOT NULL DEFAULT 0,
           "letzte_rueck_nr" INTEGER NOT NULL DEFAULT 0,
           "letzter_export_am" TEXT,
@@ -818,7 +842,9 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
         CREATE TABLE IF NOT EXISTS "portal_kopplungscode" (
           "code_id" TEXT PRIMARY KEY NOT NULL,
           "person_id" TEXT NOT NULL REFERENCES "person"("person_id") ON DELETE CASCADE,
+          "code_salt" TEXT NOT NULL DEFAULT '',
           "code_hash" TEXT NOT NULL UNIQUE,
+          "erwartete_kennung" TEXT,
           "gueltig_bis" TEXT NOT NULL,
           "eingeloest_am" TEXT,
           "erstellt_am" TEXT NOT NULL
@@ -826,6 +852,7 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 
         CREATE TABLE IF NOT EXISTS "portal_paket_log" (
           "eintrag_id" TEXT PRIMARY KEY NOT NULL,
+          "kanal_id" TEXT NOT NULL DEFAULT '',
           "richtung" TEXT NOT NULL,
           "paket_nr" INTEGER NOT NULL,
           "paket_sha256" TEXT NOT NULL,
@@ -837,8 +864,8 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 
         CREATE INDEX IF NOT EXISTS "ix_portal_kopplungscode_person"
           ON "portal_kopplungscode" ("person_id");
-        CREATE INDEX IF NOT EXISTS "ix_portal_paket_log_richtung_nr"
-          ON "portal_paket_log" ("richtung", "paket_nr");
+        CREATE UNIQUE INDEX IF NOT EXISTS "ux_portal_paket_log_kanal_richtung_nr"
+          ON "portal_paket_log" ("kanal_id", "richtung", "paket_nr");
       `);
     },
   },
@@ -883,6 +910,10 @@ export function runMigrations(sqlite: Database.Database): number {
       sqlite.pragma(`user_version = ${mig.version}`);
       live = mig.version;
     }
+    const fkErrs = sqlite.pragma("foreign_key_check") as unknown[];
+    if (fkErrs.length > 0) {
+      throw new Error(`Fremdschlüsselprüfung nach Migration v${live} fehlgeschlagen (${fkErrs.length} Fehler).`);
+    }
     current = live;
   });
   return current;
@@ -901,6 +932,7 @@ export function openFachwerkDb(dbPath: string): FachwerkConnection {
     }
   }
   sqlite.pragma("foreign_keys = ON");
+  sqlite.pragma("secure_delete = ON");
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("busy_timeout = 5000");
   sqlite.pragma("synchronous = FULL");

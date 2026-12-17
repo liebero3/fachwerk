@@ -2,16 +2,29 @@ import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import type { JWK } from "jose";
 import {
+  berechneJwkFingerabdruck,
+  berechneKanalId,
   entpackeHinPaket,
   erzeugePortalSchluesselSet,
   extrahiereOeffentlichenJwk,
+  formatiereFingerabdruckKurz,
   hashKopplungscode,
+  isoDateSchema,
+  istSelbstauskunftQualifikationArt,
+  PortalOidcKopplungSchema,
+  PortalQualifikationMutationSchema,
+  PortalRueckmeldungNeuSchema,
+  PortalVereinbarungBestaetigungSchema,
   PortalWunschDatenSchema,
+  PortalWunschMutationSchema,
   pruefeOeffentlicheSchluessel,
   RueckmeldungBezugTypSchema,
+  vergleicheHashKonstantzeit,
   verpackeRueckPaket,
+  WunschSichtbarkeitSchema,
   type PortalHinPaketV1,
   type PortalKataloge,
+  type PortalKopplungscodeEintrag,
   type PortalOidcKopplung,
   type PortalPersonAusschnitt,
   type PortalQualifikationMutation,
@@ -20,6 +33,7 @@ import {
   type PortalUmschlagV1,
   type PortalVereinbarungBestaetigung,
   type PortalWunschMutation,
+  type WunschSichtbarkeit,
 } from "@fachwerk/portal-paket";
 import { withPortalTransaction } from "./db";
 
@@ -39,6 +53,7 @@ export interface PortalConfigRow {
   portal_enc_jwk_json: string;
   kern_sign_pub_jwk_json: string | null;
   kern_enc_pub_jwk_json: string | null;
+  kanal_id: string | null;
   schulnummer: string;
   schulname: string;
   uebungsdaten_aktiv: number;
@@ -65,12 +80,19 @@ function tryParseEnvJwk(envName: string): JWK | null {
 export async function ladeOderInitialisierePortalConfig(db: Database.Database): Promise<PortalConfigRow> {
   const row = db.prepare(`SELECT * FROM portal_config WHERE id = 1`).get() as PortalConfigRow | undefined;
   if (row) {
-    // Falls Kern-Public-Keys über Env vorbelegt wurden und noch nicht gespeichert sind, übernehmen
-    if (!row.kern_sign_pub_jwk_json || !row.kern_enc_pub_jwk_json) {
-      const envSign = tryParseEnvJwk("FACHWERK_PORTAL_KERN_SIGN_PUB_JWK");
-      const envEnc = tryParseEnvJwk("FACHWERK_PORTAL_KERN_ENC_PUB_JWK");
-      if (envSign && envEnc) {
-        await speichereKernPublicKeys(db, { sign_pub_jwk: envSign, enc_pub_jwk: envEnc });
+    const envSign = tryParseEnvJwk("FACHWERK_PORTAL_KERN_SIGN_PUB_JWK");
+    const envEnc = tryParseEnvJwk("FACHWERK_PORTAL_KERN_ENC_PUB_JWK");
+    if (envSign && envEnc) {
+      const curSign = row.kern_sign_pub_jwk_json ? (JSON.parse(row.kern_sign_pub_jwk_json) as JWK) : null;
+      const curEnc = row.kern_enc_pub_jwk_json ? (JSON.parse(row.kern_enc_pub_jwk_json) as JWK) : null;
+      const changed =
+        !curSign ||
+        !curEnc ||
+        berechneJwkFingerabdruck(curSign) !== berechneJwkFingerabdruck(envSign) ||
+        berechneJwkFingerabdruck(curEnc) !== berechneJwkFingerabdruck(envEnc);
+      if (changed) {
+        // Env-Konfiguration darf Kern-Schlüssel beim Start rotieren (P1-6)
+        await speichereKernPublicKeys(db, { sign_pub_jwk: envSign, enc_pub_jwk: envEnc }, { allowOverwrite: true });
         return db.prepare(`SELECT * FROM portal_config WHERE id = 1`).get() as PortalConfigRow;
       }
     }
@@ -80,6 +102,16 @@ export async function ladeOderInitialisierePortalConfig(db: Database.Database): 
   const keys = await erzeugePortalSchluesselSet("portal");
   const envSign = tryParseEnvJwk("FACHWERK_PORTAL_KERN_SIGN_PUB_JWK");
   const envEnc = tryParseEnvJwk("FACHWERK_PORTAL_KERN_ENC_PUB_JWK");
+  let initialKanalId: string | null = null;
+  if (envSign && envEnc) {
+    await pruefeOeffentlicheSchluessel(envSign, envEnc);
+    initialKanalId = berechneKanalId({
+      kern_sign_pub_jwk: envSign,
+      kern_enc_pub_jwk: envEnc,
+      portal_sign_pub_jwk: keys.sign_pub_jwk,
+      portal_enc_pub_jwk: keys.enc_pub_jwk,
+    });
+  }
   const jetzt = new Date().toISOString();
 
   withPortalTransaction(db, () => {
@@ -88,14 +120,15 @@ export async function ladeOderInitialisierePortalConfig(db: Database.Database): 
       db.prepare(
         `INSERT INTO portal_config (
           id, portal_sign_jwk_json, portal_enc_jwk_json,
-          kern_sign_pub_jwk_json, kern_enc_pub_jwk_json,
+          kern_sign_pub_jwk_json, kern_enc_pub_jwk_json, kanal_id,
           aktualisiert_am
-        ) VALUES (1, ?, ?, ?, ?, ?)`,
+        ) VALUES (1, ?, ?, ?, ?, ?, ?)`,
       ).run(
         JSON.stringify(keys.sign_priv_jwk),
         JSON.stringify(keys.enc_priv_jwk),
         envSign ? JSON.stringify(envSign) : null,
         envEnc ? JSON.stringify(envEnc) : null,
+        initialKanalId,
         jetzt,
       );
     }
@@ -107,19 +140,38 @@ export async function ladeOderInitialisierePortalConfig(db: Database.Database): 
 export async function holePortalPublicKeys(db: Database.Database): Promise<{
   sign_pub_jwk: JWK;
   enc_pub_jwk: JWK;
+  sign_fingerabdruck: string;
+  enc_fingerabdruck: string;
+  sign_fingerabdruck_kurz: string;
+  enc_fingerabdruck_kurz: string;
 }> {
   const cfg = await ladeOderInitialisierePortalConfig(db);
+  const signPub = extrahiereOeffentlichenJwk(JSON.parse(cfg.portal_sign_jwk_json) as JWK);
+  const encPub = extrahiereOeffentlichenJwk(JSON.parse(cfg.portal_enc_jwk_json) as JWK);
+  const signFp = berechneJwkFingerabdruck(signPub);
+  const encFp = berechneJwkFingerabdruck(encPub);
   return {
-    sign_pub_jwk: extrahiereOeffentlichenJwk(JSON.parse(cfg.portal_sign_jwk_json) as JWK),
-    enc_pub_jwk: extrahiereOeffentlichenJwk(JSON.parse(cfg.portal_enc_jwk_json) as JWK),
+    sign_pub_jwk: signPub,
+    enc_pub_jwk: encPub,
+    sign_fingerabdruck: signFp,
+    enc_fingerabdruck: encFp,
+    sign_fingerabdruck_kurz: formatiereFingerabdruckKurz(signFp),
+    enc_fingerabdruck_kurz: formatiereFingerabdruckKurz(encFp),
   };
 }
 
+/**
+ * Speichert die öffentlichen Schlüssel des Kerns.
+ * - P1-6: Über die API ist dies standardmäßig NUR zur Erstkopplung erlaubt (`allowOverwrite = false`).
+ *   Sind bereits Kern-Schlüssel gesetzt, wird ein Überschreiben mit 409 abgewiesen (Schlüsselrotation nur über Env + Neustart).
+ * - P1-3: Berechnet `kanal_id` und setzt Zähler bei Schlüsselwechsel zurück.
+ */
 export async function speichereKernPublicKeys(
   db: Database.Database,
   keys: { sign_pub_jwk: JWK; enc_pub_jwk: JWK },
-): Promise<{ ok: true }> {
-  await ladeOderInitialisierePortalConfig(db);
+  options?: { allowOverwrite?: boolean },
+): Promise<{ ok: true; kanal_id: string }> {
+  const cfg = await ladeOderInitialisierePortalConfig(db);
   try {
     await pruefeOeffentlicheSchluessel(keys.sign_pub_jwk, keys.enc_pub_jwk);
   } catch (err) {
@@ -130,20 +182,57 @@ export async function speichereKernPublicKeys(
   }
   const signPub = extrahiereOeffentlichenJwk(keys.sign_pub_jwk);
   const encPub = extrahiereOeffentlichenJwk(keys.enc_pub_jwk);
-  withPortalTransaction(db, () => {
+  const portalSignPub = extrahiereOeffentlichenJwk(JSON.parse(cfg.portal_sign_jwk_json) as JWK);
+  const portalEncPub = extrahiereOeffentlichenJwk(JSON.parse(cfg.portal_enc_jwk_json) as JWK);
+  const newKanalId = berechneKanalId({
+    kern_sign_pub_jwk: signPub,
+    kern_enc_pub_jwk: encPub,
+    portal_sign_pub_jwk: portalSignPub,
+    portal_enc_pub_jwk: portalEncPub,
+  });
+
+  return withPortalTransaction(db, () => {
+    const live = db
+      .prepare(`SELECT kern_sign_pub_jwk_json, kern_enc_pub_jwk_json, kanal_id FROM portal_config WHERE id = 1`)
+      .get() as { kern_sign_pub_jwk_json: string | null; kern_enc_pub_jwk_json: string | null; kanal_id: string | null };
+
+    if (live.kern_sign_pub_jwk_json && live.kern_enc_pub_jwk_json && !options?.allowOverwrite) {
+      if (live.kanal_id === newKanalId) {
+        return { ok: true as const, kanal_id: newKanalId };
+      }
+      throw new PortalFehler(
+        "Die Kern-Schlüssel sind bereits gepinnt (Erstkopplung abgeschlossen). Ein Schlüsselwechsel ist über die API gesperrt und erfolgt ausschließlich per Umgebungsvariable und Neustart.",
+        409,
+        "KERN_SCHLUESSEL_BEREITS_GESETZT",
+      );
+    }
+
+    const kanalGewechselt = Boolean(live.kanal_id && live.kanal_id !== newKanalId);
     db.prepare(
       `UPDATE portal_config
-       SET kern_sign_pub_jwk_json = ?, kern_enc_pub_jwk_json = ?, aktualisiert_am = ?
+       SET kern_sign_pub_jwk_json = ?, kern_enc_pub_jwk_json = ?, kanal_id = ?,
+           letzte_hin_nr = CASE WHEN ? = 1 THEN 0 ELSE letzte_hin_nr END,
+           letzte_rueck_nr = CASE WHEN ? = 1 THEN 0 ELSE letzte_rueck_nr END,
+           quittierte_ruecklauf_nr = CASE WHEN ? = 1 THEN 0 ELSE quittierte_ruecklauf_nr END,
+           aktualisiert_am = ?
        WHERE id = 1`,
-    ).run(JSON.stringify(signPub), JSON.stringify(encPub), new Date().toISOString());
+    ).run(
+      JSON.stringify(signPub),
+      JSON.stringify(encPub),
+      newKanalId,
+      kanalGewechselt ? 1 : 0,
+      kanalGewechselt ? 1 : 0,
+      kanalGewechselt ? 1 : 0,
+      new Date().toISOString(),
+    );
+    return { ok: true as const, kanal_id: newKanalId };
   });
-  return { ok: true };
 }
 
 /**
  * Doppelt verriegelter Demo-Login-Check:
- * Nur aktiv, wenn SOWOHL die Umgebungsvariable FACHWERK_PORTAL_DEMO_LOGIN gesetzt ist
- * ALS AUCH das kryptografisch signierte Kern-Hin-Paket ausdrücklich `uebungsdaten_aktiv = true` trägt!
+ * Nur aktiv, wenn SOWOHL FACHWERK_PORTAL_DEMO_LOGIN gesetzt ist ALS AUCH
+ * das kryptografisch signierte Kern-Hin-Paket ausdrücklich `uebungsdaten_aktiv = true` trägt!
  */
 export function istDemoLoginErlaubt(db: Database.Database): boolean {
   const envVal = (process.env.FACHWERK_PORTAL_DEMO_LOGIN ?? "").trim().toLowerCase();
@@ -154,7 +243,12 @@ export function istDemoLoginErlaubt(db: Database.Database): boolean {
   return Boolean(row && row.uebungsdaten_aktiv === 1 && row.letzte_hin_nr >= 1);
 }
 
-/** Verarbeitet ein eingehendes Hin-Paket (Kern → Portal) mit Signatur-, Replay- und Quittungsschutz. */
+/**
+ * Verarbeitet ein eingehendes Hin-Paket (Kern → Portal) mit:
+ * - Signatur-, Richtungs- und Kanal-ID-Prüfung (P1-3)
+ * - Replay-Schutz & Schutz gegen unmögliche Quittungen (`quittierte_ruecklauf_nr > letzte_rueck_nr`, P1-3)
+ * - Erhalt aller unquittierten Mutationen & Filtern bereits eingelöster Einmal-Kopplungscodes (P1-4)
+ */
 export async function verarbeiteHinPaket(
   db: Database.Database,
   rawUmschlag: unknown,
@@ -168,7 +262,7 @@ export async function verarbeiteHinPaket(
   selbstauskunft_aktiv: boolean;
 }> {
   const cfg = await ladeOderInitialisierePortalConfig(db);
-  if (!cfg.kern_sign_pub_jwk_json || !cfg.kern_enc_pub_jwk_json) {
+  if (!cfg.kern_sign_pub_jwk_json || !cfg.kern_enc_pub_jwk_json || !cfg.kanal_id) {
     throw new PortalFehler(
       "Die öffentlichen Schlüssel des Kerns sind im Portal noch nicht hinterlegt.",
       400,
@@ -192,9 +286,18 @@ export async function verarbeiteHinPaket(
   }
 
   return withPortalTransaction(db, () => {
-    const live = db.prepare(`SELECT letzte_hin_nr FROM portal_config WHERE id = 1`).get() as {
-      letzte_hin_nr: number;
-    };
+    const live = db
+      .prepare(`SELECT kanal_id, letzte_hin_nr, letzte_rueck_nr FROM portal_config WHERE id = 1`)
+      .get() as { kanal_id: string | null; letzte_hin_nr: number; letzte_rueck_nr: number };
+
+    // P1-3: Kanal-ID strikt prüfen
+    if (paket.kanal_id !== live.kanal_id) {
+      throw new PortalFehler(
+        "Kanal-ID des Hin-Pakets stimmt nicht mit der Portal-Kopplung überein (anderes Schlüsselpaar).",
+        409,
+        "PORTAL_KANAL_KONFLIKT",
+      );
+    }
     if (paket.paket_nr <= live.letzte_hin_nr) {
       throw new PortalFehler(
         `Replay-Schutz: Hin-Paket Nr. ${paket.paket_nr} ist nicht neuer als der aktuelle Stand (Nr. ${live.letzte_hin_nr}).`,
@@ -202,13 +305,20 @@ export async function verarbeiteHinPaket(
         "PORTAL_HIN_REPLAY",
       );
     }
+    // P1-3: Unmögliche Quittung ablehnen (schützt vor Datenverlust bei Zählerversatz / Neuaufsetzen!)
+    if (paket.quittierte_ruecklauf_nr > live.letzte_rueck_nr) {
+      throw new PortalFehler(
+        `Unmögliche Quittung: Kern quittiert Rücklauf Nr. ${paket.quittierte_ruecklauf_nr}, dieses Portal hat aber erst Nr. ${live.letzte_rueck_nr} erzeugt. Bitte Schlüssel sauber neu koppeln.`,
+        409,
+        "PORTAL_QUITTUNG_UNGUELTIG",
+      );
+    }
 
-    // 1. Quittungs-Synchronisation: Nur vom Kern ausdrücklich quittierte Mutationen entfernen!
-    // Noch nicht abgeholte Wünsche/Meldungen bleiben 100 % erhalten!
+    // 1. Quittungs-Synchronisation: Nur vom Kern ausdrücklich quittierte Mutationen entfernen
     const quittDel = db
       .prepare(
         `DELETE FROM portal_pending_mutation
-         WHERE gesendet_in_nr IS NOT NULL AND gesendet_in_nr <= ?`,
+         WHERE gesendet_in_nr IS NOT NULL AND gesendet_in_nr <= ? AND quarantaene = 0`,
       )
       .run(paket.quittierte_ruecklauf_nr);
 
@@ -217,33 +327,52 @@ export async function verarbeiteHinPaket(
       db.prepare(`DELETE FROM portal_session WHERE modus = 'demo'`).run();
     }
 
+    // P1-4: Bereits im Portal eingelöste Einmal-Code-IDs dauerhaft aus eingehenden Snapshots filtern!
+    const eingeloesteCodes = new Set(
+      (db.prepare(`SELECT code_id FROM portal_eingeloester_code`).all() as Array<{ code_id: string }>).map(
+        (r) => r.code_id,
+      ),
+    );
+
     // 3. Personen-Ausschnitte erneuern
     db.prepare(`DELETE FROM portal_person_snapshot`).run();
     const ins = db.prepare(
       `INSERT INTO portal_person_snapshot (
-        person_id, kuerzel, name, vorname, oidc_sub, kopplungscode_hashes_json, snapshot_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        person_id, kuerzel, name, vorname, oidc_provider, oidc_sub, kopplungscodes_json, snapshot_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const p of paket.personen) {
+      const restCodes = p.kopplungscodes.filter((c) => !eingeloesteCodes.has(c.code_id));
+      const cleanPerson: PortalPersonAusschnitt = { ...p, kopplungscodes: restCodes };
       ins.run(
         p.person_id,
         p.kuerzel,
         p.name,
         p.vorname,
-        p.oidc_sub,
-        JSON.stringify(p.kopplungscode_hashes),
-        JSON.stringify(p),
+        p.oidc_bindung?.provider_id ?? null,
+        p.oidc_bindung?.oidc_sub ?? null,
+        JSON.stringify(restCodes),
+        JSON.stringify(cleanPerson),
       );
     }
 
-    // Noch ausstehende lokale OIDC-Kopplungen auch auf den frischen Snapshots aktiv halten
+    // Noch ausstehende lokale OIDC-Kopplungen auf den frischen Snapshots beibehalten (nur falls Person noch ungebunden!)
     const offeneOidc = db
-      .prepare(`SELECT person_id, payload_json FROM portal_pending_mutation WHERE typ = 'oidc_kopplung' AND quittiert = 0`)
+      .prepare(
+        `SELECT person_id, payload_json
+         FROM portal_pending_mutation
+         WHERE typ = 'oidc_kopplung' AND quittiert = 0 AND quarantaene = 0
+         ORDER BY erstellt_am ASC, rowid ASC`,
+      )
       .all() as Array<{ person_id: string; payload_json: string }>;
-    const updOidc = db.prepare(`UPDATE portal_person_snapshot SET oidc_sub = ? WHERE person_id = ?`);
+    const updOidc = db.prepare(
+      `UPDATE portal_person_snapshot
+       SET oidc_provider = ?, oidc_sub = ?
+       WHERE person_id = ? AND oidc_sub IS NULL`,
+    );
     for (const row of offeneOidc) {
       const k = JSON.parse(row.payload_json) as PortalOidcKopplung;
-      updOidc.run(k.oidc_sub, row.person_id);
+      updOidc.run(k.provider_id, k.oidc_sub, row.person_id);
     }
 
     // 4. Konfiguration & Kataloge aktualisieren
@@ -267,7 +396,7 @@ export async function verarbeiteHinPaket(
     );
 
     const restRow = db
-      .prepare(`SELECT COUNT(*) AS cnt FROM portal_pending_mutation WHERE quittiert = 0`)
+      .prepare(`SELECT COUNT(*) AS cnt FROM portal_pending_mutation WHERE quittiert = 0 AND quarantaene = 0`)
       .get() as { cnt: number };
 
     return {
@@ -282,53 +411,38 @@ export async function verarbeiteHinPaket(
   });
 }
 
-/** Erzeugt ein signiertes & verschlüsseltes Rück-Paket (Portal → Kern) mit allen unquittierten Änderungen. */
+/**
+ * Erzeugt ein signiertes & verschlüsseltes Rück-Paket (Portal → Kern).
+ * P1-1: Validiert JEDE Mutation vorab gegen ihr Zod-Schema; schadhafte Zeilen werden in Quarantäne
+ * verschoben statt den Rücklauf aller Lehrkräfte zu blockieren; Zähler & `gesendet_in_nr` werden
+ * erst festgeschrieben, NACHDEM `verpackeRueckPaket` fehlerfrei abgeschlossen wurde!
+ */
 export async function erzeugeRueckPaket(db: Database.Database): Promise<
-  | { leer: true; offene_mutationen: 0 }
-  | { leer: false; paket_nr: number; offene_mutationen: number; umschlag: PortalUmschlagV1 }
+  | { leer: true; offene_mutationen: 0; quarantaene_anzahl?: number }
+  | { leer: false; paket_nr: number; offene_mutationen: number; umschlag: PortalUmschlagV1; quarantaene_anzahl?: number }
 > {
   const cfg = await ladeOderInitialisierePortalConfig(db);
-  if (!cfg.kern_sign_pub_jwk_json || !cfg.kern_enc_pub_jwk_json || cfg.letzte_hin_nr < 1) {
+  if (!cfg.kern_sign_pub_jwk_json || !cfg.kern_enc_pub_jwk_json || !cfg.kanal_id || cfg.letzte_hin_nr < 1) {
     throw new PortalFehler("Portal wurde noch nicht mit einem Hin-Paket aus dem Kern initialisiert.", 409);
   }
 
-  const jetzt = new Date().toISOString();
-  const prep = withPortalTransaction(db, () => {
-    const rows = db
-      .prepare(
-        `SELECT mutation_id, person_id, typ, payload_json, erstellt_am
-         FROM portal_pending_mutation
-         WHERE quittiert = 0
-         ORDER BY erstellt_am ASC, rowid ASC`,
-      )
-      .all() as Array<{
-      mutation_id: string;
-      person_id: string;
-      typ: string;
-      payload_json: string;
-      erstellt_am: string;
-    }>;
+  const rows = db
+    .prepare(
+      `SELECT mutation_id, person_id, typ, payload_json, erstellt_am
+       FROM portal_pending_mutation
+       WHERE quittiert = 0 AND quarantaene = 0
+       ORDER BY erstellt_am ASC, rowid ASC`,
+    )
+    .all() as Array<{
+    mutation_id: string;
+    person_id: string;
+    typ: string;
+    payload_json: string;
+    erstellt_am: string;
+  }>;
 
-    if (rows.length === 0) {
-      return null;
-    }
-
-    const cur = db
-      .prepare(`SELECT letzte_rueck_nr, letzte_hin_nr, schulnummer FROM portal_config WHERE id = 1`)
-      .get() as { letzte_rueck_nr: number; letzte_hin_nr: number; schulnummer: string };
-    const nextNr = cur.letzte_rueck_nr + 1;
-
-    db.prepare(`UPDATE portal_config SET letzte_rueck_nr = ?, aktualisiert_am = ? WHERE id = 1`).run(nextNr, jetzt);
-    const mark = db.prepare(`UPDATE portal_pending_mutation SET gesendet_in_nr = ? WHERE mutation_id = ?`);
-    for (const r of rows) {
-      mark.run(nextNr, r.mutation_id);
-    }
-
-    return { rows, nextNr, hinNr: cur.letzte_hin_nr, schulnummer: cur.schulnummer };
-  });
-
-  if (!prep) {
-    return { leer: true, offene_mutationen: 0 };
+  if (rows.length === 0) {
+    return { leer: true, offene_mutationen: 0, quarantaene_anzahl: 0 };
   }
 
   const wunschMutationen: PortalWunschMutation[] = [];
@@ -336,29 +450,85 @@ export async function erzeugeRueckPaket(db: Database.Database): Promise<
   const rueckmeldungen: PortalRueckmeldungNeu[] = [];
   const vereinbarungBestaetigungen: PortalVereinbarungBestaetigung[] = [];
   const oidcKopplungen: PortalOidcKopplung[] = [];
+  const gueltigeIds: string[] = [];
+  const defekteIds: string[] = [];
 
-  for (const r of prep.rows) {
-    const p = JSON.parse(r.payload_json) as unknown;
+  for (const r of rows) {
+    let rawObj: unknown;
+    try {
+      rawObj = JSON.parse(r.payload_json) as unknown;
+    } catch {
+      defekteIds.push(r.mutation_id);
+      continue;
+    }
+
     if (r.typ === "wunsch_setzen" || r.typ === "wunsch_loeschen") {
-      wunschMutationen.push(p as PortalWunschMutation);
+      const p = PortalWunschMutationSchema.safeParse(rawObj);
+      if (p.success) {
+        wunschMutationen.push(p.data);
+        gueltigeIds.push(r.mutation_id);
+      } else {
+        defekteIds.push(r.mutation_id);
+      }
     } else if (r.typ === "qual_setzen" || r.typ === "qual_loeschen") {
-      qualMutationen.push(p as PortalQualifikationMutation);
+      const p = PortalQualifikationMutationSchema.safeParse(rawObj);
+      if (p.success) {
+        qualMutationen.push(p.data);
+        gueltigeIds.push(r.mutation_id);
+      } else {
+        defekteIds.push(r.mutation_id);
+      }
     } else if (r.typ === "rueckmeldung") {
-      rueckmeldungen.push(p as PortalRueckmeldungNeu);
+      const p = PortalRueckmeldungNeuSchema.safeParse(rawObj);
+      if (p.success) {
+        rueckmeldungen.push(p.data);
+        gueltigeIds.push(r.mutation_id);
+      } else {
+        defekteIds.push(r.mutation_id);
+      }
     } else if (r.typ === "vereinbarung_bestaetigen") {
-      vereinbarungBestaetigungen.push(p as PortalVereinbarungBestaetigung);
+      const p = PortalVereinbarungBestaetigungSchema.safeParse(rawObj);
+      if (p.success) {
+        vereinbarungBestaetigungen.push(p.data);
+        gueltigeIds.push(r.mutation_id);
+      } else {
+        defekteIds.push(r.mutation_id);
+      }
     } else if (r.typ === "oidc_kopplung") {
-      oidcKopplungen.push(p as PortalOidcKopplung);
+      const p = PortalOidcKopplungSchema.safeParse(rawObj);
+      if (p.success) {
+        oidcKopplungen.push(p.data);
+        gueltigeIds.push(r.mutation_id);
+      } else {
+        defekteIds.push(r.mutation_id);
+      }
+    } else {
+      defekteIds.push(r.mutation_id);
     }
   }
+
+  if (defekteIds.length > 0) {
+    withPortalTransaction(db, () => {
+      const markBad = db.prepare(`UPDATE portal_pending_mutation SET quarantaene = 1 WHERE mutation_id = ?`);
+      for (const id of defekteIds) markBad.run(id);
+    });
+  }
+
+  if (gueltigeIds.length === 0) {
+    return { leer: true, offene_mutationen: 0, quarantaene_anzahl: defekteIds.length };
+  }
+
+  const jetzt = new Date().toISOString();
+  const nextNr = cfg.letzte_rueck_nr + 1;
 
   const payload: PortalRueckPaketV1 = {
     schema_version: "1.0",
     richtung: "rueck",
-    paket_nr: prep.nextNr,
-    quittierte_hin_nr: prep.hinNr,
+    kanal_id: cfg.kanal_id,
+    paket_nr: nextNr,
+    quittierte_hin_nr: cfg.letzte_hin_nr,
     erstellt_am: jetzt,
-    schulnummer: prep.schulnummer,
+    schulnummer: cfg.schulnummer,
     wunsch_mutationen: wunschMutationen,
     qualifikation_mutationen: qualMutationen,
     rueckmeldungen,
@@ -366,16 +536,32 @@ export async function erzeugeRueckPaket(db: Database.Database): Promise<
     oidc_kopplungen: oidcKopplungen,
   };
 
+  // Erst vollständig validieren, signieren & verschlüsseln – danach Zähler atomar fortschreiben (P1-1)!
   const umschlag = await verpackeRueckPaket(payload, {
     senderSignPrivJwk: JSON.parse(cfg.portal_sign_jwk_json) as JWK,
     empfaengerEncPubJwk: JSON.parse(cfg.kern_enc_pub_jwk_json) as JWK,
   });
 
+  withPortalTransaction(db, () => {
+    const live = db.prepare(`SELECT letzte_rueck_nr FROM portal_config WHERE id = 1`).get() as {
+      letzte_rueck_nr: number;
+    };
+    if (live.letzte_rueck_nr !== cfg.letzte_rueck_nr) {
+      throw new PortalFehler("Paralleler Rücklauf-Export erkannt – bitte erneut versuchen.", 409);
+    }
+    db.prepare(`UPDATE portal_config SET letzte_rueck_nr = ?, aktualisiert_am = ? WHERE id = 1`).run(nextNr, jetzt);
+    const mark = db.prepare(`UPDATE portal_pending_mutation SET gesendet_in_nr = ? WHERE mutation_id = ?`);
+    for (const id of gueltigeIds) {
+      mark.run(nextNr, id);
+    }
+  });
+
   return {
     leer: false,
-    paket_nr: prep.nextNr,
-    offene_mutationen: prep.rows.length,
+    paket_nr: nextNr,
+    offene_mutationen: gueltigeIds.length,
     umschlag,
+    quarantaene_anzahl: defekteIds.length,
   };
 }
 
@@ -418,12 +604,11 @@ export function ladeMeinPersonenblatt(
     .prepare(
       `SELECT mutation_id, typ, payload_json, erstellt_am
        FROM portal_pending_mutation
-       WHERE person_id = ? AND quittiert = 0
+       WHERE person_id = ? AND quittiert = 0 AND quarantaene = 0
        ORDER BY erstellt_am ASC, rowid ASC`,
     )
     .all(personId) as Array<{ mutation_id: string; typ: string; payload_json: string; erstellt_am: string }>;
 
-  // Lokale noch nicht quittierte Mutationen auf den eigenen Ausschnitt anwenden
   const wunschMap = new Map(person.wuensche.map((w) => [w.wunsch_id, w]));
   const qualMap = new Map(person.qualifikationen.map((q) => [q.id, q]));
   const rmList = [...person.rueckmeldungen];
@@ -480,6 +665,7 @@ export function ladeMeinPersonenblatt(
         stufe: q?.stufe ?? null,
         nachweis: "Selbstauskunft",
         erfasst_quelle: "Selbstauskunft",
+        sichtbar_fuer: qm.daten.sichtbar_fuer,
         erworben_am: qm.daten.erworben_am ?? null,
         gueltig_bis: qm.daten.gueltig_bis ?? null,
       });
@@ -520,7 +706,8 @@ export function ladeMeinPersonenblatt(
     offene_aenderungen_anzahl: pending.length,
     person: {
       ...person,
-      wuensche: cfg.selbstauskunft_aktiv === 1 ? [...wunschMap.values()] : [],
+      // P1-2: Eigene bestehende Wünsche bleiben auch bei Schalter „aus“ für die Lehrkraft selbst widerrufbar!
+      wuensche: [...wunschMap.values()],
       qualifikationen: [...qualMap.values()],
       rueckmeldungen: rmList,
       vereinbarungen: [...verMap.values()],
@@ -553,7 +740,14 @@ export function speichereWunschImPortal(
     throw new PortalFehler(parsed.error.issues[0]?.message ?? "Ungültige Wunsch-Angaben.", 400);
   }
 
-  const wid = wunschId?.trim() || `W_${crypto.randomBytes(8).toString("hex")}`;
+  const blatt = ladeMeinPersonenblatt(db, personId);
+  if (!blatt) {
+    throw new PortalFehler("Personenblatt nicht gefunden.", 404);
+  }
+  // P2-22: Client darf nur eine eigene bereits vorhandene wunsch_id übergeben; sonst generiert der Server die ID!
+  const eigeneVorhandeneId =
+    wunschId && blatt.person.wuensche.some((w) => w.wunsch_id === wunschId.trim()) ? wunschId.trim() : null;
+  const wid = eigeneVorhandeneId ?? `W_${crypto.randomBytes(8).toString("hex")}`;
   const mid = `MUT_${crypto.randomBytes(8).toString("hex")}`;
   const jetzt = new Date().toISOString();
 
@@ -565,6 +759,7 @@ export function speichereWunschImPortal(
     zeitpunkt: jetzt,
     daten: parsed.data,
   };
+  PortalWunschMutationSchema.parse(mut);
 
   withPortalTransaction(db, () => {
     db.prepare(
@@ -576,12 +771,12 @@ export function speichereWunschImPortal(
   return { wunsch_id: wid };
 }
 
+/** P1-2: Widerruf / Löschen eines eigenen Wunschs ist IMMER erlaubt – auch bei ausgeschaltetem Schalter! */
 export function loescheWunschImPortal(
   db: Database.Database,
   personId: string,
   wunschId: string,
 ): { ok: true } {
-  assertSelbstauskunftImPortal(db);
   const blatt = ladeMeinPersonenblatt(db, personId);
   if (!blatt?.person.wuensche.some((w) => w.wunsch_id === wunschId)) {
     throw new PortalFehler("Eigener Wunsch nicht gefunden.", 404);
@@ -595,6 +790,7 @@ export function loescheWunschImPortal(
     wunsch_id: wunschId,
     zeitpunkt: jetzt,
   };
+  PortalWunschMutationSchema.parse(mut);
   withPortalTransaction(db, () => {
     db.prepare(
       `INSERT INTO portal_pending_mutation (mutation_id, person_id, typ, payload_json, erstellt_am)
@@ -604,16 +800,43 @@ export function loescheWunschImPortal(
   return { ok: true };
 }
 
+/**
+ * P0-1 & P1-1 & P2-32: Prüft Positivliste (`Fortbildung`/`Kenntnis`/…), strenge ISO-Daten
+ * und Sichtbarkeit vor dem Speichern.
+ */
 export function speichereSelbstQualImPortal(
   db: Database.Database,
   personId: string,
-  daten: { qualifikation_id: string; erworben_am?: string | null; gueltig_bis?: string | null },
+  daten: {
+    qualifikation_id: string;
+    sichtbar_fuer?: WunschSichtbarkeit;
+    erworben_am?: string | null;
+    gueltig_bis?: string | null;
+  },
 ): { id: string } {
   assertSelbstauskunftImPortal(db);
   const blatt = ladeMeinPersonenblatt(db, personId);
-  if (!blatt?.kataloge.qualifikationen.some((q) => q.qualifikation_id === daten.qualifikation_id)) {
-    throw new PortalFehler("Qualifikation nicht im Katalog gefunden.", 400);
+  const q = blatt?.kataloge.qualifikationen.find((x) => x.qualifikation_id === daten.qualifikation_id);
+  if (!q) {
+    throw new PortalFehler("Qualifikation nicht im Katalog der freiwilligen Kenntnisse gefunden.", 400);
   }
+  if (!istSelbstauskunftQualifikationArt(q.art)) {
+    throw new PortalFehler(
+      `Qualifikationsart „${q.art}“ erfordert einen formalen Nachweis und ist für Selbstauskunft gesperrt.`,
+      403,
+    );
+  }
+  if (daten.erworben_am != null && !isoDateSchema.safeParse(daten.erworben_am).success) {
+    throw new PortalFehler("Ungültiges Erwerbsdatum (YYYY-MM-DD).", 400);
+  }
+  if (daten.gueltig_bis != null && !isoDateSchema.safeParse(daten.gueltig_bis).success) {
+    throw new PortalFehler("Ungültiges Ablaufdatum (YYYY-MM-DD).", 400);
+  }
+  const sichtParsed = WunschSichtbarkeitSchema.safeParse(daten.sichtbar_fuer ?? "nur Schulleitung");
+  if (!sichtParsed.success) {
+    throw new PortalFehler("Ungültige Sichtbarkeitsangabe.", 400);
+  }
+
   const id = `PQ_SA_${crypto.randomBytes(8).toString("hex")}`;
   const mid = `MUT_${crypto.randomBytes(8).toString("hex")}`;
   const jetzt = new Date().toISOString();
@@ -625,10 +848,13 @@ export function speichereSelbstQualImPortal(
     zeitpunkt: jetzt,
     daten: {
       qualifikation_id: daten.qualifikation_id,
+      sichtbar_fuer: sichtParsed.data,
       erworben_am: daten.erworben_am ?? null,
       gueltig_bis: daten.gueltig_bis ?? null,
     },
   };
+  PortalQualifikationMutationSchema.parse(mut);
+
   withPortalTransaction(db, () => {
     db.prepare(
       `INSERT INTO portal_pending_mutation (mutation_id, person_id, typ, payload_json, erstellt_am)
@@ -638,12 +864,12 @@ export function speichereSelbstQualImPortal(
   return { id };
 }
 
+/** P1-2: Löschen eigener selbst gemeldeter Kenntnisse ist IMMER erlaubt (formale SVWS-Nachweise bleiben 403 gesperrt!). */
 export function loescheSelbstQualImPortal(
   db: Database.Database,
   personId: string,
   id: string,
 ): { ok: true } {
-  assertSelbstauskunftImPortal(db);
   const blatt = ladeMeinPersonenblatt(db, personId);
   const target = blatt?.person.qualifikationen.find((q) => q.id === id);
   if (!target) {
@@ -661,6 +887,7 @@ export function loescheSelbstQualImPortal(
     id,
     zeitpunkt: jetzt,
   };
+  PortalQualifikationMutationSchema.parse(mut);
   withPortalTransaction(db, () => {
     db.prepare(
       `INSERT INTO portal_pending_mutation (mutation_id, person_id, typ, payload_json, erstellt_am)
@@ -695,6 +922,7 @@ export function meldeUnstimmigkeitImPortal(
     text_inhalt: text,
     erstellt_am: jetzt,
   };
+  PortalRueckmeldungNeuSchema.parse(rm);
   withPortalTransaction(db, () => {
     db.prepare(
       `INSERT INTO portal_pending_mutation (mutation_id, person_id, typ, payload_json, erstellt_am)
@@ -704,6 +932,7 @@ export function meldeUnstimmigkeitImPortal(
   return { rueckmeldung_id: rid };
 }
 
+/** P2-35: Idempotent gegen Doppelklicks (keine doppelte Bestätigungs-Mutation für identischen inhalt_hash). */
 export function bestaetigeVereinbarungImPortal(
   db: Database.Database,
   personId: string,
@@ -714,6 +943,9 @@ export function bestaetigeVereinbarungImPortal(
   if (!v) {
     throw new PortalFehler("Eigene Vereinbarung nicht gefunden.", 404);
   }
+  if (v.von_beiden_bestaetigt && v.lk_bestaetigt_am) {
+    return { ok: true };
+  }
   const mid = `MUT_${crypto.randomBytes(8).toString("hex")}`;
   const jetzt = new Date().toISOString();
   const vb: PortalVereinbarungBestaetigung = {
@@ -723,6 +955,7 @@ export function bestaetigeVereinbarungImPortal(
     inhalt_hash: v.inhalt_hash,
     bestaetigt_am: jetzt,
   };
+  PortalVereinbarungBestaetigungSchema.parse(vb);
   withPortalTransaction(db, () => {
     db.prepare(
       `INSERT INTO portal_pending_mutation (mutation_id, person_id, typ, payload_json, erstellt_am)
@@ -732,59 +965,114 @@ export function bestaetigeVereinbarungImPortal(
   return { ok: true };
 }
 
-/** Löst einen offline erzeugten Einmal-Kopplungscode für einen authentisierten OIDC-Benutzer ein. */
+/**
+ * Löst einen offline erzeugten Einmal-Kopplungscode für ein OIDC-Paar `(provider_id, oidc_sub)` ein.
+ * - P1-4: Prüft `gueltig_bis >= heuteIso`, sperrt `code_id` dauerhaft in `portal_eingeloester_code`
+ *   und verhindert das Übernehmen bereits gekoppelter Personen.
+ * - P1-5: Bindet strikt an das Paar `(provider_id, oidc_sub)`.
+ * - P2-2: Nutzt gesalzenes `scrypt` + konstantzeitigen Hash-Vergleich.
+ */
 export function loeseKopplungscodeEin(
   db: Database.Database,
-  params: { oidc_sub: string; provider_id: string; raw_code: string },
+  params: { oidc_sub: string; provider_id: string; raw_code: string; heuteIso?: string },
 ): { person_id: string; kuerzel: string; name: string } {
-  const codeHash = hashKopplungscode(params.raw_code);
+  const heute = params.heuteIso ?? new Date().toISOString().slice(0, 10);
   const jetzt = new Date().toISOString();
 
   return withPortalTransaction(db, () => {
     const existingBind = db
-      .prepare(`SELECT person_id FROM portal_person_snapshot WHERE oidc_sub = ?`)
-      .get(params.oidc_sub) as { person_id: string } | undefined;
+      .prepare(`SELECT person_id FROM portal_person_snapshot WHERE oidc_provider = ? AND oidc_sub = ?`)
+      .get(params.provider_id, params.oidc_sub) as { person_id: string } | undefined;
     if (existingBind) {
       throw new PortalFehler("Dieses OIDC-Konto ist bereits gekoppelt.", 409);
     }
 
-    const rows = db
-      .prepare(`SELECT person_id, kuerzel, name, kopplungscode_hashes_json FROM portal_person_snapshot`)
-      .all() as Array<{ person_id: string; kuerzel: string; name: string; kopplungscode_hashes_json: string }>;
+    const eingeloeste = new Set(
+      (db.prepare(`SELECT code_id FROM portal_eingeloester_code`).all() as Array<{ code_id: string }>).map(
+        (r) => r.code_id,
+      ),
+    );
 
-    const match = rows.find((r) => {
-      const hashes = JSON.parse(r.kopplungscode_hashes_json) as string[];
-      return hashes.includes(codeHash);
-    });
-    if (!match) {
+    const rows = db
+      .prepare(
+        `SELECT person_id, kuerzel, name, oidc_sub, kopplungscodes_json
+         FROM portal_person_snapshot`,
+      )
+      .all() as Array<{
+      person_id: string;
+      kuerzel: string;
+      name: string;
+      oidc_sub: string | null;
+      kopplungscodes_json: string;
+    }>;
+
+    let matchPerson: (typeof rows)[number] | null = null;
+    let matchCode: PortalKopplungscodeEintrag | null = null;
+
+    for (const r of rows) {
+      const codes = JSON.parse(r.kopplungscodes_json) as PortalKopplungscodeEintrag[];
+      for (const c of codes) {
+        if (eingeloeste.has(c.code_id)) continue;
+        if (c.gueltig_bis < heute) continue;
+        const candidateHash = hashKopplungscode(params.raw_code, c.code_salt);
+        if (vergleicheHashKonstantzeit(candidateHash, c.code_hash)) {
+          matchPerson = r;
+          matchCode = c;
+          break;
+        }
+      }
+      if (matchPerson) break;
+    }
+
+    if (!matchPerson || !matchCode) {
       throw new PortalFehler(
-        "Kopplungscode ungültig oder im aktuellen Portalstand noch nicht enthalten.",
+        "Kopplungscode ungültig, abgelaufen oder bereits eingelöst.",
         400,
         "KOPPLUNGSCODE_UNGUELTIG",
+      );
+    }
+
+    if (matchPerson.oidc_sub) {
+      throw new PortalFehler(
+        "Dieses Personenblatt ist bereits mit einem OIDC-Konto verknüpft.",
+        409,
+        "PERSON_BEREITS_GEKOPPELT",
       );
     }
 
     const mid = `MUT_${crypto.randomBytes(8).toString("hex")}`;
     const kopplung: PortalOidcKopplung = {
       mutation_id: mid,
-      person_id: match.person_id,
+      person_id: matchPerson.person_id,
       oidc_sub: params.oidc_sub,
       provider_id: params.provider_id,
-      code_hash: codeHash,
+      code_id: matchCode.code_id,
+      code_hash: matchCode.code_hash,
       gekoppelt_am: jetzt,
     };
+    PortalOidcKopplungSchema.parse(kopplung);
 
-    const restHashes = (JSON.parse(match.kopplungscode_hashes_json) as string[]).filter((h) => h !== codeHash);
+    // Code dauerhaft in portal_eingeloester_code sperren (überlebt jedes weitere Hin-Paket, P1-4!)
+    db.prepare(`INSERT INTO portal_eingeloester_code (code_id, eingeloest_am) VALUES (?, ?)`).run(
+      matchCode.code_id,
+      jetzt,
+    );
+
+    const restCodes = (JSON.parse(matchPerson.kopplungscodes_json) as PortalKopplungscodeEintrag[]).filter(
+      (c) => c.code_id !== matchCode!.code_id,
+    );
     db.prepare(
-      `UPDATE portal_person_snapshot SET oidc_sub = ?, kopplungscode_hashes_json = ? WHERE person_id = ?`,
-    ).run(params.oidc_sub, JSON.stringify(restHashes), match.person_id);
+      `UPDATE portal_person_snapshot
+       SET oidc_provider = ?, oidc_sub = ?, kopplungscodes_json = ?
+       WHERE person_id = ?`,
+    ).run(params.provider_id, params.oidc_sub, JSON.stringify(restCodes), matchPerson.person_id);
 
     db.prepare(
       `INSERT INTO portal_pending_mutation (mutation_id, person_id, typ, payload_json, erstellt_am)
        VALUES (?, ?, 'oidc_kopplung', ?, ?)`,
-    ).run(mid, match.person_id, JSON.stringify(kopplung), jetzt);
+    ).run(mid, matchPerson.person_id, JSON.stringify(kopplung), jetzt);
 
-    return { person_id: match.person_id, kuerzel: match.kuerzel, name: match.name };
+    return { person_id: matchPerson.person_id, kuerzel: matchPerson.kuerzel, name: matchPerson.name };
   });
 }
 

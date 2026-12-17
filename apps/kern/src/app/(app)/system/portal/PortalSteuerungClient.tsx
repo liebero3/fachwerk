@@ -8,8 +8,27 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
   const [portalUrl, setPortalUrl] = useState(initialStatus.portal_url ?? "");
   const [syncToken, setSyncToken] = useState("");
   const [portalKeysJson, setPortalKeysJson] = useState(
-    initialStatus.portal_public_keys ? JSON.stringify(initialStatus.portal_public_keys, null, 2) : "",
+    initialStatus.portal_public_keys
+      ? JSON.stringify(
+          {
+            sign_pub_jwk: initialStatus.portal_public_keys.sign_pub_jwk,
+            enc_pub_jwk: initialStatus.portal_public_keys.enc_pub_jwk,
+          },
+          null,
+          2,
+        )
+      : "",
   );
+  const [rotationBestaetigt, setRotationBestaetigt] = useState(false);
+  const [keyVorschau, setKeyVorschau] = useState<{
+    portal_url: string;
+    sign_pub_jwk: Record<string, unknown>;
+    enc_pub_jwk: Record<string, unknown>;
+    sign_fingerabdruck: string;
+    enc_fingerabdruck: string;
+    sign_fingerabdruck_kurz: string;
+    enc_fingerabdruck_kurz: string;
+  } | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -22,7 +41,14 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
     gueltig_bis: string;
   } | null>(null);
 
-  const kernBundleText = JSON.stringify(status.kern_public_keys, null, 2);
+  const kernBundleText = JSON.stringify(
+    {
+      sign_pub_jwk: status.kern_public_keys.sign_pub_jwk,
+      enc_pub_jwk: status.kern_public_keys.enc_pub_jwk,
+    },
+    null,
+    2,
+  );
 
   async function postPortal(body: Record<string, unknown>) {
     const res = await fetch("/api/portal", {
@@ -37,14 +63,89 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
     return json;
   }
 
-  async function handleSaveKonfig(abrufen: boolean) {
+  async function handleFetchKeyVorschau() {
+    setBusy(true);
+    setMsg(null);
+    setWarnungen([]);
+    try {
+      const res = await postPortal({
+        aktion: "public_keys_vorschau",
+        portal_url: portalUrl.trim(),
+      });
+      setKeyVorschau(
+        res.vorschau as {
+          portal_url: string;
+          sign_pub_jwk: Record<string, unknown>;
+          enc_pub_jwk: Record<string, unknown>;
+          sign_fingerabdruck: string;
+          enc_fingerabdruck: string;
+          sign_fingerabdruck_kurz: string;
+          enc_fingerabdruck_kurz: string;
+        },
+      );
+      setMsg({
+        type: "ok",
+        text: "Portal-Schlüssel als Vorschau geladen. Bitte Fingerabdrücke mit /admin im Portal vergleichen und erst danach bestätigen.",
+      });
+    } catch (err) {
+      setMsg({ type: "err", text: err instanceof Error ? err.message : "Vorschau fehlgeschlagen." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConfirmKeyVorschau() {
+    if (!keyVorschau) return;
+    setBusy(true);
+    setMsg(null);
+    setWarnungen([]);
+    try {
+      const res = await postPortal({
+        aktion: "konfig_speichern",
+        portal_url: keyVorschau.portal_url,
+        ...(syncToken.trim() ? { sync_token: syncToken.trim() } : {}),
+        portal_sign_pub_jwk: keyVorschau.sign_pub_jwk,
+        portal_enc_pub_jwk: keyVorschau.enc_pub_jwk,
+        erwarteter_sign_fingerabdruck: keyVorschau.sign_fingerabdruck,
+        erwarteter_enc_fingerabdruck: keyVorschau.enc_fingerabdruck,
+        schluessel_rotation_bestaetigt: rotationBestaetigt,
+      });
+      const next = res.status as PortalStatusAnsicht;
+      setStatus(next);
+      if (next.portal_public_keys) {
+        setPortalKeysJson(
+          JSON.stringify(
+            {
+              sign_pub_jwk: next.portal_public_keys.sign_pub_jwk,
+              enc_pub_jwk: next.portal_public_keys.enc_pub_jwk,
+            },
+            null,
+            2,
+          ),
+        );
+      }
+      setKeyVorschau(null);
+      setRotationBestaetigt(false);
+      setSyncToken("");
+      setMsg({
+        type: "ok",
+        text: "Bestätigte Portal-Schlüssel gespeichert und Kanal-ID eingerichtet.",
+      });
+    } catch (err) {
+      setMsg({ type: "err", text: err instanceof Error ? err.message : "Speichern fehlgeschlagen." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveKonfig() {
     setBusy(true);
     setMsg(null);
     setWarnungen([]);
     try {
       let signPub: Record<string, unknown> | undefined;
       let encPub: Record<string, unknown> | undefined;
-      if (!abrufen && portalKeysJson.trim()) {
+      if (portalKeysJson.trim()) {
         const parsed = JSON.parse(portalKeysJson) as {
           sign_pub_jwk?: Record<string, unknown>;
           enc_pub_jwk?: Record<string, unknown>;
@@ -60,23 +161,33 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
         aktion: "konfig_speichern",
         portal_url: portalUrl.trim() || null,
         ...(syncToken.trim() ? { sync_token: syncToken.trim() } : {}),
-        ...(abrufen
-          ? { public_keys_abrufen: true }
-          : signPub && encPub
-            ? { portal_sign_pub_jwk: signPub, portal_enc_pub_jwk: encPub }
-            : {}),
+        ...(signPub && encPub
+          ? {
+              portal_sign_pub_jwk: signPub,
+              portal_enc_pub_jwk: encPub,
+              schluessel_rotation_bestaetigt: rotationBestaetigt,
+            }
+          : {}),
       });
       const next = res.status as PortalStatusAnsicht;
       setStatus(next);
       if (next.portal_public_keys) {
-        setPortalKeysJson(JSON.stringify(next.portal_public_keys, null, 2));
+        setPortalKeysJson(
+          JSON.stringify(
+            {
+              sign_pub_jwk: next.portal_public_keys.sign_pub_jwk,
+              enc_pub_jwk: next.portal_public_keys.enc_pub_jwk,
+            },
+            null,
+            2,
+          ),
+        );
       }
+      setRotationBestaetigt(false);
       setSyncToken("");
       setMsg({
         type: "ok",
-        text: abrufen
-          ? "Portal-Schlüssel erfolgreich von der Portal-URL abgerufen und gespeichert."
-          : "Portal-Verbindung gespeichert.",
+        text: "Portal-Verbindung gespeichert.",
       });
     } catch (err) {
       setMsg({ type: "err", text: err instanceof Error ? err.message : "Speichern fehlgeschlagen." });
@@ -348,6 +459,19 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
             Diese öffentlichen Schlüssel (Ed25519 + P-256, ohne private Anteile) werden im Portal hinterlegt, damit das
             Portal nur authentische Pakete dieses Kerns akzeptiert.
           </p>
+          <div className="rounded border border-slate-200 bg-slate-50 p-2.5 text-[11px] font-mono space-y-1">
+            <div>
+              Signatur-Fingerabdruck: <strong>{status.kern_public_keys.sign_fingerabdruck_kurz}</strong>
+            </div>
+            <div>
+              Verschlüsselungs-Fingerabdruck: <strong>{status.kern_public_keys.enc_fingerabdruck_kurz}</strong>
+            </div>
+            {status.kanal_id && (
+              <div className="text-slate-600">
+                Aktive Kanal-ID: <strong>{status.kanal_id.slice(0, 16)}…</strong>
+              </div>
+            )}
+          </div>
           <textarea
             readOnly
             rows={9}
@@ -368,20 +492,29 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
 
         <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
           <h2 className="text-base font-semibold text-slate-900">Portal-Verbindung &amp; Portal-Public-Keys</h2>
+          {status.portal_public_keys && (
+            <div className="rounded border border-emerald-200 bg-emerald-50/50 p-2.5 text-[11px] font-mono text-emerald-950 space-y-0.5">
+              <div className="font-sans font-semibold">Aktuell gekoppelte Portal-Fingerabdrücke:</div>
+              <div>
+                Signatur: <strong>{status.portal_public_keys.sign_fingerabdruck_kurz}</strong> · Verschlüsselung:{" "}
+                <strong>{status.portal_public_keys.enc_fingerabdruck_kurz}</strong>
+              </div>
+            </div>
+          )}
           <div className="space-y-2.5 text-xs">
             <label className="block space-y-1">
-              <span className="font-medium text-slate-700">Portal-URL (optional für direkten Abgleich)</span>
+              <span className="font-medium text-slate-700">Portal-URL (HTTPS, optional für direkten Abgleich)</span>
               <input
                 type="url"
                 value={portalUrl}
                 onChange={(e) => setPortalUrl(e.target.value)}
-                placeholder="https://portal.schule.example oder http://fachwerk-portal:3001"
+                placeholder="https://portal.schule.example"
                 className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
               />
             </label>
             <label className="block space-y-1">
               <span className="font-medium text-slate-700">
-                Sync-Token (optionales Transport-Secret; aktuell: {status.hat_sync_token ? "gesetzt" : "leer"})
+                Sync-Token (mind. 32 Zeichen; aktuell: {status.hat_sync_token ? "gesetzt" : "leer"})
               </span>
               <input
                 type="password"
@@ -401,12 +534,63 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
                 className="w-full rounded border border-slate-300 p-2 font-mono text-[11px]"
               />
             </label>
+            {status.konfiguriert && (
+              <label className="flex items-start gap-2 rounded border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-950">
+                <input
+                  type="checkbox"
+                  checked={rotationBestaetigt}
+                  onChange={(e) => setRotationBestaetigt(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  Schlüsselwechsel ausdrücklich bestätigen (nur ankreuzen, wenn die Portal-Schlüssel tatsächlich
+                  gewechselt werden; startet einen neuen Kanal und setzt Paketzähler auf 0 zurück).
+                </span>
+              </label>
+            )}
           </div>
+
+          {keyVorschau && (
+            <div className="rounded-lg border-2 border-blue-400 bg-blue-50 p-3 text-xs space-y-2">
+              <div className="font-semibold text-blue-950">
+                Schritt 2: Bitte Fingerabdrücke mit der Portal-Anzeige unter <code>/admin</code> vergleichen!
+              </div>
+              <div className="font-mono text-[11px] space-y-1">
+                <div>
+                  Signatur (Ed25519): <strong>{keyVorschau.sign_fingerabdruck_kurz}</strong>
+                  <div className="break-all text-[10px] text-slate-600">{keyVorschau.sign_fingerabdruck}</div>
+                </div>
+                <div>
+                  Verschlüsselung (P-256): <strong>{keyVorschau.enc_fingerabdruck_kurz}</strong>
+                  <div className="break-all text-[10px] text-slate-600">{keyVorschau.enc_fingerabdruck}</div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleConfirmKeyVorschau}
+                  className="rounded bg-blue-800 px-3 py-1.5 font-semibold text-white hover:bg-blue-900 disabled:opacity-50"
+                >
+                  Fingerabdrücke stimmen überein – jetzt koppeln
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setKeyVorschau(null)}
+                  className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Abbrechen
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={busy}
-              onClick={() => handleSaveKonfig(false)}
+              onClick={handleSaveKonfig}
               className="rounded bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
             >
               Speichern
@@ -414,10 +598,10 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
             <button
               type="button"
               disabled={busy || !portalUrl.trim()}
-              onClick={() => handleSaveKonfig(true)}
+              onClick={handleFetchKeyVorschau}
               className="rounded border border-blue-300 bg-blue-50 px-3.5 py-1.5 text-xs font-medium text-blue-900 hover:bg-blue-100 disabled:opacity-50"
             >
-              Public Keys von Portal-URL abrufen &amp; koppeln
+              1. Schlüssel &amp; Fingerabdrücke vom Portal abrufen (Vorschau)
             </button>
           </div>
         </div>
@@ -492,9 +676,14 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
                   <td className="px-3 py-1.5 text-right space-x-2">
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || p.oidc_gekoppelt}
+                      title={
+                        p.oidc_gekoppelt
+                          ? "Person ist bereits gekoppelt – für Neukopplung zuerst entkoppeln."
+                          : "Einmaligen Kopplungscode erzeugen"
+                      }
                       onClick={() => handleGenerateCode(p.person_id)}
-                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40"
                     >
                       Einmal-Code
                     </button>

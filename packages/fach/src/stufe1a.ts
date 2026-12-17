@@ -18,7 +18,7 @@ import {
   ermittleWirksameZuteilungen,
   pruefeUnterrichtsQualifikation,
 } from "./abfragen.ts";
-import { ermittleAktuellsteNachweise, hatEinsatzNachfolge } from "./stufe3-helfer.ts";
+import { ermittleAktuellsteNachweise, hatEinsatzNachfolge, istFormaleQualifikation } from "./stufe3-helfer.ts";
 import {
   Fachfehler,
   istGueltigesIsoDatum,
@@ -760,8 +760,10 @@ export function berechneLagebild(
 
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const aktivePersonIds = new Set(kollegium.map((z) => z.person_id));
-  // P1-11: Nur den jeweils aktuellsten Nachweis je (person_id, qualifikation_id) auswerten!
-  const aktuellsteNachweise = ermittleAktuellsteNachweise(abzug.person_qualifikationen);
+  // P1-11 & P0-1: Nur aktuellste FORMALE Pflichtnachweise (ohne Selbstauskunft Klasse 2!)
+  const aktuellsteNachweise = ermittleAktuellsteNachweise(
+    abzug.person_qualifikationen.filter((pq) => istFormaleQualifikation(pq)),
+  );
   for (const { neuester: pq } of aktuellsteNachweise.values()) {
     if (!pq.gueltig_bis || !aktivePersonIds.has(pq.person_id)) continue;
     if (pq.gueltig_bis > inZwoelfMonaten) continue;
@@ -999,8 +1001,11 @@ export function berechnePersonenblatt(
     .sort((a, b) => b.anrechnungsstunden_ch - a.anrechnungsstunden_ch || a.bezeichnung.localeCompare(b.bezeichnung, "de"));
 
   const inSechsMonaten = addMonthsIso(heuteIso, 6);
+  const selbstauskunftAktiv = Boolean(abzug.schule_einstellung?.selbstauskunft_aktiv);
+
+  // P0-1: Formale Qualifikationen (Klasse 1) streng von selbst gemeldeten Kenntnissen (Klasse 2) trennen!
   const qualifikationen = abzug.person_qualifikationen
-    .filter((pq) => pq.person_id === personId)
+    .filter((pq) => pq.person_id === personId && istFormaleQualifikation(pq))
     .map((pq) => {
       const q = qualById.get(pq.qualifikation_id);
       const f = q?.fach_id ? fachById.get(q.fach_id) : undefined;
@@ -1023,6 +1028,24 @@ export function berechnePersonenblatt(
       };
     })
     .sort((a, b) => a.art.localeCompare(b.art, "de") || a.bezeichnung.localeCompare(b.bezeichnung, "de"));
+
+  const selbstQualifikationen = selbstauskunftAktiv
+    ? abzug.person_qualifikationen
+        .filter((pq) => pq.person_id === personId && !istFormaleQualifikation(pq))
+        .map((pq) => {
+          const q = qualById.get(pq.qualifikation_id);
+          return {
+            id: pq.id ?? pq.qualifikation_id,
+            qualifikation_id: pq.qualifikation_id,
+            bezeichnung: q?.bezeichnung ?? pq.qualifikation_id,
+            art: q?.art ?? "Kenntnis",
+            sichtbar_fuer: pq.sichtbar_fuer ?? "nur Schulleitung",
+            erworben_am: pq.erworben_am ?? null,
+            gueltig_bis: pq.gueltig_bis,
+          };
+        })
+        .sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de"))
+    : [];
 
   const geschichte: PersonenblattDaten["geschichte"] = [];
   const hauptPlaene = abzug.planstaende
@@ -1060,7 +1083,6 @@ export function berechnePersonenblatt(
     });
   }
 
-  const selbstauskunftAktiv = Boolean(abzug.schule_einstellung?.selbstauskunft_aktiv);
   const wuensche = selbstauskunftAktiv
     ? abzug.wuensche
         .filter((w) => {
@@ -1149,6 +1171,7 @@ export function berechnePersonenblatt(
     qualifikationen,
     geschichte,
     selbstauskunft_aktiv: selbstauskunftAktiv,
+    selbst_qualifikationen: selbstQualifikationen,
     wuensche,
     rueckmeldungen,
   };

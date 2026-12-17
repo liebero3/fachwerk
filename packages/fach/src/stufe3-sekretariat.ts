@@ -11,7 +11,7 @@ import {
   withImmediateTransaction,
   type FachwerkConnection,
 } from "@fachwerk/schema";
-import { ermittleAktuellsteNachweise, lokalesDatumDe } from "./stufe3-helfer.ts";
+import { ermittleAktuellsteNachweise, istFormaleQualifikation, lokalesDatumDe } from "./stufe3-helfer.ts";
 import { Fachfehler, istGueltigesIsoDatum } from "./validierung.ts";
 import type { PlanAbzug } from "./types.ts";
 
@@ -190,9 +190,10 @@ export function berechneSekretariatWorkspace(
     }
   }
 
-  // P1-11: Einheitliche Auswahl des jeweils aktuellsten Nachweises je (person_id, qualifikation_id)
+  // P1-11 & P0-1: Nur FORMALE Pflichtnachweise (Schutzklasse 1); Selbstauskunft (Klasse 2) ist für das Sekretariat strikt ausgeschlossen!
   const aktuellste = ermittleAktuellsteNachweise(
     abzug.person_qualifikationen.filter((pq) => {
+      if (!istFormaleQualifikation(pq)) return false;
       const q = qualById.get(pq.qualifikation_id);
       if (!q || !istSekretariatQualifikationErlaubt(q)) return false;
       return aktivePersonIds.has(pq.person_id);
@@ -644,6 +645,16 @@ export function setzeSvwsBerichtigungStatus(
         })
         .where(eq(svws_berichtigung.berichtigung_id, params.berichtigung_id))
         .run();
+
+      // P2-34: Wenn der Eintrag aus einer Portal-Rückmeldung stammt, deren `erledigt_am` synchron halten
+      if (alt.schluessel.startsWith("RUECKMELDUNG::")) {
+        const rmId = alt.schluessel.slice("RUECKMELDUNG::".length);
+        conn.db
+          .update(rueckmeldung)
+          .set({ erledigt_am: params.status === "erledigt" ? jetzt : null })
+          .where(eq(rueckmeldung.rueckmeldung_id, rmId))
+          .run();
+      }
 
       conn.db
         .insert(aenderungsprotokoll)

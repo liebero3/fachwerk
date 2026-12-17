@@ -31,11 +31,16 @@ export async function POST(req: Request) {
 
   try {
     const db = getPortalDb();
-    await speichereKernPublicKeys(db, {
-      sign_pub_jwk: parsed.data.sign_pub_jwk as JWK,
-      enc_pub_jwk: parsed.data.enc_pub_jwk as JWK,
-    });
-    return NextResponse.json({ ok: true });
+    // P1-6: Nur Erstkopplung erlaubt (`allowOverwrite: false`); spätere Schlüsselrotation ausschließlich per Env + Neustart
+    const res = await speichereKernPublicKeys(
+      db,
+      {
+        sign_pub_jwk: parsed.data.sign_pub_jwk as JWK,
+        enc_pub_jwk: parsed.data.enc_pub_jwk as JWK,
+      },
+      { allowOverwrite: false },
+    );
+    return NextResponse.json({ ok: true, kanal_id: res.kanal_id });
   } catch (err) {
     return portalErrorResponse(err, "Kern-Schlüssel konnten nicht gespeichert werden.");
   }
