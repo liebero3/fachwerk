@@ -70,6 +70,8 @@ services:
       # Optional bei Schlüsselrotation des Kerns (API-Überschreiben ist nach Erstkopplung gesperrt):
       # FACHWERK_PORTAL_KERN_SIGN_PUB_JWK: '...'
       # FACHWERK_PORTAL_KERN_ENC_PUB_JWK: '...'
+      # Nur setzen, wenn ein vertrauenswürdiger Reverse-Proxy vor dem Portal X-Forwarded-For rechts anhängt:
+      # FACHWERK_TRUST_PROXY: "1"
       # Nur für reine Übungs-/Demodaten (bei echten Schuldaten automatisch gesperrt):
       FACHWERK_PORTAL_DEMO_LOGIN: "${FACHWERK_PORTAL_DEMO_LOGIN:-0}"
     volumes:
