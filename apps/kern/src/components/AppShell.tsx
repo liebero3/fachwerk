@@ -41,6 +41,7 @@ function AppShellHeader({
   schuleName,
   uebungsdatenAktiv,
   userName,
+  userRole,
   plaene,
   varianten,
   aktiverPlanId,
@@ -48,10 +49,12 @@ function AppShellHeader({
   schuleName: string;
   uebungsdatenAktiv: boolean;
   userName: string;
+  userRole: string;
   plaene: ShellPlanOption[];
   varianten: ShellVarianteOption[];
   aktiverPlanId: string | null;
 }) {
+  const istSekretariat = userRole === "sekretariat";
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -99,6 +102,7 @@ function AppShellHeader({
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (istSekretariat) return;
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -109,7 +113,7 @@ function AppShellHeader({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [istSekretariat]);
 
   useEffect(() => {
     if (searchOpen) {
@@ -197,14 +201,21 @@ function AppShellHeader({
     router.refresh();
   }
 
-  const nav = [
-    { href: "/", label: "Lagebild", match: (p: string) => p === "/" },
-    { href: "/uv", label: "Unterrichtsverteilung", match: (p: string) => p.startsWith("/uv") },
-    { href: "/faecher", label: "Fächer & Vorschau", match: (p: string) => p.startsWith("/faecher") },
-    { href: "/kollegium", label: "Kollegium", match: (p: string) => p.startsWith("/kollegium") },
-    { href: "/import", label: "SVWS-Import", match: (p: string) => p.startsWith("/import") },
-    { href: "/system", label: "System", match: (p: string) => p.startsWith("/system") },
-  ];
+  const nav = istSekretariat
+    ? [
+        { href: "/sekretariat", label: "Sekretariat", match: (p: string) => p.startsWith("/sekretariat") },
+        { href: "/system", label: "System (2FA)", match: (p: string) => p.startsWith("/system") },
+      ]
+    : [
+        { href: "/", label: "Lagebild", match: (p: string) => p === "/" },
+        { href: "/uv", label: "Unterrichtsverteilung", match: (p: string) => p.startsWith("/uv") },
+        { href: "/faecher", label: "Fächer & Vorschau", match: (p: string) => p.startsWith("/faecher") },
+        { href: "/aufgaben", label: "Aufgaben & GVP", match: (p: string) => p.startsWith("/aufgaben") },
+        { href: "/kollegium", label: "Kollegium", match: (p: string) => p.startsWith("/kollegium") },
+        { href: "/sekretariat", label: "Sekretariat", match: (p: string) => p.startsWith("/sekretariat") },
+        { href: "/import", label: "SVWS-Import", match: (p: string) => p.startsWith("/import") },
+        { href: "/system", label: "System", match: (p: string) => p.startsWith("/system") },
+      ];
 
   return (
     <div className="no-print">
@@ -306,8 +317,8 @@ function AppShellHeader({
                   </span>
                 </div>
 
-                {/* Wähler 2: Stand (Hauptplan vs. Variante, nur bei Planung) */}
-                {activeMeta.art === "Planung" && (
+                {/* Wähler 2: Stand (Hauptplan vs. Variante, nur bei Planung und Schulleitung) */}
+                {!istSekretariat && activeMeta.art === "Planung" && (
                   <div className="flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1">
                     <label htmlFor="stand-select" className="text-[11px] font-medium text-slate-500">
                       Stand:
@@ -337,17 +348,19 @@ function AppShellHeader({
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => setSearchOpen(true)}
-              title="Schnellsuche (Strg+K)"
-              className="flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
-            >
-              <span>Suche</span>
-              <kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-500">
-                Strg+K
-              </kbd>
-            </button>
+            {!istSekretariat && (
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                title="Schnellsuche (Strg+K)"
+                className="flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+              >
+                <span>Suche</span>
+                <kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-500">
+                  Strg+K
+                </kbd>
+              </button>
+            )}
 
             <div className="flex items-center gap-2 border-l border-slate-200 pl-2.5 text-xs text-slate-600">
               <span className="hidden sm:inline">{userName}</span>
@@ -482,6 +495,7 @@ export function AppShell({
   schuleName,
   uebungsdatenAktiv,
   userName,
+  userRole = "schulleitung",
   plaene,
   varianten,
   aktiverPlanId,
@@ -490,6 +504,7 @@ export function AppShell({
   schuleName: string;
   uebungsdatenAktiv: boolean;
   userName: string;
+  userRole?: string;
   plaene: ShellPlanOption[];
   varianten: ShellVarianteOption[];
   aktiverPlanId: string | null;
@@ -502,6 +517,7 @@ export function AppShell({
           schuleName={schuleName}
           uebungsdatenAktiv={uebungsdatenAktiv}
           userName={userName}
+          userRole={userRole}
           plaene={plaene}
           varianten={varianten}
           aktiverPlanId={aktiverPlanId}

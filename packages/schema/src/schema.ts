@@ -636,6 +636,25 @@ export const aenderungsprotokoll = sqliteTable("aenderungsprotokoll", {
   neu_wert_json: text("neu_wert_json"),
 });
 
+export const svws_berichtigung = sqliteTable(
+  "svws_berichtigung",
+  {
+    berichtigung_id: text("berichtigung_id").primaryKey(),
+    plan_id: text("plan_id").references(() => planstand.plan_id, { onDelete: "cascade" }),
+    schluessel: text("schluessel").notNull(),
+    code: text("code").notNull(),
+    text_inhalt: text("text_inhalt").notNull(),
+    bezug: text("bezug"),
+    quelle: text("quelle").notNull().default("SVWS-Import"), // SVWS-Import | Rueckmeldung | Manuell
+    status: text("status").notNull().default("offen"), // offen | erledigt
+    erstellt_am: text("erstellt_am").notNull(),
+    erledigt_am: text("erledigt_am"),
+    erledigt_von: text("erledigt_von"),
+    notiz: text("notiz"),
+  },
+  (t) => [uniqueIndex("ux_svws_berichtigung_plan_schluessel").on(t.plan_id, t.schluessel)],
+);
+
 // ---------------------------------------------------------------------------
 // 8. Better Auth Tabellen (lokale Anmeldung + TOTP 2FA + OIDC)
 // ---------------------------------------------------------------------------

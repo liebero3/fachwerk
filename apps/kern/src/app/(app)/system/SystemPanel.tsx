@@ -13,14 +13,20 @@ export function SystemPanel({
   initialBackups,
   twoFactorEnabled: initialTwoFactor,
   backupsDisabled = false,
+  showSchulleitungCards = true,
+  initialGvpAnrechnungKollegium = false,
 }: {
   initialBackups: BackupItem[];
   twoFactorEnabled: boolean;
   backupsDisabled?: boolean;
+  showSchulleitungCards?: boolean;
+  initialGvpAnrechnungKollegium?: boolean;
 }) {
   const [backups, setBackups] = useState<BackupItem[]>(initialBackups);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [gvpAnrKollegium, setGvpAnrKollegium] = useState(initialGvpAnrechnungKollegium);
+  const [einstMsg, setEinstMsg] = useState<string | null>(null);
 
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(initialTwoFactor);
   const [password, setPassword] = useState("");
@@ -85,37 +91,64 @@ export function SystemPanel({
     setTotpMsg("Zwei-Faktor-Anmeldung (TOTP) ist jetzt aktiv.");
   }
 
+  async function handleToggleGvpAnrechnung(next: boolean) {
+    setBusy(true);
+    setEinstMsg(null);
+    try {
+      const res = await fetch("/api/einstellungen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gvp_anrechnung_kollegium: next }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setEinstMsg(json.error || "Einstellung konnte nicht gespeichert werden.");
+        return;
+      }
+      setGvpAnrKollegium(next);
+      setEinstMsg(
+        next
+          ? "Standard für Kollegiums-GVP auf „Anrechnungsstunden anzeigen“ gesetzt."
+          : "Standard für Kollegiums-GVP auf „Anrechnungsstunden ausblenden“ (Vorgabe) gesetzt.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="grid gap-6 md:grid-cols-2">
-      <div className="rounded-lg border border-slate-200 bg-white p-5">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-slate-900">SQLite-Sicherungspunkte (VACUUM INTO)</h2>
-          <button
-            type="button"
-            disabled={busy || (backupsDisabled && !twoFactorEnabled)}
-            onClick={handleCreateBackup}
-            className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {busy ? "Sichert…" : "Jetzt sichern"}
-          </button>
+      {showSchulleitungCards && (
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-slate-900">SQLite-Sicherungspunkte (VACUUM INTO)</h2>
+            <button
+              type="button"
+              disabled={busy || (backupsDisabled && !twoFactorEnabled)}
+              onClick={handleCreateBackup}
+              className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {busy ? "Sichert…" : "Jetzt sichern"}
+            </button>
+          </div>
+          {backupMsg && (
+            <p role="status" className="mt-3 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+              {backupMsg}
+            </p>
+          )}
+          <ul className="mt-4 divide-y divide-slate-100 text-xs">
+            {backups.map((b) => (
+              <li key={b.name} className="flex items-center justify-between py-2">
+                <span className="font-mono text-slate-800">{b.name}</span>
+                <span className="text-slate-500">
+                  {Math.round(b.sizeBytes / 1024)} KiB · {b.modifiedAt.slice(0, 19).replace("T", " ")}
+                </span>
+              </li>
+            ))}
+            {backups.length === 0 && <li className="py-2 text-slate-400">Noch keine Sicherungspunkte angelegt.</li>}
+          </ul>
         </div>
-        {backupMsg && (
-          <p role="status" className="mt-3 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-            {backupMsg}
-          </p>
-        )}
-        <ul className="mt-4 divide-y divide-slate-100 text-xs">
-          {backups.map((b) => (
-            <li key={b.name} className="flex items-center justify-between py-2">
-              <span className="font-mono text-slate-800">{b.name}</span>
-              <span className="text-slate-500">
-                {Math.round(b.sizeBytes / 1024)} KiB · {b.modifiedAt.slice(0, 19).replace("T", " ")}
-              </span>
-            </li>
-          ))}
-          {backups.length === 0 && <li className="py-2 text-slate-400">Noch keine Sicherungspunkte angelegt.</li>}
-        </ul>
-      </div>
+      )}
 
       <div className="rounded-lg border border-slate-200 bg-white p-5">
         <h2 className="text-base font-semibold text-slate-900">Zwei-Faktor-Anmeldung (TOTP)</h2>
@@ -189,6 +222,40 @@ export function SystemPanel({
           </p>
         )}
       </div>
+
+      {showSchulleitungCards && (
+        <div className="rounded-lg border border-slate-200 bg-white p-5 md:col-span-2">
+          <h2 className="text-base font-semibold text-slate-900">Schuleinstellungen (Datenschutz- & GVP-Schalter)</h2>
+          <p className="mt-1 text-xs text-slate-600">
+            Datenschutzrelevante Schalter bleiben bis zur Klärung (D1/D2) standardmäßig ausgeschaltet.
+          </p>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 bg-slate-50 p-3 text-xs">
+            <div>
+              <div className="font-semibold text-slate-900">
+                Anrechnungsstunden im Kollegiums-GVP standardmäßig anzeigen
+              </div>
+              <div className="text-slate-600">
+                Steuert die Voreinstellung der Ausgabe „Zuständigkeiten (Kollegium)“ (Standard: aus; vor Aktivierung
+                mit Lehrerrat / D1 abstimmen).
+              </div>
+            </div>
+            <label className="inline-flex items-center gap-2 font-medium text-slate-900">
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={gvpAnrKollegium}
+                onChange={(e) => handleToggleGvpAnrechnung(e.target.checked)}
+              />
+              <span>{gvpAnrKollegium ? "An" : "Aus (Standard)"}</span>
+            </label>
+          </div>
+          {einstMsg && (
+            <p role="status" className="mt-2 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+              {einstMsg}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

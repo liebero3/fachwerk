@@ -92,6 +92,9 @@ async function main() {
         "/",
         "/uv",
         "/uv/druck?typ=einsatzmitteilung",
+        "/aufgaben",
+        "/aufgaben/gvp-druck?profil=struktur",
+        "/sekretariat",
         "/kollegium",
         "/kollegium/P_001",
         "/faecher",
@@ -113,6 +116,12 @@ async function main() {
         ["POST", "/api/uv"],
         ["GET", "/api/uv/vorlage?plan=2027/28-1&fach=F_CH"],
         ["GET", "/api/uv/export?plan=2027/28-1&format=csv"],
+        ["GET", "/api/aufgaben?plan=2026/27-1"],
+        ["POST", "/api/aufgaben"],
+        ["GET", "/api/aufgaben/gvp?profil=struktur&plan=2026/27-1"],
+        ["GET", "/api/sekretariat?plan=2026/27-1"],
+        ["POST", "/api/sekretariat"],
+        ["POST", "/api/einstellungen"],
         ["POST", "/api/stundentafel"],
         ["POST", "/api/varianten"],
         ["POST", "/api/szenarien"],
@@ -144,6 +153,9 @@ async function main() {
       // Cross-Origin 403 & null/kaputtes JSON 400
       for (const [m, p] of [
         ["POST", "/api/uv"],
+        ["POST", "/api/aufgaben"],
+        ["POST", "/api/sekretariat"],
+        ["POST", "/api/einstellungen"],
         ["POST", "/api/stundentafel"],
         ["POST", "/api/varianten"],
         ["POST", "/api/szenarien"],
@@ -206,7 +218,12 @@ async function main() {
         ["/uv/druck?typ=vorlage&plan=2027/28-1&fach=F_CH", "Fachschaftsvorlage:"],
         ["/uv/druck?typ=einsatzmitteilung&plan=2027/28-1", "Einsatzmitteilungen"],
         ["/uv/druck?typ=klassenuebersicht&plan=2027/28-1", "Klassenübersichten"],
-        ["/kollegium?plan=2026/27-1", "Kollegium"],
+        ["/aufgaben?plan=2026/27-1", "Aufgaben &amp; Geschäftsverteilungsplan"],
+        ["/aufgaben/gvp-druck?profil=struktur&plan=2026/27-1", "Aufgabenstruktur (ohne Namen)"],
+        ["/aufgaben/gvp-druck?profil=kollegium&plan=2026/27-1", "Zuständigkeiten (Kollegium)"],
+        ["/aufgaben/gvp-druck?profil=vollfassung&plan=2026/27-1", "NICHT ZUR VERÖFFENTLICHUNG"],
+        ["/sekretariat?plan=2026/27-1", "Im SVWS zu berichtigen"],
+        ["/kollegium?plan=2026/27-1", "Belastungsbilanz"],
         ["/kollegium/P_001?plan=2026/27-1", "stille Kontrolle"],
         ["/faecher?plan=2026/27-1&fach=F_CH&tab=bilanz", "Fachpotenzial"],
         ["/faecher?plan=2026/27-1&fach=F_CH&tab=vorschau", "Ganzkurs-Korridor"],
@@ -319,6 +336,43 @@ async function main() {
         }),
       });
       assert(uvOnGueltig.status === 400, "Stufe 2: UV-Änderung auf gültigem Plan abgewiesen (400)");
+
+      // Stufe 3 Live-Checks: GVP Struktur ohne Personennamen, Vollfassung CSV mit Formelschutz, Sekretariat Nachweis-Validierung
+      const gvpStrukturCsv = await fetch(`${base}/api/aufgaben/gvp?profil=struktur&plan=2026/27-1&format=csv`, {
+        headers: { Cookie: cookies },
+      });
+      const gvpStrukturText = await gvpStrukturCsv.text();
+      assert(
+        gvpStrukturCsv.status === 200 &&
+          gvpStrukturText.includes("1.1 Schulleitung") &&
+          !gvpStrukturText.includes("(HOF,"),
+        "Stufe 3: GVP-Ausgabe Aufgabenstruktur CSV ohne Personennamen/Kürzel",
+      );
+
+      const gvpVollJson = await fetch(`${base}/api/aufgaben/gvp?profil=vollfassung&plan=2026/27-1`, {
+        headers: { Cookie: cookies },
+      });
+      const gvpVollData = await gvpVollJson.json();
+      assert(
+        gvpVollJson.status === 200 &&
+          gvpVollData.ok &&
+          String(gvpVollData.ausgabe?.vertraulich_hinweis).includes("NICHT ZUR VERÖFFENTLICHUNG"),
+        "Stufe 3: GVP-Vollfassung trägt Verwechslungsschutz-Hinweis",
+      );
+
+      const badNachweis = await fetch(`${base}/api/sekretariat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({
+          aktion: "neuer_nachweis",
+          person_id: "P_001",
+          qualifikation_id: "Q_ERSTHELFER",
+          nachweis: "Ungültig",
+          erworben_am: "2027-02-31",
+          gueltig_bis: "2029-01-01",
+        }),
+      });
+      assert(badNachweis.status === 400, "Stufe 3: Ungültiges Nachweisdatum abgewiesen (400)");
 
       // 2. Durchlauf: 2FA-Pflicht aktiv -> RSC-Abruf ohne 2FA darf KEINE Schul-/Plan-/Variantennamen leaken (P2-1)!
       await stopServer(srv.proc);

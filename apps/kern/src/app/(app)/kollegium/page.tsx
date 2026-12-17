@@ -1,16 +1,16 @@
 import Link from "next/link";
-import { berechneKollegiumListe, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { berechneKollegiumListe, berechneKollegiumStufe3Daten, ladePlanAbzugAusDb } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
-import { KollegiumTable } from "./KollegiumTable";
+import { KollegiumStufe3Workspace } from "./KollegiumStufe3Workspace";
 
 export const dynamic = "force-dynamic";
 
 export default async function KollegiumPage({
   searchParams,
 }: {
-  searchParams: Promise<{ plan?: string; variante?: string }>;
+  searchParams: Promise<{ plan?: string; variante?: string; tab?: string }>;
 }) {
   await requireSchulleitung();
   const sp = await searchParams;
@@ -35,7 +35,9 @@ export default async function KollegiumPage({
     );
   }
 
+  const heute = new Date().toISOString().slice(0, 10);
   const zeilen = berechneKollegiumListe(abzug, ctx.plan.plan_id, ctx.zuteilungenOverride);
+  const stufe3 = berechneKollegiumStufe3Daten(abzug, ctx.plan.plan_id, heute, ctx.zuteilungenOverride)!;
   const wechselCount = zeilen.filter((z) => z.wechsel_im_halbjahr).length;
   const befristetCount = zeilen.filter((z) => z.befristet_bis !== null).length;
 
@@ -48,7 +50,7 @@ export default async function KollegiumPage({
       )}
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">
-          Kollegium – Personaltableau, Befristungen & Wechsel im Halbjahr
+          Kollegium – Personaltableau, Belastungsbilanz & Übergaben
         </h1>
         <p className="mt-1 text-sm text-slate-600">
           Planstand <strong>{ctx.plan.halbjahr}</strong> ({ctx.plan.art})
@@ -57,7 +59,13 @@ export default async function KollegiumPage({
           Personenblatt in der Schublade.
         </p>
       </div>
-      <KollegiumTable zeilen={zeilen} planId={ctx.plan.plan_id} varianteId={ctx.varianteId} />
+      <KollegiumStufe3Workspace
+        zeilen={zeilen}
+        stufe3={stufe3}
+        planId={ctx.plan.plan_id}
+        varianteId={ctx.varianteId}
+        initialTab={sp.tab ?? "liste"}
+      />
     </section>
   );
 }

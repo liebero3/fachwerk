@@ -17,6 +17,7 @@ export interface PlanstandRec {
   bezeichnung: string;
   anrechnungskontingent_ch: Centihours;
   leitungszeit_ch: Centihours;
+  stellen_soll_ch?: Centihours;
   version?: number;
 }
 
@@ -67,9 +68,11 @@ export interface QualifikationRec {
 }
 
 export interface PersonQualifikationRec {
+  id?: string;
   person_id: string;
   qualifikation_id: string;
   nachweis: string;
+  erworben_am?: string | null;
   gueltig_bis: string | null;
 }
 
@@ -80,11 +83,17 @@ export interface AufgabeRec {
   funktionsart: string | null;
   gvp_bereich: string | null;
   gvp_sortierung: number | null;
+  aufgabenbeschreibung?: string | null;
+  uebergeordnete_aufgabe_id?: string | null;
   fach_id: string | null;
   stufe: string | null;
   ziel_id: string | null;
+  fundstelle?: string | null;
   besetzung_durch: string | null;
+  asd_anrechnungsgrund?: string | null;
   fuehrende_quelle: string;
+  aktiv?: boolean;
+  version?: number;
 }
 
 export interface VoraussetzungRec {
@@ -103,6 +112,9 @@ export interface BedarfRec {
   anrechnung_aus: string | null;
   herkunft: string;
   sicherheit: string;
+  berechnung?: string | null;
+  zeilenart?: string;
+  version?: number;
 }
 
 export interface StundentafelRec {
@@ -177,6 +189,7 @@ export interface WunschRec {
   qualifikation_id: string | null;
   richtung: string;
   sichtbar_fuer: string;
+  verfaellt_am?: string;
 }
 
 export interface VarianteAenderungRec {
@@ -276,6 +289,64 @@ export interface VereinbarungHinweisRec {
   ruecksprache_bis: string | null;
 }
 
+export interface SchulprogrammzielRec {
+  ziel_id: string;
+  bezeichnung: string;
+  beschlossen_am: string | null;
+  gueltig_bis: string | null;
+}
+
+export interface BesetzungsvorgangRec {
+  vorgang_id: string;
+  aufgabe_id: string;
+  plan_id: string;
+  status: string;
+  ausschreibung_am: string | null;
+  besetzt_ab: string | null;
+  uebergabe_bis: string | null;
+  notiz: string | null;
+}
+
+export interface GvpFassungRec {
+  fassung_id: string;
+  plan_id: string;
+  versionsnummer: string;
+  stand: string;
+  abzug_json: string;
+  geprueft_am: string | null;
+  benehmen_am: string | null;
+  genehmigung_am: string | null;
+  aktenzeichen: string | null;
+  bemerkung: string | null;
+}
+
+export interface SvwsBerichtigungRec {
+  berichtigung_id: string;
+  plan_id: string | null;
+  schluessel: string;
+  code: string;
+  text_inhalt: string;
+  bezug: string | null;
+  quelle: string;
+  status: string;
+  erstellt_am: string;
+  erledigt_am: string | null;
+  erledigt_von: string | null;
+  notiz: string | null;
+}
+
+export interface RueckmeldungRec {
+  rueckmeldung_id: string;
+  person_id: string;
+  bezug_typ: string;
+  bezug_id: string;
+  text_inhalt: string;
+  status: string;
+  antwort_text: string | null;
+  erstellt_am: string;
+  erledigt_am: string | null;
+}
+
 export interface PlanAbzug {
   planstaende: PlanstandRec[];
   faecher: FachRec[];
@@ -303,6 +374,11 @@ export interface PlanAbzug {
   uv_konflikt_status?: UvKonfliktStatusRec[];
   uv_fassungen?: UvFassungRec[];
   vereinbarung_hinweise?: VereinbarungHinweisRec[];
+  schulprogrammziele?: SchulprogrammzielRec[];
+  besetzungsvorgaenge?: BesetzungsvorgangRec[];
+  gvp_fassungen?: GvpFassungRec[];
+  svws_berichtigungen?: SvwsBerichtigungRec[];
+  rueckmeldungen?: RueckmeldungRec[];
 }
 
 export interface WirksameZuteilung {
@@ -378,7 +454,7 @@ export interface StundentafelVorschlagZeile {
 export interface LagebildFristEintrag {
   id: string;
   datum: string;
-  kategorie: "befristung" | "abgang" | "wechsel_im_halbjahr" | "nachweis";
+  kategorie: "befristung" | "abgang" | "wechsel_im_halbjahr" | "nachweis" | "wahlamt" | "besetzungsvorgang";
   dringlichkeit: "hoch" | "mittel" | "info";
   titel: string;
   detail: string;

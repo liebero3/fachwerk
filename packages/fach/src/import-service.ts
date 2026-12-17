@@ -10,6 +10,7 @@ import {
   fach_extern,
   fachrahmen,
   fachschaftsstatus,
+  gvp_fassung,
   import_entwurf,
   jahrgangsgeruest,
   kapazitaet,
@@ -23,9 +24,11 @@ import {
   prognoseszenario,
   qualifikation,
   qualifikation_extern,
+  rueckmeldung,
   schule_einstellung,
   schulprogrammziel,
   stundentafel,
+  svws_berichtigung,
   toCentihours,
   uebergangsannahme,
   uv_fassung,
@@ -343,6 +346,11 @@ export function ladePlanAbzugAusDb(db: FachwerkDb): PlanAbzug {
       })
       .from(vereinbarung)
       .all(),
+    schulprogrammziele: db.select().from(schulprogrammziel).all(),
+    besetzungsvorgaenge: db.select().from(besetzungsvorgang).all(),
+    gvp_fassungen: db.select().from(gvp_fassung).all(),
+    svws_berichtigungen: db.select().from(svws_berichtigung).all(),
+    rueckmeldungen: db.select().from(rueckmeldung).all(),
   };
 }
 
@@ -1502,6 +1510,44 @@ export function uebernehmeImportPaketInTransaktion(
     }
   }
 
+  // 9. Stufe 3 Sekretariatsliste „Im SVWS zu berichtigen“ synchronisieren & behobene automatisch abhaken
+  const aktiveSvwsSchluessel = new Set<string>();
+  const jetztIso = new Date().toISOString();
+  for (const w of paket.warnungen) {
+    if (w.kategorie !== "im_svws_berichtigen") continue;
+    const schluessel = `${w.code}::${w.bezug ?? w.text}`;
+    aktiveSvwsSchluessel.add(schluessel);
+    conn.sqlite
+      .prepare(
+        `INSERT INTO svws_berichtigung
+           (berichtigung_id, plan_id, schluessel, code, text_inhalt, bezug, quelle, status, erstellt_am, erledigt_am, erledigt_von, notiz)
+         VALUES (?, ?, ?, ?, ?, ?, 'SVWS-Import', 'offen', ?, NULL, NULL, NULL)
+         ON CONFLICT(plan_id, schluessel) DO UPDATE SET
+           text_inhalt = excluded.text_inhalt,
+           bezug = excluded.bezug,
+           status = 'offen',
+           erledigt_am = NULL,
+           erledigt_von = NULL`,
+      )
+      .run(newId("BER"), planId, schluessel, w.code, w.text, w.bezug ?? null, jetztIso);
+  }
+  const bestehendeBerichtigungen = conn.sqlite
+    .prepare(
+      `SELECT berichtigung_id, schluessel FROM svws_berichtigung
+       WHERE plan_id = ? AND quelle = 'SVWS-Import' AND status = 'offen'`,
+    )
+    .all(planId) as Array<{ berichtigung_id: string; schluessel: string }>;
+  const updBerErledigt = conn.sqlite.prepare(
+    `UPDATE svws_berichtigung
+     SET status = 'erledigt', erledigt_am = ?, erledigt_von = 'Auto-Abgleich Folgeimport'
+     WHERE berichtigung_id = ?`,
+  );
+  for (const row of bestehendeBerichtigungen) {
+    if (!aktiveSvwsSchluessel.has(row.schluessel)) {
+      updBerErledigt.run(jetztIso, row.berichtigung_id);
+    }
+  }
+
   return {
     planId,
     personen: paket.personen.length,
@@ -1554,6 +1600,9 @@ export function importiereMusterschuleJson(
   withImmediateTransaction(conn.sqlite, () => {
     // Vorhandene Fachdaten zurücksetzen (Auth-Tabellen bleiben unberührt!)
     const clearOrder = [
+      "svws_berichtigung",
+      "rueckmeldung",
+      "gvp_fassung",
       "uv_konflikt_status",
       "uv_fassung",
       "variante_aenderung",
