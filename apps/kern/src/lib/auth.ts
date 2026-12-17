@@ -255,12 +255,19 @@ export async function createAccountAsSchulleitung(params: {
   };
 }
 
-/** Setzt das Passwort eines lokalen Kontos zurück und beendet dessen laufende Sitzungen (P2-k). */
+/** Setzt das Passwort eines fremden lokalen Kontos zurück und beendet dessen laufende Sitzungen (P2-k, P2-9). */
 export async function resetBenutzerPasswortAsSchulleitung(params: {
   userId: string;
+  actorUserId: string;
   newPassword: string;
   benutzer_kennung: string;
 }): Promise<{ ok: boolean }> {
+  if (params.userId === params.actorUserId) {
+    throw new Fachfehler(
+      "Das eigene Passwort kann hier nicht ohne Prüfung des bisherigen Passworts zurückgesetzt werden.",
+      400,
+    );
+  }
   pruefePasswortRegeln(params.newPassword);
   const passwordHash = await hashPassword(params.newPassword);
   const conn = getKernConnection();

@@ -96,6 +96,21 @@ export interface SekretariatWorkspaceDaten {
   qualifikationen_optionen: Array<{ qualifikation_id: string; bezeichnung: string; art: string }>;
 }
 
+/** Einheitliche Prüfung auf Landes-Dienstherr inkl. NFKC-Normalisierung & Schutz vor Zero-Width-/Kyrillisch-Tricks (P2-6). */
+function istLandDienstherr(wert: string): boolean {
+  const norm = wert
+    .normalize("NFKC")
+    .replace(/[\u00AD\u200B\u200C\u200D\uFEFF]/g, "")
+    .replace(/\u0430/gi, "a")
+    .replace(/\u0435/gi, "e")
+    .replace(/\u043E/gi, "o")
+    .replace(/\u0441/gi, "c")
+    .replace(/\u0440/gi, "p")
+    .replace(/\u0445/gi, "x")
+    .trim();
+  return /^land(?:\b|\s|[-/]|$)/i.test(norm);
+}
+
 /**
  * Stellt genau die 2 fokussierten Arbeitslisten für das Sekretariat (UI/UX-Konzept §2) bereit:
  * (1) Nachweise & Fristen (+ optionale Vertragsdaten externer Beschäftigter)
@@ -254,7 +269,7 @@ export function berechneSekretariatWorkspace(
 
   // Optionale Vertragsdaten externer / nichtlehrender Beschäftigter
   const externeVertraege: SekretariatExternerVertragZeile[] = abzug.personen
-    .filter((p) => !p.ist_platzhalter && (p.dienstherr !== "Land" || p.personalgruppe !== "Lehrkraft"))
+    .filter((p) => !p.ist_platzhalter && (!istLandDienstherr(p.dienstherr) || p.personalgruppe !== "Lehrkraft"))
     .map((p) => {
       const status: SekretariatExternerVertragZeile["status"] = !p.befristet_bis
         ? "unbefristet"
@@ -469,8 +484,6 @@ export function aktualisiereExternenVertrag(
   }
   const jetzt = new Date().toISOString();
   const stand = lokalesDatumDe();
-
-  const istLandDienstherr = (wert: string): boolean => /^land(?:\b|\s|[-/]|$)/i.test(wert.trim());
 
   return withImmediateTransaction(conn.sqlite, () => {
     const alt = conn.db.select().from(person).where(eq(person.person_id, params.person_id)).all()[0];

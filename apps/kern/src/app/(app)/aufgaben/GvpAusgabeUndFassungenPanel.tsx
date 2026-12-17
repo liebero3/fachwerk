@@ -226,6 +226,7 @@ export function GvpAusgabeUndFassungenPanel({
               <p className="mt-1 text-xs text-slate-600">
                 Funktionsbezogene Gliederung nach BASS 21-02 Nr. 7 (1.1–1.5, 2 + Gremien) ohne Personenzuordnungen,
                 Abgangsdaten und Freitext-Nachweise; erkannte Personennamen und Kürzel im Freitext werden automatisch geschwärzt.
+                Die Schwärzung ist eine Hilfe, keine Garantie; Hinweise der Vorab-Prüfung beachten.
               </p>
             </div>
             <div className="mt-4 flex flex-wrap gap-2 text-xs">

@@ -836,7 +836,14 @@ function bauePersonenTextMuster(abzug: PlanAbzug, snapshot?: GvpFassungAbzug): P
     if (t.length < 3) return;
     // Nur großgeschriebene Eigennamen (vermeidet Alltagswörter wie „schwarz-weiß“ oder „klein“)
     if (!/^\p{Lu}/u.test(t)) return;
-    for (const variant of erzeugeUmlautVarianten(t)) {
+    const varianten = new Set<string>(erzeugeUmlautVarianten(t));
+    // P2-1: Voll-Großschreibung längerer Namen (>= 4 Zeichen, z. B. „HOFFMANN“) ebenfalls erfassen
+    if (t.length >= 4 && !FACH_UND_GVP_ABKUERZUNGEN.has(t.toUpperCase())) {
+      for (const v of erzeugeUmlautVarianten(t)) {
+        varianten.add(v.toUpperCase());
+      }
+    }
+    for (const variant of varianten) {
       const key = `n::${variant}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -906,6 +913,43 @@ function bauePersonenTextMuster(abzug: PlanAbzug, snapshot?: GvpFassungAbzug): P
   }
 
   // Längere Begriffe zuerst, damit „Müller-Schmitz“ vor „Müller“ ersetzt wird
+  return muster.sort((a, b) => b.begriff.length - a.begriff.length);
+}
+
+/**
+ * A-1: Verdachtsmuster für die Vorab-Prüfung (ohne automatische Schwärzung):
+ * Meldet Personennamen auch dann, wenn sie Teil eines Bindestrich-Wortes sind
+ * (z. B. „Hoffmann-AG“, „Hoffmann-Team“, „Schulz-Hoffmann“), damit die Schulleitung
+ * diese vor der Veröffentlichung von Ausgabe 1 prüft, ohne echte Komposita automatisch zu zerstören.
+ */
+function bauePersonenVerdachtMuster(abzug: PlanAbzug): PersonenTextMuster[] {
+  const muster: PersonenTextMuster[] = [];
+  const seen = new Set<string>();
+
+  const addVerdacht = (rawTerm: string) => {
+    const t = rawTerm.trim();
+    if (t.length < 3 || !/^\p{Lu}/u.test(t)) return;
+    for (const variant of erzeugeUmlautVarianten(t)) {
+      const key = `v::${variant}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      // Trifft insbesondere Bindestrich-Teile (vor oder nach „-“), da reguläre Treffer bereits separat erfasst werden
+      muster.push({
+        begriff: variant,
+        regex: new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(variant)}(?:s)?(?![\\p{L}\\p{N}])`, "gu"),
+      });
+    }
+  };
+
+  for (const p of abzug.personen) {
+    if (p.ist_platzhalter) continue;
+    addVerdacht(p.name);
+    for (const teil of p.name.split(/[\s-]+/)) {
+      if (teil.trim().length >= 3) addVerdacht(teil);
+    }
+    addVerdacht(p.vorname);
+  }
+
   return muster.sort((a, b) => b.begriff.length - a.begriff.length);
 }
 
@@ -1589,6 +1633,7 @@ export function berechneAufgabenGvpWorkspace(
 
   // Vorab-Prüfliste vor GVP-Ausgabe (Hinweise, keine Sperre – UI/UX 4.4)
   const personenMuster = bauePersonenTextMuster(abzug);
+  const personenVerdachtMuster = bauePersonenVerdachtMuster(abzug);
   const vorabPruefung: GvpPruefHinweis[] = [];
   for (const k of aktiveKnoten) {
     if (!k.gvp_bereich) {
@@ -1638,18 +1683,37 @@ export function berechneAufgabenGvpWorkspace(
           .join(", ")}.`,
       });
     }
-    // P1-6 / P2-c: Personenbezogene Freitexte für Ausgabe 1 inkl. Schwärzungs-Vorschau melden
-    const rawFreitext = [k.bezeichnung, k.aufgabenbeschreibung, k.fundstelle].filter(Boolean).join(" · ");
+    // P1-6 / A-1 / P2-c / P2-5: Personenbezogene Freitexte & Bindestrich-Verdacht für Ausgabe 1 melden
+    const felderMitText: Array<[string, string]> = [
+      ["Bezeichnung", k.bezeichnung],
+      ...(k.aufgabenbeschreibung ? ([["Beschreibung", k.aufgabenbeschreibung]] as Array<[string, string]>) : []),
+      ...(k.fundstelle ? ([["Fundstelle", k.fundstelle]] as Array<[string, string]>) : []),
+    ];
+    const rawFreitext = felderMitText.map(([, txt]) => txt).join(" · ");
     const freitextTreffer = findePersonenNennungenImText(rawFreitext, personenMuster);
     if (freitextTreffer.length > 0) {
-      const vorschau = bereinigeTextFuerStrukturAusgabe(k.bezeichnung, personenMuster) ?? k.bezeichnung;
+      const betroffenesFeld =
+        felderMitText.find(([, txt]) => findePersonenNennungenImText(txt, personenMuster).length > 0) ??
+        felderMitText[0]!;
+      const vorschau = bereinigeTextFuerStrukturAusgabe(betroffenesFeld[1], personenMuster) ?? betroffenesFeld[1];
       vorabPruefung.push({
         code: "PERSONENDATEN_IN_FREITEXT",
         schwere: "warnung",
         aufgabe_id: k.aufgabe_id,
         titel: `Name oder Kürzel im Freitext: ${k.bezeichnung}`,
-        detail: `Gefunden: ${freitextTreffer.slice(0, 4).join(", ")}. Vorschau Ausgabe 1: „${vorschau}“. Bitte für sauberen Struktur-GVP sachlich formulieren.`,
+        detail: `Gefunden: ${freitextTreffer.slice(0, 4).join(", ")} (${betroffenesFeld[0]}). Vorschau Ausgabe 1: „${vorschau.slice(0, 140)}“. Bitte für sauberen Struktur-GVP sachlich formulieren.`,
       });
+    } else {
+      const verdachtTreffer = findePersonenNennungenImText(rawFreitext, personenVerdachtMuster);
+      if (verdachtTreffer.length > 0) {
+        vorabPruefung.push({
+          code: "PERSONENDATEN_VERDACHT_IN_FREITEXT",
+          schwere: "warnung",
+          aufgabe_id: k.aufgabe_id,
+          titel: `Verdacht auf Personenname (Bindestrich-Wort): ${k.bezeichnung}`,
+          detail: `Möglicher Personenname in zusammengesetztem Wort gefunden (${verdachtTreffer.slice(0, 4).join(", ")}). Zusammengesetzte Wörter werden nicht automatisch geschwärzt – bitte vor Veröffentlichung von Ausgabe 1 prüfen.`,
+        });
+      }
     }
   }
   // P1-5: Deaktivierte Aufgaben mit noch zugeordneten Anrechnungsstunden transparent melden
