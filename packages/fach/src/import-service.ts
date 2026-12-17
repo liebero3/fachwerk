@@ -162,27 +162,53 @@ function loeseTeilgruppenZuordnung(
       }
     }
 
-    // Echten Gleichstand erkennen (z. B. identische Schülermenge + Lehrkraftwechsel)
+    // Z2: Rauschfestes Matching — ein Bloom-Signal gilt nur als eindeutig stark, wenn
+    // die Überlappung >= 0.35 liegt und der Vorsprung vor der zweitbesten Alternative >= 0.10 beträgt.
+    // Bei starker Fluktuation/Rauschen (schwache oder knappe Schnittmenge) entscheidet zuerst die
+    // bisherige Lehrkraft; ohne eindeutige Lehrkraft-Übereinstimmung wird TEILGRUPPEN_ZUORDNUNG_UNKLAR gemeldet.
+    const MIN_BF_JACCARD_STARK = 0.35;
+    const MIN_BF_ABSTAND = 0.10;
+    const starkerBfPaar = new Set<string>();
+
     for (let ni = 0; ni < neuList.length; ni++) {
       const cands = pairs
-        .filter((p) => p.neuIdx === ni && p.jaccard > 0)
+        .filter((p) => p.neuIdx === ni)
         .sort((a, b) => b.jaccard - a.jaccard || b.lehrerMatch - a.lehrerMatch);
-      if (
-        cands.length >= 2 &&
-        Math.abs(cands[0]!.jaccard - cands[1]!.jaccard) < 1e-6 &&
-        cands[0]!.lehrerMatch === cands[1]!.lehrerMatch
-      ) {
-        if (!unklareBasen.includes(basis)) unklareBasen.push(basis);
+      const best = cands[0];
+      const second = cands[1];
+      const abstand = best ? best.jaccard - (second?.jaccard ?? 0) : 0;
+      const istStark = Boolean(best && best.jaccard >= MIN_BF_JACCARD_STARK && (!second || abstand >= MIN_BF_ABSTAND));
+      if (istStark && best) {
+        starkerBfPaar.add(`${best.neuIdx}:${best.altIdx}`);
+      } else {
+        const lkTreffer = cands.filter((c) => c.lehrerMatch > 0);
+        if (lkTreffer.length !== 1) {
+          if (!unklareBasen.includes(basis)) unklareBasen.push(basis);
+        }
       }
     }
 
-    // Gieriges Maximum-Weight-Matching (bei Gleichstand gewinnt Lehrer-Match, dann bestehende ID)
-    pairs.sort(
-      (a, b) =>
-        b.jaccard - a.jaccard ||
+    // Gieriges Maximum-Weight-Matching:
+    // 1. Eindeutig starke Bloom-Überlappungen (schlagen auch Lehrkraftwechsel)
+    // 2. Bei schwachem/knappem Bloom-Signal gewinnt lehrerMatch VOR verrauschtem Jaccard
+    // 3. Deterministischer Tie-Breaker über bestehende Lerngruppen-ID
+    pairs.sort((a, b) => {
+      const aStark = starkerBfPaar.has(`${a.neuIdx}:${a.altIdx}`) ? 1 : 0;
+      const bStark = starkerBfPaar.has(`${b.neuIdx}:${b.altIdx}`) ? 1 : 0;
+      if (bStark !== aStark) return bStark - aStark;
+      if (aStark === 1) {
+        return (
+          b.jaccard - a.jaccard ||
+          b.lehrerMatch - a.lehrerMatch ||
+          altMitBf[a.altIdx]!.lerngruppe_id.localeCompare(altMitBf[b.altIdx]!.lerngruppe_id)
+        );
+      }
+      return (
         b.lehrerMatch - a.lehrerMatch ||
-        altMitBf[a.altIdx]!.lerngruppe_id.localeCompare(altMitBf[b.altIdx]!.lerngruppe_id),
-    );
+        b.jaccard - a.jaccard ||
+        altMitBf[a.altIdx]!.lerngruppe_id.localeCompare(altMitBf[b.altIdx]!.lerngruppe_id)
+      );
+    });
     const usedNeu = new Set<number>();
     const usedAlt = new Set<number>();
     const usedIds = new Set<string>();
