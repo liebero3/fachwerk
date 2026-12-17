@@ -1,6 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { berechneAbgangsvorschau, berechnePersonenblatt, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import {
+  berechneAbgangsvorschau,
+  berechnePersonenblatt,
+  ladePlanAbzugAusDb,
+  listeVereinbarungenFuerPerson,
+} from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -18,8 +23,8 @@ export default async function PersonenblattPage({
   await requireSchulleitung();
   const { personId } = await params;
   const sp = await searchParams;
-  const { db } = getKernConnection();
-  const abzug = ladePlanAbzugAusDb(db);
+  const conn = getKernConnection();
+  const abzug = ladePlanAbzugAusDb(conn.db);
   const ctx = loesePlanKontext(abzug, sp.plan, sp.variante);
 
   if (!ctx.plan) {
@@ -38,9 +43,17 @@ export default async function PersonenblattPage({
     notFound();
   }
 
-  const rawAv = berechneAbgangsvorschau(abzug, ctx.plan.plan_id, personId);
+  const rawAv = berechneAbgangsvorschau(abzug, ctx.plan.plan_id, personId, {
+    heuteIso: heute,
+    nurWennSelbstauskunftAktiv: true,
+  });
   const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
   const selbstauskunftAktiv = abzug.schule_einstellung?.selbstauskunft_aktiv ?? false;
+  const vereinbarungen = listeVereinbarungenFuerPerson(conn, personId);
+  const aufgabenOptionen = abzug.aufgaben
+    .filter((a) => a.aktiv !== false)
+    .map((a) => ({ aufgabe_id: a.aufgabe_id, bezeichnung: a.bezeichnung, art: a.art }))
+    .sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de"));
 
   const abgangsvorschau = {
     unterricht: rawAv.unterricht,
@@ -95,6 +108,8 @@ export default async function PersonenblattPage({
       <PersonenblattClient
         blatt={blatt}
         abgangsvorschau={abgangsvorschau}
+        initialVereinbarungen={vereinbarungen}
+        aufgabenOptionen={aufgabenOptionen}
         schuleName={abzug.schule_einstellung?.schulname ?? "Fachwerk"}
         uebungsdatenAktiv={abzug.schule_einstellung?.uebungsdaten_aktiv ?? false}
         varianteBezeichnung={ctx.variante?.bezeichnung ?? null}

@@ -1209,6 +1209,8 @@ export function berechneAufgabenGvpWorkspace(
               w.aufgabe_id === a.aufgabe_id &&
               (!w.verfaellt_am || w.verfaellt_am >= heuteIso) &&
               (w.sichtbar_fuer === "nur Schulleitung" ||
+                w.sichtbar_fuer === "auch Aufgabenplanung" ||
+                w.sichtbar_fuer === "auch die eigene Fachschaft" ||
                 w.sichtbar_fuer === "Aufgabenplanung" ||
                 w.sichtbar_fuer === "Fachschaft"),
           )
@@ -4241,11 +4243,14 @@ export function aktualisiereGvpFassungNachweise(
   });
 }
 
-/** Aktualisiert Schuleinstellungen der Stufe 3 (z. B. gvp_anrechnung_kollegium). */
+/** Aktualisiert Schuleinstellungen (Datenschutz- & GVP-Schalter). */
 export function aktualisiereSchuleEinstellungen(
   conn: FachwerkConnection,
   params: {
     gvp_anrechnung_kollegium?: boolean;
+    selbstauskunft_aktiv?: boolean;
+    probezeit_hinweis?: boolean;
+    geburtsdatum_abgang?: boolean;
     schulname?: string;
     benutzer_kennung: string;
   },
@@ -4255,12 +4260,22 @@ export function aktualisiereSchuleEinstellungen(
   return withImmediateTransaction(conn.sqlite, () => {
     const alt = conn.db.select().from(schule_einstellung).limit(1).all()[0];
     const nextGvpAnr = params.gvp_anrechnung_kollegium ?? alt?.gvp_anrechnung_kollegium ?? false;
+    const nextSelbst = params.selbstauskunft_aktiv ?? alt?.selbstauskunft_aktiv ?? false;
+    const nextProbe = params.probezeit_hinweis ?? alt?.probezeit_hinweis ?? false;
+    const nextGebAbg = params.geburtsdatum_abgang ?? alt?.geburtsdatum_abgang ?? false;
     const nextName = params.schulname?.trim() || alt?.schulname || "Muster-Schule";
 
     if (alt) {
       conn.db
         .update(schule_einstellung)
-        .set({ gvp_anrechnung_kollegium: nextGvpAnr, schulname: nextName, stand })
+        .set({
+          gvp_anrechnung_kollegium: nextGvpAnr,
+          selbstauskunft_aktiv: nextSelbst,
+          probezeit_hinweis: nextProbe,
+          geburtsdatum_abgang: nextGebAbg,
+          schulname: nextName,
+          stand,
+        })
         .where(eq(schule_einstellung.id, alt.id))
         .run();
     } else {
@@ -4270,6 +4285,9 @@ export function aktualisiereSchuleEinstellungen(
           id: 1,
           schulname: nextName,
           gvp_anrechnung_kollegium: nextGvpAnr,
+          selbstauskunft_aktiv: nextSelbst,
+          probezeit_hinweis: nextProbe,
+          geburtsdatum_abgang: nextGebAbg,
           stand,
         })
         .run();
@@ -4286,10 +4304,16 @@ export function aktualisiereSchuleEinstellungen(
         aktion: "schule_einstellung_aktualisiert",
         alt_wert_json: JSON.stringify({
           gvp_anrechnung_kollegium: alt?.gvp_anrechnung_kollegium ?? false,
+          selbstauskunft_aktiv: alt?.selbstauskunft_aktiv ?? false,
+          probezeit_hinweis: alt?.probezeit_hinweis ?? false,
+          geburtsdatum_abgang: alt?.geburtsdatum_abgang ?? false,
           schulname: alt?.schulname ?? null,
         }),
         neu_wert_json: JSON.stringify({
           gvp_anrechnung_kollegium: nextGvpAnr,
+          selbstauskunft_aktiv: nextSelbst,
+          probezeit_hinweis: nextProbe,
+          geburtsdatum_abgang: nextGebAbg,
           schulname: nextName,
         }),
       })

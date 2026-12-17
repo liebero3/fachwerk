@@ -10,10 +10,11 @@
   ],
   "scripts": {
     "dev": "npm -w @fachwerk/kern run dev",
-    "build": "npm -w @fachwerk/schema run build && npm -w @fachwerk/fach run build && npm -w @fachwerk/svws run build && npm -w @fachwerk/extraktor run build && npm -w @fachwerk/kern run build",
+    "dev:portal": "npm -w @fachwerk/portal run dev",
+    "build": "npm -w @fachwerk/schema run build && npm -w @fachwerk/portal-paket run build && npm -w @fachwerk/fach run build && npm -w @fachwerk/svws run build && npm -w @fachwerk/extraktor run build && npm -w @fachwerk/kern run build && npm -w @fachwerk/portal run build",
     "test": "vitest run",
     "test:e2e": "node scripts/e2e-sicherheit.mjs",
-    "typecheck": "npm -w @fachwerk/schema run typecheck && npm -w @fachwerk/fach run typecheck && npm -w @fachwerk/svws run typecheck && npm -w @fachwerk/extraktor run typecheck && npm -w @fachwerk/kern run typecheck",
+    "typecheck": "npm -w @fachwerk/schema run typecheck && npm -w @fachwerk/portal-paket run typecheck && npm -w @fachwerk/fach run typecheck && npm -w @fachwerk/svws run typecheck && npm -w @fachwerk/extraktor run typecheck && npm -w @fachwerk/kern run typecheck && npm -w @fachwerk/portal run typecheck",
     "extraktor": "node --experimental-strip-types apps/extraktor/src/cli.ts"
   },
   "devDependencies": {

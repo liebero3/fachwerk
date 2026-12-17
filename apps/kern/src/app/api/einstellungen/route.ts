@@ -10,6 +10,9 @@ export const dynamic = "force-dynamic";
 
 const updateSchema = z.object({
   gvp_anrechnung_kollegium: z.boolean().optional(),
+  selbstauskunft_aktiv: z.boolean().optional(),
+  probezeit_hinweis: z.boolean().optional(),
+  geburtsdatum_abgang: z.boolean().optional(),
   schulname: z.string().min(1).max(160).optional(),
 });
 

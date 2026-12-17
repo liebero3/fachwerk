@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@fachwerk/fach": "*",
+    "@fachwerk/portal-paket": "*",
     "@fachwerk/schema": "*",
     "better-auth": "^1.3.27",
     "better-sqlite3": "^12.4.1",

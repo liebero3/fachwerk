@@ -36,10 +36,13 @@ export default async function SystemPage({
           .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt))
       : [];
 
-  const gvpAnrechnungKollegium =
+  const einstRow =
     istSchulleitung && !twoFactorPending
-      ? Boolean(getKernConnection().db.select().from(schule_einstellung).limit(1).all()[0]?.gvp_anrechnung_kollegium)
-      : false;
+      ? getKernConnection().db.select().from(schule_einstellung).limit(1).all()[0] ?? null
+      : null;
+  const gvpAnrechnungKollegium = Boolean(einstRow?.gvp_anrechnung_kollegium);
+  const selbstauskunftAktiv = Boolean(einstRow?.selbstauskunft_aktiv);
+  const probezeitHinweis = Boolean(einstRow?.probezeit_hinweis);
 
   const benutzerKonten = istSchulleitung && !twoFactorPending ? listBenutzerKonten() : [];
 
@@ -76,7 +79,7 @@ export default async function SystemPage({
       )}
 
       {istSchulleitung && !twoFactorPending ? (
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-3">
           <Link
             href="/system/stundentafel"
             className="rounded-lg border border-slate-200 bg-white p-4 hover:border-slate-300 hover:bg-slate-50"
@@ -91,10 +94,20 @@ export default async function SystemPage({
             href="/system/szenarien"
             className="rounded-lg border border-slate-200 bg-white p-4 hover:border-slate-300 hover:bg-slate-50"
           >
-            <div className="text-sm font-semibold text-slate-900">Prognoseszenarien & Übergänge →</div>
+            <div className="text-sm font-semibold text-slate-900">Prognoseszenarien &amp; Übergänge →</div>
             <p className="mt-1 text-xs text-slate-600">
               Eingangsprognosen, Zügigkeitswechsel, Oberstufen-Übergänge und Kurs-Richtgrößen für die
               Mehrjahresvorschau pflegen.
+            </p>
+          </Link>
+          <Link
+            href="/system/portal"
+            className="rounded-lg border border-blue-200 bg-blue-50/40 p-4 hover:border-blue-300 hover:bg-blue-50"
+          >
+            <div className="text-sm font-semibold text-blue-950">Lehrkräfte-Portal &amp; OIDC-Austausch →</div>
+            <p className="mt-1 text-xs text-slate-600">
+              Verschlüsselter Paketaustausch (JWE+JWS), 1-Klick-Abgleich, OIDC-Einmal-Kopplungscodes und
+              Rücklauf-Übernahme (Stufe 4).
             </p>
           </Link>
         </div>
@@ -106,6 +119,8 @@ export default async function SystemPage({
         backupsDisabled={twoFactorPending}
         showSchulleitungCards={istSchulleitung && !twoFactorPending}
         initialGvpAnrechnungKollegium={gvpAnrechnungKollegium}
+        initialSelbstauskunftAktiv={selbstauskunftAktiv}
+        initialProbezeitHinweis={probezeitHinweis}
         initialKonten={benutzerKonten}
         currentUserId={session.user.id}
       />

@@ -518,6 +518,8 @@ export function berechneKollegiumStufe3Daten(
       if (w.verfaellt_am && w.verfaellt_am < heuteIso) continue;
       if (
         w.sichtbar_fuer !== "nur Schulleitung" &&
+        w.sichtbar_fuer !== "auch Aufgabenplanung" &&
+        w.sichtbar_fuer !== "auch die eigene Fachschaft" &&
         w.sichtbar_fuer !== "Aufgabenplanung" &&
         w.sichtbar_fuer !== "Fachschaft"
       ) {

@@ -341,8 +341,12 @@ export const vereinbarung = sqliteTable("vereinbarung", {
   termin: text("termin"),
   status: text("status").notNull().default("offen"),
   gespraech_am: text("gespraech_am").notNull(),
+  sl_bestaetigt_am: text("sl_bestaetigt_am"),
+  lk_bestaetigt_am: text("lk_bestaetigt_am"),
   von_beiden_bestaetigt: integer("von_beiden_bestaetigt", { mode: "boolean" }).notNull().default(false),
   ruecksprache_bis: text("ruecksprache_bis"),
+  inhalt_hash: text("inhalt_hash").notNull().default(""),
+  version: integer("version").notNull().default(1),
   erfasst_quelle: text("erfasst_quelle").notNull(),
   stand: text("stand").notNull(),
 });
@@ -659,6 +663,43 @@ export const svws_berichtigung = sqliteTable(
   },
   (t) => [uniqueIndex("ux_svws_berichtigung_plan_schluessel").on(t.plan_id, t.schluessel)],
 );
+
+export const portal_verbindung = sqliteTable("portal_verbindung", {
+  id: integer("id").primaryKey(),
+  portal_url: text("portal_url"),
+  sync_token: text("sync_token"),
+  kern_sign_jwk_json: text("kern_sign_jwk_json").notNull(),
+  kern_enc_jwk_json: text("kern_enc_jwk_json").notNull(),
+  portal_sign_pub_jwk_json: text("portal_sign_pub_jwk_json"),
+  portal_enc_pub_jwk_json: text("portal_enc_pub_jwk_json"),
+  letzte_hin_nr: integer("letzte_hin_nr").notNull().default(0),
+  letzte_rueck_nr: integer("letzte_rueck_nr").notNull().default(0),
+  letzter_export_am: text("letzter_export_am"),
+  letzter_import_am: text("letzter_import_am"),
+  aktualisiert_am: text("aktualisiert_am").notNull(),
+});
+
+export const portal_kopplungscode = sqliteTable("portal_kopplungscode", {
+  code_id: text("code_id").primaryKey(),
+  person_id: text("person_id")
+    .notNull()
+    .references(() => person.person_id, { onDelete: "cascade" }),
+  code_hash: text("code_hash").notNull().unique(),
+  gueltig_bis: text("gueltig_bis").notNull(),
+  eingeloest_am: text("eingeloest_am"),
+  erstellt_am: text("erstellt_am").notNull(),
+});
+
+export const portal_paket_log = sqliteTable("portal_paket_log", {
+  eintrag_id: text("eintrag_id").primaryKey(),
+  richtung: text("richtung").notNull(), // hin | rueck
+  paket_nr: integer("paket_nr").notNull(),
+  paket_sha256: text("paket_sha256").notNull(),
+  personen_anzahl: integer("personen_anzahl").notNull().default(0),
+  uebertragungsweg: text("uebertragungsweg").notNull(), // datei | https_sync
+  zeitpunkt: text("zeitpunkt").notNull(),
+  benutzer_kennung: text("benutzer_kennung").notNull(),
+});
 
 // ---------------------------------------------------------------------------
 // 8. Better Auth Tabellen (lokale Anmeldung + TOTP 2FA + OIDC)

@@ -36,9 +36,47 @@ services:
       timeout: 5s
       retries: 3
 
+  # Optionaler Baustein 3 (ab Stufe 4, Start über: docker compose --profile portal up -d):
+  # Im Echtbetrieb typischerweise getrennt im Schul-Hosting / DMZ neben dem OIDC-Provider betrieben.
+  fachwerk-portal:
+    profiles: ["portal"]
+    build:
+      context: .
+      dockerfile: Dockerfile.portal
+    container_name: fachwerk-portal
+    restart: unless-stopped
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:3001:3001"
+    environment:
+      BETTER_AUTH_URL: "${PORTAL_BETTER_AUTH_URL:-https://portal.schule.example}"
+      BETTER_AUTH_SECRET: "${PORTAL_BETTER_AUTH_SECRET:-${BETTER_AUTH_SECRET}}"
+      FACHWERK_PORTAL_DB_PATH: "/app/data/portal.sqlite"
+      FACHWERK_PORTAL_SYNC_TOKEN: "${FACHWERK_PORTAL_SYNC_TOKEN:?Bitte ein zufälliges Sync-Token setzen}"
+      # OIDC-Anbindung (z. B. Keycloak, erweiterbar über FACHWERK_PORTAL_OIDC_PROVIDERS_JSON):
+      # FACHWERK_PORTAL_OIDC_ISSUER: "https://sso.schule.example/realms/schule"
+      # FACHWERK_PORTAL_OIDC_CLIENT_ID: "fachwerk-portal"
+      # FACHWERK_PORTAL_OIDC_CLIENT_SECRET: "..."
+      # Nur für reine Übungs-/Demodaten (bei echten Schuldaten automatisch gesperrt):
+      FACHWERK_PORTAL_DEMO_LOGIN: "${FACHWERK_PORTAL_DEMO_LOGIN:-0}"
+    volumes:
+      - fachwerk_portal_data:/app/data
+    networks:
+      - fachwerk_lokal
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
 volumes:
   fachwerk_data:
   fachwerk_backups:
+  fachwerk_portal_data:
 
 networks:
   fachwerk_lokal:

@@ -24,6 +24,8 @@ export function SystemPanel({
   backupsDisabled = false,
   showSchulleitungCards = true,
   initialGvpAnrechnungKollegium = false,
+  initialSelbstauskunftAktiv = false,
+  initialProbezeitHinweis = false,
   initialKonten = [],
   currentUserId = "",
 }: {
@@ -32,6 +34,8 @@ export function SystemPanel({
   backupsDisabled?: boolean;
   showSchulleitungCards?: boolean;
   initialGvpAnrechnungKollegium?: boolean;
+  initialSelbstauskunftAktiv?: boolean;
+  initialProbezeitHinweis?: boolean;
   initialKonten?: BenutzerKontoItem[];
   currentUserId?: string;
 }) {
@@ -39,6 +43,8 @@ export function SystemPanel({
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [gvpAnrKollegium, setGvpAnrKollegium] = useState(initialGvpAnrechnungKollegium);
+  const [selbstauskunftAktiv, setSelbstauskunftAktiv] = useState(initialSelbstauskunftAktiv);
+  const [probezeitHinweis, setProbezeitHinweis] = useState(initialProbezeitHinweis);
   const [einstMsg, setEinstMsg] = useState<string | null>(null);
 
   const [konten, setKonten] = useState<BenutzerKontoItem[]>(initialKonten);
@@ -114,26 +120,43 @@ export function SystemPanel({
     setTotpMsg("Zwei-Faktor-Anmeldung (TOTP) ist jetzt aktiv.");
   }
 
-  async function handleToggleGvpAnrechnung(next: boolean) {
+  async function handleToggleEinstellung(
+    feld: "gvp_anrechnung_kollegium" | "selbstauskunft_aktiv" | "probezeit_hinweis",
+    next: boolean,
+  ) {
     setBusy(true);
     setEinstMsg(null);
     try {
       const res = await fetch("/api/einstellungen", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ gvp_anrechnung_kollegium: next }),
+        body: JSON.stringify({ [feld]: next }),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !json.ok) {
         setEinstMsg(json.error || "Einstellung konnte nicht gespeichert werden.");
         return;
       }
-      setGvpAnrKollegium(next);
-      setEinstMsg(
-        next
-          ? "Kollegiums-GVP: Anrechnungsstunden freigegeben (optional einblendbar)."
-          : "Kollegiums-GVP: Anrechnungsstunden verbindlich ausgeblendet (Standard).",
-      );
+      if (feld === "gvp_anrechnung_kollegium") {
+        setGvpAnrKollegium(next);
+        setEinstMsg(
+          next
+            ? "Kollegiums-GVP: Anrechnungsstunden freigegeben (optional einblendbar)."
+            : "Kollegiums-GVP: Anrechnungsstunden verbindlich ausgeblendet (Standard).",
+        );
+      } else if (feld === "selbstauskunft_aktiv") {
+        setSelbstauskunftAktiv(next);
+        setEinstMsg(
+          next
+            ? "Freiwillige Selbstauskunft (Klasse 2) aktiviert – wird beim nächsten Portal-Abgleich freigeschaltet."
+            : "Freiwillige Selbstauskunft (Klasse 2) ausgeschaltet – Wünsche bleiben in Kern und Portal ausgeblendet.",
+        );
+      } else {
+        setProbezeitHinweis(next);
+        setEinstMsg(
+          next ? "Planungshinweis Probezeit aktiviert." : "Planungshinweis Probezeit ausgeschaltet (Standard).",
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -333,25 +356,66 @@ export function SystemPanel({
           <p className="mt-1 text-xs text-slate-600">
             Datenschutzrelevante Schalter bleiben bis zur Klärung (D1/D2) standardmäßig ausgeschaltet.
           </p>
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 bg-slate-50 p-3 text-xs">
-            <div>
-              <div className="font-semibold text-slate-900">
-                Anrechnungsstunden im Kollegiums-GVP standardmäßig anzeigen
+          <div className="mt-3 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 bg-slate-50 p-3">
+              <div>
+                <div className="font-semibold text-slate-900">
+                  Anrechnungsstunden im Kollegiums-GVP standardmäßig anzeigen
+                </div>
+                <div className="text-slate-600">
+                  Steuert die Voreinstellung der Ausgabe „Zuständigkeiten (Kollegium)“ (Standard: aus; vor Aktivierung
+                  mit Lehrerrat / D1 abstimmen).
+                </div>
               </div>
-              <div className="text-slate-600">
-                Steuert die Voreinstellung der Ausgabe „Zuständigkeiten (Kollegium)“ (Standard: aus; vor Aktivierung
-                mit Lehrerrat / D1 abstimmen).
-              </div>
+              <label className="inline-flex items-center gap-2 font-medium text-slate-900">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={gvpAnrKollegium}
+                  onChange={(e) => handleToggleEinstellung("gvp_anrechnung_kollegium", e.target.checked)}
+                />
+                <span>{gvpAnrKollegium ? "An" : "Aus (Standard)"}</span>
+              </label>
             </div>
-            <label className="inline-flex items-center gap-2 font-medium text-slate-900">
-              <input
-                type="checkbox"
-                disabled={busy}
-                checked={gvpAnrKollegium}
-                onChange={(e) => handleToggleGvpAnrechnung(e.target.checked)}
-              />
-              <span>{gvpAnrKollegium ? "An" : "Aus (Standard)"}</span>
-            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 bg-slate-50 p-3">
+              <div>
+                <div className="font-semibold text-slate-900">
+                  Freiwillige Selbstauskunft &amp; Wünsche (Schutzklasse 2 / Lehrkräfte-Portal)
+                </div>
+                <div className="text-slate-600">
+                  Schaltet Wünsche und selbst gemeldete Kenntnisse im Lehrkräfte-Portal sowie die lesende Anzeige im
+                  Kern frei (Standard: aus; im Echtbetrieb erst nach Mitbestimmung / D2 aktivieren).
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 font-medium text-slate-900">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={selbstauskunftAktiv}
+                  onChange={(e) => handleToggleEinstellung("selbstauskunft_aktiv", e.target.checked)}
+                />
+                <span>{selbstauskunftAktiv ? "An" : "Aus (Standard)"}</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 bg-slate-50 p-3">
+              <div>
+                <div className="font-semibold text-slate-900">Planungshinweis Probezeit</div>
+                <div className="text-slate-600">
+                  Zeigt sachliche Hinweise bei Aufgabenplanung in der Probezeit (Standard: aus; erst nach D1/D2).
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 font-medium text-slate-900">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={probezeitHinweis}
+                  onChange={(e) => handleToggleEinstellung("probezeit_hinweis", e.target.checked)}
+                />
+                <span>{probezeitHinweis ? "An" : "Aus (Standard)"}</span>
+              </label>
+            </div>
           </div>
           {einstMsg && (
             <p role="status" className="mt-2 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
