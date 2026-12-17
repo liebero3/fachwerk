@@ -12,8 +12,6 @@ RUN npm ci --no-audit --no-fund
 
 FROM deps AS builder
 WORKDIR /app
-COPY third_party ./third_party
-COPY musterschule/musterschule.json ./musterschule/musterschule.json
 COPY packages ./packages
 COPY apps ./apps
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -28,12 +26,13 @@ ENV PORT=3000
 ENV FACHWERK_DB_PATH=/app/data/fachwerk.sqlite
 ENV FACHWERK_BACKUP_DIR=/app/backups
 
-RUN mkdir -p /app/data /app/backups /app/musterschule
+# Hinweis: musterschule.json und der SVWS-Extraktor sind bewusst NICHT Teil des Produktiv-Images.
+RUN mkdir -p /app/data /app/backups && chown -R node:node /app /app/data /app/backups
 
-COPY --from=builder /app/apps/kern/.next/standalone ./
-COPY --from=builder /app/apps/kern/.next/static ./apps/kern/.next/static
-COPY --from=builder /app/apps/kern/public ./apps/kern/public
-COPY --from=builder /app/musterschule/musterschule.json ./musterschule/musterschule.json
+COPY --from=builder --chown=node:node /app/apps/kern/.next/standalone ./
+COPY --from=builder --chown=node:node /app/apps/kern/.next/static ./apps/kern/.next/static
+COPY --from=builder --chown=node:node /app/apps/kern/public ./apps/kern/public
 
+USER node
 EXPOSE 3000
 CMD ["node", "apps/kern/server.js"]

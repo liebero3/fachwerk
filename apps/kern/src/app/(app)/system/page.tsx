@@ -1,13 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getBackupDir } from "@/lib/db";
-import { requireSession } from "@/lib/session";
+import { isTwoFactorRequired, requireSchulleitung } from "@/lib/session";
 import { SystemPanel } from "./SystemPanel";
 
 export const dynamic = "force-dynamic";
 
-export default async function SystemPage() {
-  const session = await requireSession();
+export default async function SystemPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ setup2fa?: string }>;
+}) {
+  const session = await requireSchulleitung({ allowWithoutTwoFactor: true });
+  const sp = await searchParams;
+  const twoFactorEnabled = Boolean((session.user as { twoFactorEnabled?: boolean }).twoFactorEnabled);
+  const twoFactorRequired = isTwoFactorRequired();
   const dir = getBackupDir();
   const backups = fs.existsSync(dir)
     ? fs
@@ -26,13 +33,28 @@ export default async function SystemPage() {
         <h1 className="text-2xl font-semibold text-slate-900">System, Sicherung & 2FA (TOTP)</h1>
         <p className="mt-1 text-sm text-slate-600">
           Konsistente SQLite-Sicherungspunkte via <code>VACUUM INTO</code> (mit Integritäts- und
-          Fremdschlüsselprüfung) sowie verpflichtende Zwei-Faktor-Anmeldung (Better Auth TOTP) im
+          Fremdschlüsselprüfung, Dateirecht <code>0600</code>; externe Ablage verschlüsselt z. B. per{" "}
+          <code>age</code>/<code>restic</code>) sowie{" "}
+          {twoFactorRequired ? "verpflichtende" : "optionale (Testmodus)"} Zwei-Faktor-Anmeldung (TOTP) im
           Verwaltungsnetz.
         </p>
       </div>
+
+      {twoFactorRequired && !twoFactorEnabled && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+        >
+          <strong>Zwei-Faktor-Anmeldung erforderlich{sp.setup2fa === "1" ? ":" : ""}</strong> Solange TOTP für
+          dieses Leitungskonto nicht aktiviert ist, sind Kollegiumsliste, Fachbilanz, SVWS-Import und
+          Sicherungs-API gesperrt. Bitte schließen Sie die TOTP-Aktivierung unten ab.
+        </div>
+      )}
+
       <SystemPanel
         initialBackups={backups}
-        twoFactorEnabled={Boolean((session.user as { twoFactorEnabled?: boolean }).twoFactorEnabled)}
+        twoFactorEnabled={twoFactorEnabled}
+        backupsDisabled={twoFactorRequired && !twoFactorEnabled}
       />
     </section>
   );

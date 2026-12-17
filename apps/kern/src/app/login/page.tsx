@@ -4,9 +4,14 @@ import { LoginForm } from "./LoginForm";
 
 export const dynamic = "force-dynamic";
 
-export default async function LoginPage() {
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
   const session = await getSession();
-  if (session) {
+  const sp = await searchParams;
+  if (session && sp.error !== "forbidden") {
     redirect("/");
   }
   const erststart = !hasAnyUser();
@@ -19,9 +24,14 @@ export default async function LoginPage() {
         <h1 className="mt-1 text-xl font-semibold text-slate-900">
           {erststart ? "Erststart: Leitungskonto anlegen" : "Anmelden"}
         </h1>
+        {sp.error === "forbidden" && (
+          <div role="alert" className="mt-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            Das angemeldete Konto besitzt keine Schulleitungs-Berechtigung.
+          </div>
+        )}
         <p className="mt-2 text-sm text-slate-600">
           {erststart
-            ? "Es existiert noch kein Konto in dieser Datenbank. Legen Sie das erste Schulleitungs-Konto an (2FA/TOTP lässt sich anschließend unter System aktivieren)."
+            ? "Es existiert noch kein Konto in dieser Datenbank. Legen Sie das erste Schulleitungs-Konto an; direkt im Anschluss richten Sie die verpflichtende Zwei-Faktor-Anmeldung (TOTP) ein."
             : "Melden Sie sich mit Ihrem lokalen Verwaltungskonto an."}
         </p>
         <LoginForm erststart={erststart} />

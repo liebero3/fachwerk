@@ -40,6 +40,40 @@ import {
 } from "@fachwerk/schema";
 import type { PlanAbzug } from "./types.ts";
 
+/** Bildet Fremdsprachen-Statistikkürzel (z. B. F6, L6, S0, S8, E5) auf das Lehrbefähigungs-Basiskürzel ab. */
+export function basisFremdspracheKuerzel(fachKrz: string): string {
+  const norm = fachKrz.trim().toUpperCase();
+  const m = /^([EFGLSIRNCHTKOZA])\d$/.exec(norm);
+  return m ? m[1]! : norm;
+}
+
+/** Findet alle passenden Schulfächer für eine ASD-Lehrbefähigung (inkl. Fremdsprachen F->F6, L->L6, S->S0/S8 und PI->PL/PP). */
+export function findeZielFachIds(
+  qualFachKrz: string,
+  fachIdByStatKrz: Map<string, string>,
+): string[] {
+  const norm = qualFachKrz.trim().toUpperCase();
+  const hits = new Set<string>();
+  const exact = fachIdByStatKrz.get(norm);
+  if (exact) hits.add(exact);
+
+  for (const [statKrz, fid] of fachIdByStatKrz.entries()) {
+    const statNorm = statKrz.trim().toUpperCase();
+    if (statNorm === norm || basisFremdspracheKuerzel(statNorm) === norm) {
+      hits.add(fid);
+    }
+  }
+
+  if (norm === "PI") {
+    for (const alt of ["PL", "PP"]) {
+      const fid = fachIdByStatKrz.get(alt);
+      if (fid) hits.add(fid);
+    }
+  }
+
+  return [...hits];
+}
+
 export interface PrueflisteErgebnis {
   zur_kenntnis: ImportWarnung[];
   zu_entscheiden: ImportWarnung[];
@@ -135,11 +169,62 @@ export function erstelleImportPruefliste(
     else imSvwsBerichtigen.push(w);
   }
 
-  // Summenprobe VOR Übernahme gegen die Detailtabellen im Paket
+  // I2: Prüfen, ob im Ziel-Planstand bereits geplante Zeilen existieren, die beim Folgeimport geschützt werden
+  const targetPlanId = paket.abschnitt.halbjahr;
+  const geplanteLgs = db
+    .select({ id: lerngruppe.lerngruppe_id })
+    .from(lerngruppe)
+    .all()
+    .filter((l) => l.id.startsWith(`LG_${targetPlanId}_`));
+  const bestehendeGeplantZut = db
+    .select({ lg: zuteilung.lerngruppe_id, zeilenart: zuteilung.zeilenart })
+    .from(zuteilung)
+    .all()
+    .filter((z) => z.zeilenart === "geplant" && z.lg.startsWith(`LG_${targetPlanId}_`)).length;
+  const bestehendeGeplantKap = db
+    .select({ plan_id: kapazitaet.plan_id, zeilenart: kapazitaet.zeilenart })
+    .from(kapazitaet)
+    .all()
+    .filter((k) => k.plan_id === targetPlanId && k.zeilenart === "geplant").length;
+  if (bestehendeGeplantZut > 0 || bestehendeGeplantKap > 0) {
+    zuEntscheiden.push({
+      kategorie: "zu_entscheiden",
+      code: "GEPLANTE_DATEN_GESCHUETZT",
+      text: `Im Planstand ${targetPlanId} existieren manuell geplante Daten (${bestehendeGeplantZut} Zuteilungen, ${bestehendeGeplantKap} Kapazitäten, ${geplanteLgs.length} bekannte Lerngruppen) – diese werden beim Import nicht überschrieben.`,
+    });
+  }
+
+  // I10: Nicht zuordenbare Lehrbefähigungen je Fachkürzel aggregiert zur Kenntnis melden
+  const fachMapPreview = new Map<string, string>();
+  for (const f of paket.faecher) {
+    const stat = (f.statistik_krz || f.fach_krz).trim().toUpperCase();
+    fachMapPreview.set(stat, `F_${stat}`);
+  }
+  const unzugeordneteFaecher = new Set<string>();
+  for (const q of paket.qualifikationen) {
+    if (findeZielFachIds(q.fach_krz, fachMapPreview).length === 0) {
+      unzugeordneteFaecher.add(q.fach_krz.toUpperCase());
+    }
+  }
+  if (unzugeordneteFaecher.size > 0) {
+    const liste = [...unzugeordneteFaecher].sort().join(", ");
+    zurKenntnis.push({
+      kategorie: "zur_kenntnis",
+      code: "LEHRBEFAEHIGUNG_OHNE_SCHULFACH",
+      text: `Lehrbefähigungen ohne zugehöriges Fach im Schul-Fächerkatalog (${unzugeordneteFaecher.size}): ${liste}.`,
+    });
+  }
+
+  // Summenprobe VOR Übernahme gegen die Detailtabellen im Paket (inkl. Referenzprüfung gegen paket.personen)
+  const personIdsImPaket = new Set(paket.personen.map((p) => p.svws_id));
   let berechnetUnterricht = 0;
+  let fehlendePersonRefs = 0;
   const jeLehrerBer = new Map<string, number>();
   for (const lg of paket.lerngruppen) {
     for (const z of lg.zuteilungen) {
+      if (!personIdsImPaket.has(z.svws_lehrer_id)) {
+        fehlendePersonRefs += 1;
+      }
       berechnetUnterricht += z.deputat_stunden_ch;
       const k = String(z.svws_lehrer_id);
       jeLehrerBer.set(k, (jeLehrerBer.get(k) ?? 0) + z.deputat_stunden_ch);
@@ -150,6 +235,9 @@ export function erstelleImportPruefliste(
     .reduce((acc, a) => acc + a.stunden_ch, 0);
 
   const abweichungen: string[] = [];
+  if (fehlendePersonRefs > 0) {
+    abweichungen.push(`${fehlendePersonRefs} Zuteilungen verweisen auf nicht im Paket enthaltene Lehrkräfte.`);
+  }
   if (Math.abs(berechnetUnterricht - paket.summenprobe_quelle.unterricht_deputat_gesamt_ch) > 1) {
     abweichungen.push(
       `Gesamtunterricht weicht ab: berechnet ${berechnetUnterricht / 100} Std. vs. Quelle ${paket.summenprobe_quelle.unterricht_deputat_gesamt_ch / 100} Std.`,
@@ -191,12 +279,23 @@ export function erstelleImportPruefliste(
   };
 }
 
-/** Übernimmt ein geprüftes fachwerk-import.v1.json atomar per BEGIN IMMEDIATE (inkl. Vorab-Backup). */
+/** Übernimmt ein geprüftes fachwerk-import.v1.json atomar per BEGIN IMMEDIATE (inkl. Vorab-Backup & Post-Write-Summenprobe). */
 export function uebernehmeImportPaket(
   conn: FachwerkConnection,
   paket: ImportPaketV1,
   optionen?: { backupDir?: string; uebungsdaten?: boolean },
-): { planId: string; backupPath: string | null; personen: number; lerngruppen: number; zuteilungen: number } {
+): {
+  planId: string;
+  backupPath: string | null;
+  personen: number;
+  lerngruppen: number;
+  zuteilungen: number;
+  anrechnungen: number;
+  funktionen: number;
+  entfernteVeralteteZuteilungen: number;
+  entfernteVeralteteLerngruppen: number;
+  geschuetzteGeplantZeilen: number;
+} {
   const stand = paket.erzeugt_am.slice(0, 10);
   const planId = paket.abschnitt.halbjahr;
 
@@ -209,6 +308,11 @@ export function uebernehmeImportPaket(
   }
 
   let zuteilungCount = 0;
+  let anrechnungCount = 0;
+  let funktionCount = 0;
+  let entfernteVeralteteZuteilungen = 0;
+  let entfernteVeralteteLerngruppen = 0;
+  let geschuetzteGeplantZeilen = 0;
 
   withImmediateTransaction(conn.sqlite, () => {
     // 0. Schuleinstellungen aktualisieren (Datenschutz-Schalter bleiben standardmäßig aus!)
@@ -253,10 +357,10 @@ export function uebernehmeImportPaket(
       })
       .run();
 
-    // 2. Fächer (n:1 über statistik_krz) + Unterrichtsaufgaben je Stufe
+    // 2. Fächer (n:1 über statistik_krz)
     const fachIdByStatKrz = new Map<string, string>();
     for (const f of paket.faecher) {
-      const statKrz = (f.statistik_krz || f.fach_krz).trim();
+      const statKrz = (f.statistik_krz || f.fach_krz).trim().toUpperCase();
       const fid = `F_${statKrz}`;
       if (!fachIdByStatKrz.has(statKrz)) {
         fachIdByStatKrz.set(statKrz, fid);
@@ -285,16 +389,23 @@ export function uebernehmeImportPaket(
           fach_id: fid,
           statistik_krz: statKrz,
         })
-        .onConflictDoNothing()
+        .onConflictDoUpdate({
+          target: [fach_extern.quelle, fach_extern.svws_fach_krz],
+          set: { fach_id: fid, statistik_krz: statKrz },
+        })
         .run();
     }
 
-    // 3. Personen & person_extern
+    // 3. Personen & person_extern (I5: inkl. eintritt_schule, abgang_*, gu_id aktualisieren!)
     const personIdBySvws = new Map<number, string>();
     const existingExtern = conn.db.select().from(person_extern).all();
     for (const e of existingExtern) {
       if (e.quelle === "SVWS") personIdBySvws.set(Number(e.extern_id), e.person_id);
     }
+
+    const selectPersonExisting = conn.sqlite.prepare(
+      `SELECT abgang_voraussichtlich, abgang_art, abgang_sicherheit FROM person WHERE person_id = ?`,
+    );
 
     for (const p of paket.personen) {
       const pid = personIdBySvws.get(p.svws_id) ?? `P_SVWS_${p.svws_id}`;
@@ -305,6 +416,15 @@ export function uebernehmeImportPaket(
           : p.person_typ === "LEHRKRAFT"
             ? "Lehrkraft"
             : "Sonstiges";
+
+      const prevP = selectPersonExisting.get(pid) as
+        | { abgang_voraussichtlich: string | null; abgang_art: string | null; abgang_sicherheit: string | null }
+        | undefined;
+      // Geplante Abgangsprognosen bleiben erhalten, solange im SVWS kein vollzogener Abgang eingetragen ist
+      const nextAbgang = p.abgang_vollzogen ?? prevP?.abgang_voraussichtlich ?? null;
+      const nextAbgangArt = p.abgang_vollzogen ? p.abgang_grund : (prevP?.abgang_art ?? p.abgang_grund);
+      const nextAbgangSich = p.abgang_vollzogen ? "feststehend" : (prevP?.abgang_sicherheit ?? null);
+
       conn.db
         .insert(person)
         .values({
@@ -317,16 +437,27 @@ export function uebernehmeImportPaket(
           status: p.status,
           amt: p.amt,
           eintritt_schule: p.eintritt_schule,
-          abgang_voraussichtlich: p.abgang_vollzogen,
-          abgang_art: p.abgang_grund,
-          abgang_sicherheit: p.abgang_vollzogen ? "feststehend" : null,
+          abgang_voraussichtlich: nextAbgang,
+          abgang_art: nextAbgangArt,
+          abgang_sicherheit: nextAbgangSich,
           ist_platzhalter: false,
           erfasst_quelle: "SVWS-Extraktor",
           stand,
         })
         .onConflictDoUpdate({
           target: person.person_id,
-          set: { kuerzel: p.kuerzel, name: p.name, vorname: p.vorname, status: p.status, amt: p.amt, stand },
+          set: {
+            kuerzel: p.kuerzel,
+            name: p.name,
+            vorname: p.vorname,
+            status: p.status,
+            amt: p.amt,
+            eintritt_schule: p.eintritt_schule,
+            abgang_voraussichtlich: nextAbgang,
+            abgang_art: nextAbgangArt,
+            abgang_sicherheit: nextAbgangSich,
+            stand,
+          },
         })
         .run();
 
@@ -338,14 +469,35 @@ export function uebernehmeImportPaket(
           extern_id: String(p.svws_id),
           gu_id: p.gu_id,
         })
-        .onConflictDoNothing()
+        .onConflictDoUpdate({
+          target: [person_extern.person_id, person_extern.quelle],
+          set: { extern_id: String(p.svws_id), gu_id: p.gu_id },
+        })
         .run();
     }
 
-    // 4. Kapazitäten
+    // 4. Kapazitäten (I1: veraltete importiert entfernen; I2: zeilenart='geplant' niemals überschreiben!)
+    const selKapZeilenart = conn.sqlite.prepare(
+      `SELECT zeilenart FROM kapazitaet WHERE person_id = ? AND plan_id = ? AND gilt_ab = ?`,
+    );
+    const activeKapKeys = new Set<string>();
+    let erwarteteImportKapNettoCh = 0;
+    let geschuetzteKapCount = 0;
+
     for (const k of paket.kapazitaeten) {
       const pid = personIdBySvws.get(k.svws_lehrer_id);
-      if (!pid) continue;
+      if (!pid) {
+        throw new Error(`Kapazität verweist auf unbekannte SVWS-Lehrkraft ${k.svws_lehrer_id}.`);
+      }
+      activeKapKeys.add(`${pid}|${paket.abschnitt.gilt_ab}`);
+      const existing = selKapZeilenart.get(pid, planId, paket.abschnitt.gilt_ab) as { zeilenart: string } | undefined;
+      if (existing?.zeilenart === "geplant") {
+        geschuetzteGeplantZeilen += 1;
+        geschuetzteKapCount += 1;
+        continue;
+      }
+      erwarteteImportKapNettoCh +=
+        k.umfang_ch - k.ermaessigung_ch - k.abwesenheit_ch + k.mehrleistung_ch;
       conn.db
         .insert(kapazitaet)
         .values({
@@ -367,6 +519,7 @@ export function uebernehmeImportPaket(
         .onConflictDoUpdate({
           target: [kapazitaet.person_id, kapazitaet.plan_id, kapazitaet.gilt_ab],
           set: {
+            gilt_bis: paket.abschnitt.gilt_bis,
             umfang_ch: k.umfang_ch,
             ermaessigung_ch: k.ermaessigung_ch,
             abwesenheit_ch: k.abwesenheit_ch,
@@ -377,66 +530,100 @@ export function uebernehmeImportPaket(
         })
         .run();
     }
+    const existingImpKaps = conn.sqlite
+      .prepare(`SELECT person_id, gilt_ab FROM kapazitaet WHERE plan_id = ? AND zeilenart = 'importiert'`)
+      .all(planId) as Array<{ person_id: string; gilt_ab: string }>;
+    const delKap = conn.sqlite.prepare(
+      `DELETE FROM kapazitaet WHERE person_id = ? AND plan_id = ? AND gilt_ab = ? AND zeilenart = 'importiert'`,
+    );
+    for (const ek of existingImpKaps) {
+      if (!activeKapKeys.has(`${ek.person_id}|${ek.gilt_ab}`)) {
+        delKap.run(ek.person_id, planId, ek.gilt_ab);
+      }
+    }
 
-    // 5. Qualifikationen & person_qualifikation
+    // 5. Qualifikationen & person_qualifikation (I10/E5: Fremdsprachen F->F6, L->L6, S->S0/S8, PI->PL/PP)
     for (const q of paket.qualifikationen) {
       const pid = personIdBySvws.get(q.svws_lehrer_id);
       if (!pid) continue;
-      const fid = fachIdByStatKrz.get(q.fach_krz) ?? null;
+      const zielFaecher = findeZielFachIds(q.fach_krz, fachIdByStatKrz);
       const stufeKey = q.stufe === "Sek I" ? "SEK1" : "SEK2";
       const artKey = q.art === "Lehrbefähigung" ? "LB" : q.art === "Unterrichtserlaubnis" ? "UE" : "UP";
-      const qid = `Q_${artKey}_${q.fach_krz}_${stufeKey}`;
-      conn.db
-        .insert(qualifikation)
-        .values({
-          qualifikation_id: qid,
-          bezeichnung: `${q.art} ${q.bezeichnung} ${q.stufe}`,
-          art: q.art,
-          fach_id: fid,
-          stufe: q.stufe,
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
-        })
-        .onConflictDoNothing()
-        .run();
-      conn.db
-        .insert(qualifikation_extern)
-        .values({ quelle: "SVWS", katalog_id: `${q.katalog_id}_${stufeKey}`, qualifikation_id: qid })
-        .onConflictDoNothing()
-        .run();
-      conn.db
-        .insert(person_qualifikation)
-        .values({
-          id: `PQ_${pid}_${qid}`,
-          person_id: pid,
-          qualifikation_id: qid,
-          nachweis: q.art === "Lehrbefähigung" ? "Zeugnis" : "Zertifikat",
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
-        })
-        .onConflictDoNothing()
-        .run();
+
+      const targets: Array<{ fid: string | null; keySuffix: string }> =
+        zielFaecher.length > 0
+          ? zielFaecher.map((fid) => ({ fid, keySuffix: fid }))
+          : [{ fid: null, keySuffix: q.fach_krz.toUpperCase() }];
+
+      for (const t of targets) {
+        const qid = `Q_${artKey}_${t.keySuffix}_${stufeKey}`;
+        conn.db
+          .insert(qualifikation)
+          .values({
+            qualifikation_id: qid,
+            bezeichnung: `${q.art} ${q.bezeichnung} ${q.stufe}`,
+            art: q.art,
+            fach_id: t.fid,
+            stufe: q.stufe,
+            erfasst_quelle: "SVWS-Extraktor",
+            stand,
+          })
+          .onConflictDoNothing()
+          .run();
+        conn.db
+          .insert(qualifikation_extern)
+          .values({
+            quelle: "SVWS",
+            katalog_id: `${q.katalog_id}_${t.keySuffix}_${stufeKey}`,
+            qualifikation_id: qid,
+          })
+          .onConflictDoNothing()
+          .run();
+        conn.db
+          .insert(person_qualifikation)
+          .values({
+            id: `PQ_${pid}_${qid}`,
+            person_id: pid,
+            qualifikation_id: qid,
+            nachweis: q.art === "Lehrbefähigung" ? "Zeugnis" : "Zertifikat",
+            erfasst_quelle: "SVWS-Extraktor",
+            stand,
+          })
+          .onConflictDoNothing()
+          .run();
+      }
     }
 
-    // 6. Jahrgangsgerüst & klasse_extern
+    // 6. Jahrgangsgerüst & klasse_extern (I1/I2)
+    const selJgZeilenart = conn.sqlite.prepare(
+      `SELECT zeilenart FROM jahrgangsgeruest WHERE plan_id = ? AND jahrgang = ?`,
+    );
+    const activeJgs = new Set<string>();
+    conn.sqlite.prepare(`DELETE FROM klasse_extern WHERE plan_id = ?`).run(planId);
     for (const jg of paket.jahrgaenge) {
-      conn.db
-        .insert(jahrgangsgeruest)
-        .values({
-          plan_id: planId,
-          jahrgang: jg.jahrgang,
-          schuelerzahl: jg.schuelerzahl,
-          zuege: jg.zuege,
-          grundlage: "Ist",
-          zeilenart: "importiert",
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
-        })
-        .onConflictDoUpdate({
-          target: [jahrgangsgeruest.plan_id, jahrgangsgeruest.jahrgang],
-          set: { schuelerzahl: jg.schuelerzahl, zuege: jg.zuege, stand },
-        })
-        .run();
+      activeJgs.add(jg.jahrgang);
+      const exJg = selJgZeilenart.get(planId, jg.jahrgang) as { zeilenart: string } | undefined;
+      if (exJg?.zeilenart === "geplant") {
+        geschuetzteGeplantZeilen += 1;
+      } else {
+        conn.db
+          .insert(jahrgangsgeruest)
+          .values({
+            plan_id: planId,
+            jahrgang: jg.jahrgang,
+            schuelerzahl: jg.schuelerzahl,
+            zuege: jg.zuege,
+            grundlage: "Ist",
+            zeilenart: "importiert",
+            erfasst_quelle: "SVWS-Extraktor",
+            stand,
+          })
+          .onConflictDoUpdate({
+            target: [jahrgangsgeruest.plan_id, jahrgangsgeruest.jahrgang],
+            set: { schuelerzahl: jg.schuelerzahl, zuege: jg.zuege, stand },
+          })
+          .run();
+      }
       for (const kl of jg.klassen) {
         conn.db
           .insert(klasse_extern)
@@ -451,11 +638,30 @@ export function uebernehmeImportPaket(
           .run();
       }
     }
+    const existingImpJgs = conn.sqlite
+      .prepare(`SELECT jahrgang FROM jahrgangsgeruest WHERE plan_id = ? AND zeilenart = 'importiert'`)
+      .all(planId) as Array<{ jahrgang: string }>;
+    const delJg = conn.sqlite.prepare(
+      `DELETE FROM jahrgangsgeruest WHERE plan_id = ? AND jahrgang = ? AND zeilenart = 'importiert'`,
+    );
+    for (const ej of existingImpJgs) {
+      if (!activeJgs.has(ej.jahrgang)) {
+        delJg.run(planId, ej.jahrgang);
+      }
+    }
 
-    // 7. Lerngruppen, Unterrichtsaufgaben, Zuteilungen & Bedarf
+    // 7. Lerngruppen, Unterrichtsaufgaben, Zuteilungen & Bedarf (I1 Bereinigung + I2 Schutz + E8 Scheingruppen)
+    const selLgZeilenart = conn.sqlite.prepare(`SELECT zeilenart FROM lerngruppe WHERE lerngruppe_id = ?`);
+    const selZutZeilenart = conn.sqlite.prepare(
+      `SELECT zeilenart FROM zuteilung WHERE lerngruppe_id = ? AND person_id = ? AND ebene = ? AND gilt_ab = ?`,
+    );
+    const activeLgIds = new Set<string>();
+    const activeZutKeys = new Set<string>();
     const bedarfSumme = new Map<string, { std: number; cnt: number }>();
+    let geschuetzteZutCount = 0;
+
     for (const lg of paket.lerngruppen) {
-      const statKrz = lg.fach_statistik_krz || lg.fach_krz;
+      const statKrz = (lg.fach_statistik_krz || lg.fach_krz).trim().toUpperCase();
       let fid = fachIdByStatKrz.get(statKrz);
       if (!fid) {
         fid = `F_${statKrz}`;
@@ -494,34 +700,47 @@ export function uebernehmeImportPaket(
         .run();
 
       const lgId = `LG_${planId}_${lg.svws_key}`;
-      conn.db
-        .insert(lerngruppe)
-        .values({
-          lerngruppe_id: lgId,
-          plan_id: planId,
-          aufgabe_id: aid,
-          jahrgang: lg.jahrgang,
-          bezeichnung: lg.bezeichnung,
-          kursart: lg.kursart,
-          wochenstunden_ch: lg.wochenstunden_ch,
-          schuelerzahl: lg.schuelerzahl,
-          gilt_in: lg.gilt_in,
-          kooperation: lg.kooperation,
-          schiene: lg.schiene,
-          zeilenart: "importiert",
-          svws_lerngruppe_id: lg.svws_key,
-          svws_kurzbez: lg.svws_kurzbez,
-          klassen_kuerzel: lg.klassen_kuerzel,
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
-        })
-        .onConflictDoUpdate({
-          target: lerngruppe.lerngruppe_id,
-          set: { wochenstunden_ch: lg.wochenstunden_ch, schuelerzahl: lg.schuelerzahl, stand },
-        })
-        .run();
+      activeLgIds.add(lgId);
+      const exLg = selLgZeilenart.get(lgId) as { zeilenart: string } | undefined;
+      if (exLg?.zeilenart === "geplant") {
+        geschuetzteGeplantZeilen += 1;
+      } else {
+        conn.db
+          .insert(lerngruppe)
+          .values({
+            lerngruppe_id: lgId,
+            plan_id: planId,
+            aufgabe_id: aid,
+            jahrgang: lg.jahrgang,
+            bezeichnung: lg.bezeichnung,
+            kursart: lg.kursart,
+            wochenstunden_ch: lg.wochenstunden_ch,
+            schuelerzahl: lg.schuelerzahl,
+            gilt_in: lg.gilt_in,
+            kooperation: lg.kooperation,
+            schiene: lg.schiene,
+            zeilenart: "importiert",
+            svws_lerngruppe_id: lg.svws_key,
+            svws_kurzbez: lg.svws_kurzbez,
+            klassen_kuerzel: lg.klassen_kuerzel,
+            erfasst_quelle: "SVWS-Extraktor",
+            stand,
+          })
+          .onConflictDoUpdate({
+            target: lerngruppe.lerngruppe_id,
+            set: {
+              bezeichnung: lg.bezeichnung,
+              kursart: lg.kursart,
+              wochenstunden_ch: lg.wochenstunden_ch,
+              schuelerzahl: lg.schuelerzahl,
+              gilt_in: lg.gilt_in,
+              stand,
+            },
+          })
+          .run();
+      }
 
-      if (lg.kooperation !== "Kurs an Partnerschule") {
+      if (lg.kooperation !== "Kurs an Partnerschule" && !lg.scheingruppe_ohne_bedarf) {
         const cur = bedarfSumme.get(aid) ?? { std: 0, cnt: 0 };
         cur.std += lg.wochenstunden_ch;
         cur.cnt += 1;
@@ -530,13 +749,29 @@ export function uebernehmeImportPaket(
 
       for (const z of lg.zuteilungen) {
         const pid = personIdBySvws.get(z.svws_lehrer_id);
-        if (!pid) continue;
+        if (!pid) {
+          throw new Error(
+            `Zuteilung in Lerngruppe ${lg.bezeichnung} verweist auf unbekannte SVWS-Lehrkraft ${z.svws_lehrer_id}.`,
+          );
+        }
+        const ebene = "Entscheidung der Schulleitung";
+        const zKey = `${lgId}|${pid}|${ebene}|${paket.abschnitt.gilt_ab}`;
+        activeZutKeys.add(zKey);
+
+        const exZut = selZutZeilenart.get(lgId, pid, ebene, paket.abschnitt.gilt_ab) as
+          | { zeilenart: string }
+          | undefined;
+        if (exZut?.zeilenart === "geplant") {
+          geschuetzteGeplantZeilen += 1;
+          geschuetzteZutCount += 1;
+          continue;
+        }
         conn.db
           .insert(zuteilung)
           .values({
             lerngruppe_id: lgId,
             person_id: pid,
-            ebene: "Entscheidung der Schulleitung",
+            ebene,
             gilt_ab: paket.abschnitt.gilt_ab,
             gilt_bis: paket.abschnitt.gilt_bis,
             wochenstunden_ch: z.wochenstunden_ch,
@@ -548,14 +783,71 @@ export function uebernehmeImportPaket(
           })
           .onConflictDoUpdate({
             target: [zuteilung.lerngruppe_id, zuteilung.person_id, zuteilung.ebene, zuteilung.gilt_ab],
-            set: { wochenstunden_ch: z.wochenstunden_ch, deputat_stunden_ch: z.deputat_stunden_ch, stand },
+            set: {
+              gilt_bis: paket.abschnitt.gilt_bis,
+              wochenstunden_ch: z.wochenstunden_ch,
+              deputat_stunden_ch: z.deputat_stunden_ch,
+              doppelbesetzung: z.doppelbesetzung,
+              stand,
+            },
           })
           .run();
         zuteilungCount += 1;
       }
     }
 
+    // I1: Veraltete importierte Zuteilungen dieses Planstands entfernen (z. B. nach Lehrkraftwechsel im SVWS)
+    const existingImpZuts = conn.sqlite
+      .prepare(
+        `SELECT z.lerngruppe_id, z.person_id, z.ebene, z.gilt_ab
+         FROM zuteilung z
+         JOIN lerngruppe l ON l.lerngruppe_id = z.lerngruppe_id
+         WHERE l.plan_id = ? AND z.zeilenart = 'importiert'`,
+      )
+      .all(planId) as Array<{ lerngruppe_id: string; person_id: string; ebene: string; gilt_ab: string }>;
+    const delZut = conn.sqlite.prepare(
+      `DELETE FROM zuteilung WHERE lerngruppe_id = ? AND person_id = ? AND ebene = ? AND gilt_ab = ? AND zeilenart = 'importiert'`,
+    );
+    for (const ez of existingImpZuts) {
+      if (!activeZutKeys.has(`${ez.lerngruppe_id}|${ez.person_id}|${ez.ebene}|${ez.gilt_ab}`)) {
+        delZut.run(ez.lerngruppe_id, ez.person_id, ez.ebene, ez.gilt_ab);
+        entfernteVeralteteZuteilungen += 1;
+      }
+    }
+
+    // I1: Veraltete importierte Lerngruppen dieses Planstands entfernen (nur wenn keine geplanten Zuteilungen daran hängen!)
+    const existingImpLgs = conn.sqlite
+      .prepare(
+        `SELECT l.lerngruppe_id
+         FROM lerngruppe l
+         WHERE l.plan_id = ? AND l.zeilenart = 'importiert'
+           AND NOT EXISTS (
+             SELECT 1 FROM zuteilung z WHERE z.lerngruppe_id = l.lerngruppe_id AND z.zeilenart = 'geplant'
+           )`,
+      )
+      .all(planId) as Array<{ lerngruppe_id: string }>;
+    const delLg = conn.sqlite.prepare(
+      `DELETE FROM lerngruppe WHERE lerngruppe_id = ? AND zeilenart = 'importiert'`,
+    );
+    for (const el of existingImpLgs) {
+      if (!activeLgIds.has(el.lerngruppe_id)) {
+        delLg.run(el.lerngruppe_id);
+        entfernteVeralteteLerngruppen += 1;
+      }
+    }
+
+    // Bedarf aktualisieren (I1/I2)
+    const selBedarfZeilenart = conn.sqlite.prepare(
+      `SELECT zeilenart FROM bedarf WHERE aufgabe_id = ? AND plan_id = ?`,
+    );
+    const activeBedarfIds = new Set<string>();
     for (const [aid, info] of bedarfSumme.entries()) {
+      activeBedarfIds.add(aid);
+      const exB = selBedarfZeilenart.get(aid, planId) as { zeilenart: string } | undefined;
+      if (exB?.zeilenart === "geplant") {
+        geschuetzteGeplantZeilen += 1;
+        continue;
+      }
       conn.db
         .insert(bedarf)
         .values({
@@ -575,8 +867,72 @@ export function uebernehmeImportPaket(
         })
         .run();
     }
+    const existingImpBedarfe = conn.sqlite
+      .prepare(`SELECT aufgabe_id FROM bedarf WHERE plan_id = ? AND zeilenart = 'importiert'`)
+      .all(planId) as Array<{ aufgabe_id: string }>;
+    const delBedarf = conn.sqlite.prepare(
+      `DELETE FROM bedarf WHERE aufgabe_id = ? AND plan_id = ? AND zeilenart = 'importiert'`,
+    );
+    for (const eb of existingImpBedarfe) {
+      if (!activeBedarfIds.has(eb.aufgabe_id)) {
+        delBedarf.run(eb.aufgabe_id, planId);
+      }
+    }
 
-    // 8. Klassenleitungen
+    // 8. Einsätze aus SVWS: Klassenleitungen, Anrechnungen (ohne 945) und Schulfunktionen (I1 + I2 + I3)
+    const selEinsatzExisting = conn.sqlite.prepare(
+      `SELECT einsatz_id, zeilenart FROM einsatz
+       WHERE person_id = ? AND aufgabe_id = ? AND plan_id = ? AND rolle = ? AND detail = ?`,
+    );
+    const activeEinsatzKeys = new Set<string>();
+    let geschuetzteAnrCount = 0;
+
+    const upsertImportEinsatz = (row: {
+      person_id: string;
+      aufgabe_id: string;
+      rolle: string;
+      detail: string;
+      anrechnungsstunden_ch: number;
+      anrechnung_aus: string | null;
+      isAnrechnung?: boolean;
+    }) => {
+      const key = `${row.person_id}|${row.aufgabe_id}|${row.rolle}|${row.detail}`;
+      activeEinsatzKeys.add(key);
+      const ex = selEinsatzExisting.get(row.person_id, row.aufgabe_id, planId, row.rolle, row.detail) as
+        | { einsatz_id: string; zeilenart: string }
+        | undefined;
+      if (ex?.zeilenart === "geplant") {
+        geschuetzteGeplantZeilen += 1;
+        if (row.isAnrechnung) geschuetzteAnrCount += 1;
+        return;
+      }
+      if (ex) {
+        conn.sqlite
+          .prepare(
+            `UPDATE einsatz SET anrechnungsstunden_ch = ?, anrechnung_aus = ?, stand = ? WHERE einsatz_id = ?`,
+          )
+          .run(row.anrechnungsstunden_ch, row.anrechnung_aus, stand, ex.einsatz_id);
+      } else {
+        conn.db
+          .insert(einsatz)
+          .values({
+            einsatz_id: newId("E"),
+            person_id: row.person_id,
+            aufgabe_id: row.aufgabe_id,
+            plan_id: planId,
+            anrechnungsstunden_ch: row.anrechnungsstunden_ch,
+            anrechnung_aus: row.anrechnung_aus,
+            rolle: row.rolle,
+            detail: row.detail,
+            zeilenart: "importiert",
+            erfasst_quelle: "SVWS-Extraktor",
+            stand,
+          })
+          .run();
+      }
+    };
+
+    // 8a. Klassenleitungen
     if (paket.klassenleitungen.length > 0) {
       conn.db
         .insert(aufgabe)
@@ -598,21 +954,178 @@ export function uebernehmeImportPaket(
       for (const kl of paket.klassenleitungen) {
         const pid = personIdBySvws.get(kl.svws_lehrer_id);
         if (!pid) continue;
-        conn.db
-          .insert(einsatz)
-          .values({
-            einsatz_id: newId("E"),
-            person_id: pid,
-            aufgabe_id: "A_GVP_KL",
-            plan_id: planId,
-            rolle: kl.rolle,
-            detail: kl.klassen_kuerzel,
-            zeilenart: "importiert",
-            erfasst_quelle: "SVWS-Extraktor",
-            stand,
-          })
-          .onConflictDoNothing()
-          .run();
+        upsertImportEinsatz({
+          person_id: pid,
+          aufgabe_id: "A_GVP_KL",
+          rolle: kl.rolle,
+          detail: kl.klassen_kuerzel,
+          anrechnungsstunden_ch: 0,
+          anrechnung_aus: null,
+        });
+      }
+    }
+
+    // 8b. I3: Anrechnungen (ohne 945 – wird als abgeleitete Leitungszeit nicht doppelt gezählt)
+    const anrAgg = new Map<
+      string,
+      { pid: string; grund: string; topf: string; stundenCh: number }
+    >();
+    for (const a of paket.anrechnungen) {
+      if (a.anrechnungsgrund_krz === "945") continue;
+      const pid = personIdBySvws.get(a.svws_lehrer_id);
+      if (!pid) {
+        throw new Error(`Anrechnung verweist auf unbekannte SVWS-Lehrkraft ${a.svws_lehrer_id}.`);
+      }
+      const key = `${pid}|${a.anrechnungsgrund_krz}|${a.topf_vorschlag}`;
+      const cur = anrAgg.get(key) ?? {
+        pid,
+        grund: a.anrechnungsgrund_krz,
+        topf: a.topf_vorschlag,
+        stundenCh: 0,
+      };
+      cur.stundenCh += a.stunden_ch;
+      anrAgg.set(key, cur);
+    }
+    for (const item of anrAgg.values()) {
+      const aid = `A_ANR_SVWS_${item.grund}`;
+      conn.db
+        .insert(aufgabe)
+        .values({
+          aufgabe_id: aid,
+          bezeichnung: `SVWS-Anrechnung Schlüssel ${item.grund}`,
+          art: "Anrechnung",
+          asd_anrechnungsgrund: item.grund,
+          besetzung_durch: "Schulleitung",
+          fuehrende_quelle: "SVWS",
+          aktiv: true,
+          erfasst_quelle: "SVWS-Extraktor",
+          stand,
+        })
+        .onConflictDoNothing()
+        .run();
+      upsertImportEinsatz({
+        person_id: item.pid,
+        aufgabe_id: aid,
+        rolle: "Inhaber",
+        detail: item.grund,
+        anrechnungsstunden_ch: item.stundenCh,
+        anrechnung_aus: item.topf,
+        isAnrechnung: true,
+      });
+      anrechnungCount += 1;
+    }
+
+    // 8c. I3: Schulfunktionen
+    for (const fn of paket.funktionen) {
+      if (fn.zuordnungen.length === 0) continue;
+      const aid = `A_FN_SVWS_${fn.svws_funktion_id}`;
+      conn.db
+        .insert(aufgabe)
+        .values({
+          aufgabe_id: aid,
+          bezeichnung: fn.bezeichnung,
+          art: "Funktion",
+          svws_funktion_id: fn.svws_funktion_id,
+          besetzung_durch: "Schulleitung",
+          fuehrende_quelle: "SVWS",
+          aktiv: true,
+          erfasst_quelle: "SVWS-Extraktor",
+          stand,
+        })
+        .onConflictDoUpdate({
+          target: aufgabe.aufgabe_id,
+          set: { bezeichnung: fn.bezeichnung, stand },
+        })
+        .run();
+      for (const lid of fn.zuordnungen) {
+        const pid = personIdBySvws.get(lid);
+        if (!pid) continue;
+        upsertImportEinsatz({
+          person_id: pid,
+          aufgabe_id: aid,
+          rolle: "Leitung",
+          detail: "",
+          anrechnungsstunden_ch: 0,
+          anrechnung_aus: null,
+        });
+        funktionCount += 1;
+      }
+    }
+
+    // I1: Veraltete importierte Einsätze dieses Planstands entfernen
+    const existingImpEinsaetze = conn.sqlite
+      .prepare(
+        `SELECT einsatz_id, person_id, aufgabe_id, rolle, detail
+         FROM einsatz WHERE plan_id = ? AND zeilenart = 'importiert'`,
+      )
+      .all(planId) as Array<{
+      einsatz_id: string;
+      person_id: string;
+      aufgabe_id: string;
+      rolle: string;
+      detail: string;
+    }>;
+    const delEinsatz = conn.sqlite.prepare(
+      `DELETE FROM einsatz WHERE einsatz_id = ? AND zeilenart = 'importiert'`,
+    );
+    for (const ee of existingImpEinsaetze) {
+      if (!activeEinsatzKeys.has(`${ee.person_id}|${ee.aufgabe_id}|${ee.rolle}|${ee.detail}`)) {
+        delEinsatz.run(ee.einsatz_id);
+      }
+    }
+
+    // 9. I4: Echte Post-Write-Summenprobe INNERHALB der Transaktion (rollt bei Abweichung atomar zurück!)
+    if (geschuetzteZutCount === 0) {
+      const dbUnterricht =
+        (
+          conn.sqlite
+            .prepare(
+              `SELECT COALESCE(SUM(z.deputat_stunden_ch), 0) AS s
+               FROM zuteilung z
+               JOIN lerngruppe l ON l.lerngruppe_id = z.lerngruppe_id
+               WHERE l.plan_id = ? AND z.zeilenart = 'importiert'`,
+            )
+            .get(planId) as { s: number }
+        )?.s ?? 0;
+      if (Math.abs(dbUnterricht - paket.summenprobe_quelle.unterricht_deputat_gesamt_ch) > 1) {
+        throw new Error(
+          `Post-Write-Summenprobe Unterricht fehlgeschlagen: DB=${dbUnterricht / 100} Std. vs. Quelle=${paket.summenprobe_quelle.unterricht_deputat_gesamt_ch / 100} Std.`,
+        );
+      }
+    }
+
+    if (geschuetzteAnrCount === 0) {
+      const dbAnrechnung =
+        (
+          conn.sqlite
+            .prepare(
+              `SELECT COALESCE(SUM(anrechnungsstunden_ch), 0) AS s
+               FROM einsatz
+               WHERE plan_id = ? AND zeilenart = 'importiert' AND aufgabe_id LIKE 'A_ANR_SVWS_%'`,
+            )
+            .get(planId) as { s: number }
+        )?.s ?? 0;
+      if (Math.abs(dbAnrechnung - paket.summenprobe_quelle.anrechnung_gesamt_ohne_945_ch) > 1) {
+        throw new Error(
+          `Post-Write-Summenprobe Anrechnung fehlgeschlagen: DB=${dbAnrechnung / 100} Std. vs. Quelle=${paket.summenprobe_quelle.anrechnung_gesamt_ohne_945_ch / 100} Std.`,
+        );
+      }
+    }
+
+    if (geschuetzteKapCount === 0) {
+      const dbKapNetto =
+        (
+          conn.sqlite
+            .prepare(
+              `SELECT COALESCE(SUM(umfang_ch - ermaessigung_ch - abwesenheit_ch + mehrleistung_ch), 0) AS s
+               FROM kapazitaet WHERE plan_id = ? AND zeilenart = 'importiert'`,
+            )
+            .get(planId) as { s: number }
+        )?.s ?? 0;
+      if (Math.abs(dbKapNetto - erwarteteImportKapNettoCh) > 1) {
+        throw new Error(
+          `Post-Write-Kapazitätsprobe fehlgeschlagen: DB=${dbKapNetto / 100} Std. vs. Paket=${erwarteteImportKapNettoCh / 100} Std.`,
+        );
       }
     }
   });
@@ -628,6 +1141,11 @@ export function uebernehmeImportPaket(
     personen: paket.personen.length,
     lerngruppen: paket.lerngruppen.length,
     zuteilungen: zuteilungCount,
+    anrechnungen: anrechnungCount,
+    funktionen: funktionCount,
+    entfernteVeralteteZuteilungen,
+    entfernteVeralteteLerngruppen,
+    geschuetzteGeplantZeilen,
   };
 }
 

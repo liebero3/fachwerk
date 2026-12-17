@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { berechneFachbilanz, ladePlanAbzugAusDb } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
+import { requireSchulleitung } from "@/lib/session";
 import { FachbilanzTable } from "./FachbilanzTable";
 
 export const dynamic = "force-dynamic";
@@ -10,6 +11,7 @@ export default async function FaecherPage({
 }: {
   searchParams: Promise<{ plan?: string }>;
 }) {
+  await requireSchulleitung();
   const sp = await searchParams;
   const { db } = getKernConnection();
   const abzug = ladePlanAbzugAusDb(db);

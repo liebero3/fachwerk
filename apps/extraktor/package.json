@@ -8,11 +8,14 @@
     "fachwerk-extraktor": "./src/cli.ts"
   },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "tsc --noEmit && node scripts/build-web.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@fachwerk/schema": "*",
     "@fachwerk/svws": "*"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
   }
 }

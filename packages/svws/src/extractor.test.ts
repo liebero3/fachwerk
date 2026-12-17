@@ -14,6 +14,8 @@ import {
 } from "@fachwerk/fach";
 import { diagnoseAusDateiNode, extrahiereAusDateiNode } from "./adapters/node-sqlite.ts";
 import { extrahiereAusBytesWasm } from "./adapters/wasm-sqlite.ts";
+import { stufenAusLehramt } from "./asd.ts";
+import { extractSqliteFromZipSafe } from "./zip-safe.ts";
 
 function buildSyntheticSvwsSqlite(dbPath: string): void {
   const db = new DatabaseSync(dbPath);
@@ -36,6 +38,7 @@ function buildSyntheticSvwsSqlite(dbPath: string): void {
     CREATE TABLE EigeneSchule_Faecher (ID INTEGER PRIMARY KEY, FachKrz TEXT, Bezeichnung TEXT, StatistikKrz TEXT, Sichtbar TEXT, Aufgabenfeld TEXT);
     INSERT INTO EigeneSchule_Faecher VALUES (1, 'CH', 'Chemie', 'CH', '+', 'III');
     INSERT INTO EigeneSchule_Faecher VALUES (2, 'M', 'Mathematik', 'M', '+', 'III');
+    INSERT INTO EigeneSchule_Faecher VALUES (3, 'F6', 'Französisch ab Jg. 6', 'F6', '+', 'I');
 
     CREATE TABLE EigeneSchule_Jahrgaenge (ID INTEGER PRIMARY KEY, InternKrz TEXT, ASDJahrgang TEXT, SekStufe TEXT);
     INSERT INTO EigeneSchule_Jahrgaenge VALUES (1, '07', '07', 'SI');
@@ -44,13 +47,15 @@ function buildSyntheticSvwsSqlite(dbPath: string): void {
     CREATE TABLE K_Lehrer (ID INTEGER PRIMARY KEY, GU_ID TEXT, Kuerzel TEXT, Nachname TEXT, Vorname TEXT, PersonTyp TEXT, Amtsbezeichnung TEXT, DatumZugang TEXT, DatumAbgang TEXT, GrundAbgang TEXT, Sichtbar TEXT);
     INSERT INTO K_Lehrer VALUES (101, 'gu-101', 'HOF', 'Hoffmann', 'Alex', 'LEHRKRAFT', 'OStR', '2005-08-01', NULL, NULL, '+');
     INSERT INTO K_Lehrer VALUES (102, 'gu-102', 'DEM', 'Demir', 'Derya', 'LEHRKRAFT', 'StR', '2012-08-01', NULL, NULL, '+');
+    INSERT INTO K_Lehrer VALUES (199, 'gu-199', 'ALT', 'Ausgeschieden', 'Ehemalig', 'LEHRKRAFT', 'StR', '1990-08-01', '2020-07-31', 'Ruhestand', '-');
 
     CREATE TABLE LehrerAbschnittsdaten (ID INTEGER PRIMARY KEY, Lehrer_ID INTEGER, Schuljahresabschnitts_ID INTEGER, Rechtsverhaeltnis TEXT, Beschaeftigungsart TEXT, Einsatzstatus TEXT, StammschulNr TEXT, PflichtstdSoll REAL);
     INSERT INTO LehrerAbschnittsdaten VALUES (201, 101, 10, 'L', 'V', '*', '999002', 25.5);
     INSERT INTO LehrerAbschnittsdaten VALUES (202, 102, 10, 'L', 'V', '*', '999002', 25.0);
 
     CREATE TABLE LehrerEntlastung (ID INTEGER PRIMARY KEY, Abschnitt_ID INTEGER, EntlastungsgrundKrz TEXT, EntlastungStd REAL);
-    INSERT INTO LehrerEntlastung VALUES (1, 201, '200', 3.0); -- Altersermäßigung -> ermaessigung_ch (Grund bleibt im Extraktor!)
+    INSERT INTO LehrerEntlastung VALUES (1, 201, '200', 3.0); -- Altersermäßigung -> ermaessigung_ch
+    INSERT INTO LehrerEntlastung VALUES (2, 202, '240', 4.5); -- Langfristige Erkrankung -> abwesenheit_ch, Schlüssel & Stunden NIE im Output!
 
     CREATE TABLE LehrerMehrleistung (ID INTEGER PRIMARY KEY, Abschnitt_ID INTEGER, MehrleistungsgrundKrz TEXT, MehrleistungStd REAL);
     INSERT INTO LehrerMehrleistung VALUES (1, 202, '150', 0.5); -- Aufrundung -> umfang_ch (25.0 + 0.5 = 25.5!)
@@ -60,12 +65,13 @@ function buildSyntheticSvwsSqlite(dbPath: string): void {
     INSERT INTO LehrerAnrechnung VALUES (2, 202, '945', 2.0); -- 945 darf nicht in Anrechnungs-Summe zählen!
 
     CREATE TABLE LehrerPersonaldatenLehramt (ID INTEGER PRIMARY KEY, Lehrer_ID INTEGER, Lehramt_Katalog_ID INTEGER);
-    INSERT INTO LehrerPersonaldatenLehramt VALUES (1, 101, 97); -- Gymnasium
-    INSERT INTO LehrerPersonaldatenLehramt VALUES (2, 102, 97);
+    INSERT INTO LehrerPersonaldatenLehramt VALUES (1, 101, 97); -- Gymnasium (Sek I + Sek II)
+    INSERT INTO LehrerPersonaldatenLehramt VALUES (2, 102, 126); -- HRGe (nur Sek I!)
 
     CREATE TABLE LehrerPersonaldatenLehramtLehrbefaehigung (ID INTEGER PRIMARY KEY, Lehreramt_ID INTEGER, Lehrbefaehigung_Katalog_ID INTEGER, LehrbefaehigungAnerkennung_Katalog_ID INTEGER);
     INSERT INTO LehrerPersonaldatenLehramtLehrbefaehigung VALUES (1, 1, 183, 1); -- 183 = CH
     INSERT INTO LehrerPersonaldatenLehramtLehrbefaehigung VALUES (2, 2, 183, 1); -- 183 = CH
+    INSERT INTO LehrerPersonaldatenLehramtLehrbefaehigung VALUES (3, 2, 190, 1); -- 190 = F -> muss F6 matchen!
 
     CREATE TABLE Klassen (ID INTEGER PRIMARY KEY, Schuljahresabschnitts_ID INTEGER, Klasse TEXT, Jahrgang_ID INTEGER, VKlasse TEXT);
     INSERT INTO Klassen VALUES (301, 10, '07a', 1, '06a');
@@ -77,16 +83,20 @@ function buildSyntheticSvwsSqlite(dbPath: string): void {
     INSERT INTO Schueler VALUES (1, 2, '-', 'GEHEIMER_SCHUELERNAME_1');
     INSERT INTO Schueler VALUES (2, 2, '-', 'GEHEIMER_SCHUELERNAME_2');
     INSERT INTO Schueler VALUES (3, 2, '+', 'GELOESCHTER_SCHUELER_3'); -- muss rausgefiltert werden!
+    INSERT INTO Schueler VALUES (4, 2, '-', 'GEHEIMER_SCHUELERNAME_4');
 
     CREATE TABLE SchuelerLernabschnittsdaten (ID INTEGER PRIMARY KEY, Schueler_ID INTEGER, Schuljahresabschnitts_ID INTEGER, WechselNr INTEGER, Klassen_ID INTEGER);
     INSERT INTO SchuelerLernabschnittsdaten VALUES (401, 1, 10, 0, 301);
     INSERT INTO SchuelerLernabschnittsdaten VALUES (402, 2, 10, 0, 301);
     INSERT INTO SchuelerLernabschnittsdaten VALUES (403, 3, 10, 0, 301);
+    INSERT INTO SchuelerLernabschnittsdaten VALUES (404, 4, 10, 0, 301);
 
     CREATE TABLE SchuelerLeistungsdaten (ID INTEGER PRIMARY KEY, Abschnitt_ID INTEGER, Fach_ID INTEGER, KursartAllg TEXT, Kurs_ID INTEGER, Fachlehrer_ID INTEGER, Wochenstunden REAL, AbschlussJahrgang TEXT, VorherAbgeschl TEXT, SchulNr TEXT, Zusatzkraft_ID INTEGER, WochenstdZusatzkraft REAL);
     INSERT INTO SchuelerLeistungsdaten VALUES (501, 401, 1, 'PUK', NULL, 102, 2.0, NULL, '-', NULL, 101, 1.0);
     INSERT INTO SchuelerLeistungsdaten VALUES (502, 402, 1, 'PUK', NULL, 102, 2.0, NULL, '-', NULL, 101, 1.0);
     INSERT INTO SchuelerLeistungsdaten VALUES (503, 403, 1, 'PUK', NULL, 102, 2.0, NULL, '-', NULL, NULL, NULL); -- gelöschter Schüler
+    INSERT INTO SchuelerLeistungsdaten VALUES (504, 404, 1, 'PUK', NULL, NULL, 2.0, NULL, '-', NULL, NULL, NULL); -- E8: Scheingruppe ohne Fachlehrkraft!
+    INSERT INTO SchuelerLeistungsdaten VALUES (505, 401, 3, 'PUK', NULL, 102, 4.0, NULL, '-', NULL, NULL, NULL); -- F6 Unterricht durch DEM (Lehrbef. F)!
 
     CREATE TABLE Kurse (ID INTEGER PRIMARY KEY, Schuljahresabschnitts_ID INTEGER, KurzBez TEXT, Jahrgang_ID INTEGER, ASDJahrgang TEXT, Fach_ID INTEGER, KursartAllg TEXT, WochenStd REAL, WochenstdKL REAL, Lehrer_ID INTEGER, Schienen TEXT, EpochU TEXT, SchulNr TEXT);
     INSERT INTO Kurse VALUES (601, 10, 'CH-LK1', 2, 'Q1', 1, 'LK', 5.0, 5.0, 101, '1', '-', NULL);
@@ -97,7 +107,9 @@ function buildSyntheticSvwsSqlite(dbPath: string): void {
     INSERT INTO Kurs_Schueler VALUES (601, 2, 0);
 
     CREATE TABLE K_Schulfunktionen (ID INTEGER PRIMARY KEY, Bezeichnung TEXT, Sichtbar TEXT);
+    INSERT INTO K_Schulfunktionen VALUES (1, 'Sammlungsleitung Chemie', '+');
     CREATE TABLE LehrerFunktionen (ID INTEGER PRIMARY KEY, Abschnitt_ID INTEGER, Funktion_ID INTEGER);
+    INSERT INTO LehrerFunktionen VALUES (1, 201, 1);
   `);
   db.close();
 }
@@ -123,26 +135,48 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       expect(pktZip.paket_sha256).toBe(pktNode.paket_sha256);
       expect(pktWasm.paket_sha256).toBe(pktNode.paket_sha256);
 
-      // Datenschutz-Garantie: weder Credentials noch Schülernamen noch Einzelgründe im Paket!
+      // Datenschutz-Garantie (E1): weder Credentials noch Schülernamen noch Einzelgründe/Stunden (240 / 4.5) im Paket!
       const serialized = JSON.stringify(pktNode);
       expect(serialized).not.toContain("GEHEIMER_HASH");
       expect(serialized).not.toContain("GEHEIMER_SCHUELERNAME");
       expect(serialized).not.toContain("GELOESCHTER_SCHUELER");
       expect(serialized).not.toContain("EntlastungsgrundKrz");
+      expect(JSON.stringify(pktNode.warnungen)).not.toContain("240");
+      expect(JSON.stringify(pktNode.warnungen)).not.toContain("4.5");
+      expect(pktNode.warnungen.some((w) => w.code === "MINDERLEISTUNG_PRUEFEN")).toBe(true);
+
+      // E2: Ausgeschiedene Lehrkraft 199 (ALT) ohne Abschnittsbezug nicht exportiert!
+      expect(pktNode.personen.map((p) => p.kuerzel)).toEqual(["HOF", "DEM"]);
+
+      // E6: HRGe (126) erhält NUR Sek I, niemals Sek II!
+      expect(stufenAusLehramt(126).stufen).toEqual(["Sek I"]);
+      expect(stufenAusLehramt(999999).stufen).toEqual([]);
+      expect(stufenAusLehramt(999999).hinweis).toBe(true);
+      expect(pktNode.qualifikationen.filter((q) => q.svws_lehrer_id === 102 && q.stufe === "Sek II")).toHaveLength(0);
+
+      // E7 & E8: Deterministischer KV-Schlüssel ohne Laufindex + Scheingruppe ohne Scheinbedarf!
+      const scheingruppe = pktNode.lerngruppen.find((l) => l.svws_key === "KV_301_1_PUK_OHNE");
+      expect(scheingruppe?.scheingruppe_ohne_bedarf).toBe(true);
+      expect(scheingruppe?.wochenstunden_ch).toBe(0);
+      expect(pktNode.warnungen.some((w) => w.code === "TEILGRUPPE_OHNE_LEHRKRAFT")).toBe(true);
 
       // Fachliche Prüfpunkte:
-      // - 2 Schüler in Klasse 07a (gelöschter Schüler 3 gefiltert!)
-      expect(pktNode.jahrgaenge[0]?.schuelerzahl).toBe(2);
-      // - Mehrleistung 150 (Aufrundung +0,5) auf Umfang addiert -> DEM = 25,5 Std.
+      // - 3 aktive Schüler in Klasse 07a (gelöschter Schüler 3 gefiltert!)
+      expect(pktNode.jahrgaenge[0]?.schuelerzahl).toBe(3);
+      // - Mehrleistung 150 (Aufrundung +0,5) auf Umfang addiert -> DEM = 25,5 Std., Abwesenheit 4,5 Std.
       const demKap = pktNode.kapazitaeten.find((k) => k.svws_lehrer_id === 102);
       expect(demKap?.umfang_ch).toBe(toCentihours(25.5));
+      expect(demKap?.abwesenheit_ch).toBe(toCentihours(4.5));
       // - Minderleistung 200 -> HOF Ermäßigung 3,0 Std.
       const hofKap = pktNode.kapazitaeten.find((k) => k.svws_lehrer_id === 101);
       expect(hofKap?.ermaessigung_ch).toBe(toCentihours(3.0));
       // - Anrechnung ohne Schlüssel 945 = 1,0 Std.
       expect(pktNode.summenprobe_quelle.anrechnung_gesamt_ohne_945_ch).toBe(toCentihours(1.0));
-      // - Unterricht: 5 Std. CH-LK1 (HOF) + 2 Std. 07a CH (DEM) + 1 Std. Doppelbesetzung (HOF) = 8,0 Std.
-      expect(pktNode.summenprobe_quelle.unterricht_deputat_gesamt_ch).toBe(toCentihours(8.0));
+      // - Unterricht: 5 Std. CH-LK1 (HOF) + 2 Std. 07a CH (DEM) + 1 Std. Doppelbesetzung (HOF) + 4 Std. 07a F6 (DEM) = 12,0 Std.
+      expect(pktNode.summenprobe_quelle.unterricht_deputat_gesamt_ch).toBe(toCentihours(12.0));
+
+      // E3: ZIP-Größenlimit lehnt übergroße Dateien ab
+      expect(() => extractSqliteFromZipSafe(zipBytes, 1024)).toThrow(/überschreitet das Limit/);
 
       // Diagnosemodus enthält keinerlei Namen oder Kürzel!
       const diag = await diagnoseAusDateiNode(sqlitePath, { erzeugtAm: fixZeit });
@@ -152,7 +186,7 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       expect(diagStr).not.toContain("HOF");
       expect(diag.zaehlungen.lehrkraefte_im_abschnitt).toBe(2);
       expect(diag.zaehlungen.kurse_im_abschnitt).toBe(1);
-      expect(diag.zaehlungen.klassenverband_gruppen).toBe(1);
+      expect(diag.zaehlungen.klassenverband_gruppen).toBe(3);
 
       // Durchstich: Prüfliste + Summenprobe + Import in Kern-DB + Fachbilanz + Kollegium
       const conn = openFachwerkDb(":memory:");
@@ -163,18 +197,66 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
 
         const imp = uebernehmeImportPaket(conn, pktNode, { uebungsdaten: true });
         expect(imp.personen).toBe(2);
-        expect(imp.lerngruppen).toBe(2);
+        expect(imp.lerngruppen).toBe(4);
+        expect(imp.anrechnungen).toBe(1); // I3: 910 importiert, 945 ausgelassen
+        expect(imp.funktionen).toBe(1); // I3: Sammlungsleitung Chemie
 
         const abzug = ladePlanAbzugAusDb(conn.db);
         const bilanz = berechneFachbilanz(abzug, "2026/27-1");
         const chSek1 = bilanz.find((b) => b.stufe === "Sek I" && b.fach_kuerzel === "CH");
         const chSek2 = bilanz.find((b) => b.stufe === "Sek II" && b.fach_kuerzel === "CH");
+        const f6Sek1 = bilanz.find((b) => b.stufe === "Sek I" && b.fach_kuerzel === "F6");
+        // E8: Bedarf CH Sek I ist 2,0 Std. (NICHT 4,0 Std. durch Scheingruppe!)
+        expect(chSek1?.soll_ch).toBe(toCentihours(2));
         expect(chSek1?.ist_ch).toBe(toCentihours(2));
         expect(chSek1?.doppelbesetzung_ch).toBe(toCentihours(1));
         expect(chSek2?.ist_ch).toBe(toCentihours(5));
+        // E5/I10: Lehrbefähigung F trifft F6!
+        expect(f6Sek1?.lehrbefaehigung_ch).toBe(toCentihours(4));
+        expect(f6Sek1?.fachfremd_ch).toBe(0);
 
         const kollegium = berechneKollegiumListe(abzug, "2026/27-1");
         expect(kollegium).toHaveLength(2);
+        // I3: HOF Unterrichtssoll = 25,5 - 3,0 Ermäßigung - 1,0 Anrechnung = 21,5 Std.!
+        const hof = kollegium.find((k) => k.kuerzel === "HOF");
+        expect(hof?.anrechnung_ch).toBe(toCentihours(1.0));
+        expect(hof?.unterrichtssoll_ch).toBe(toCentihours(21.5));
+
+        // I1 & I2: Folgeimport-Test (Lehrkraftwechsel in CH-LK1 + manuell geplante Kapazität schützen!)
+        conn.sqlite
+          .prepare(
+            `UPDATE kapazitaet SET umfang_ch = 2400, zeilenart = 'geplant' WHERE person_id = 'P_SVWS_101' AND plan_id = '2026/27-1'`,
+          )
+          .run();
+        const rawDb = new DatabaseSync(sqlitePath);
+        rawDb.exec(`UPDATE Kurse SET Lehrer_ID = 102 WHERE ID = 601`);
+        rawDb.exec(`UPDATE K_Lehrer SET GU_ID = 'gu-101-neu' WHERE ID = 101`);
+        rawDb.close();
+
+        const pktFolge = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit });
+        const impFolge = uebernehmeImportPaket(conn, pktFolge, { uebungsdaten: true });
+        expect(impFolge.entfernteVeralteteZuteilungen).toBe(1); // alte HOF-Zuteilung entfernt!
+        expect(impFolge.geschuetzteGeplantZeilen).toBeGreaterThanOrEqual(1);
+
+        // Gesamt-Unterricht bleibt exakt 12,0 Std. (kein Anwachsen auf 17,0 Std.!)
+        const viewSum = conn.sqlite
+          .prepare(
+            `SELECT SUM(unterrichtsstunden_ch + doppelbesetzung_ch) AS s FROM v_einsatz_unterricht WHERE plan_id = '2026/27-1'`,
+          )
+          .get() as { s: number };
+        expect(viewSum.s).toBe(toCentihours(12.0));
+
+        // Geplante Kapazität von HOF wurde NICHT überschrieben (24,0 Std.)!
+        const hofKapDb = conn.sqlite
+          .prepare(`SELECT umfang_ch, zeilenart FROM kapazitaet WHERE person_id = 'P_SVWS_101' AND plan_id = '2026/27-1'`)
+          .get() as { umfang_ch: number; zeilenart: string };
+        expect(hofKapDb).toEqual({ umfang_ch: 2400, zeilenart: "geplant" });
+
+        // I5: gu_id wurde aktualisiert!
+        const ext = conn.sqlite
+          .prepare(`SELECT gu_id FROM person_extern WHERE person_id = 'P_SVWS_101' AND quelle = 'SVWS'`)
+          .get() as { gu_id: string };
+        expect(ext.gu_id).toBe("gu-101-neu");
       } finally {
         conn.sqlite.close();
       }

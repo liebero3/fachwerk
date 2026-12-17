@@ -7,7 +7,7 @@ Fachwerk ist der Plan für ein Werkzeug, das Schulleitungen in Nordrhein-Westfal
 - **Die Unterrichtsverteilung erstellen**, zusammen mit den Fachschaften und mit den Einsatzwünschen der Lehrkräfte.
 - **Das Personal mittel- und langfristig planen**: sehen, wo in zwei, drei oder fünf Jahren Stunden fehlen oder eine Aufgabe verwaist, solange noch Zeit zum Handeln ist.
 
-**Stand der Umsetzung:** Die Konzeptphase ist abgeschlossen, und **Stufe 0 (dünner Durchstich & Fundament)** läuft auf reinen Test- und Musterschuldaten: lokaler SVWS-Extraktor (CLI + Browser-WASM + anonymer Diagnosemodus), Drizzle-/SQLite-Datenbank, Better Auth mit lokalem TOTP, Import-Assistent mit Prüfliste und Summenprobe sowie die ersten beiden echten Sichten (*Kollegiumsliste* und *Fachbilanz Ist*) inklusive Offline-Container (`--network none`). Ein Produktiveinsatz mit echten Schuldaten setzt weiterhin die datenschutz- und mitbestimmungsrechtliche Klärung (`ROADMAP.md`, Block D1/D2) voraus.
+**Stand der Umsetzung:** Die Konzeptphase ist abgeschlossen; **Stufe 0 (dünner Durchstich & Fundament)** befindet sich im Ausbau und in der Abnahme auf reinen Test- und Musterschuldaten: eigenständiger lokaler SVWS-Extraktor (CLI `node:sqlite` + getrenntes Offline-HTML/WASM-Bundle ohne Netzverbindung + anonymer Diagnosemodus), Drizzle-/SQLite-Datenbank mit versionierten Migrationen, Better Auth mit verpflichtender lokaler TOTP-2FA, Import-Assistent mit Prüfliste und Post-Write-Summenprobe sowie die ersten beiden Sichten (*Kollegiumsliste* und *Fachbilanz Ist*) inklusive Non-Root-Container (`compose.yaml`). Ein Produktiveinsatz mit echten Schuldaten setzt weiterhin die datenschutz- und mitbestimmungsrechtliche Klärung (`ROADMAP.md`, Block D1/D2) voraus.
 
 ## Warum „Fachwerk“?
 
@@ -50,7 +50,7 @@ Die Schulleitung weiß damit zwei Jahre vorher, was in der Stellenausschreibung 
 | Das gibt es | Das gibt es noch nicht |
 | --- | --- |
 | Den Plan als Text, in einer kurzen und einer ausführlichen Fassung | Einen Probelauf mit echten Daten einer Schule |
-| **Stufe 0 (Durchstich unter EUPL-1.2):** Monorepo (`packages/{schema,fach,svws}`, `apps/{kern,extraktor}`), Better Auth + TOTP, lokaler SVWS-Extraktor (CLI & Browser-WASM), Import-Assistent, *Kollegiumsliste*, *Fachbilanz Ist*, Offline-Container (`compose.yaml`) | Stufen 1–4 (Mehrjahresvorschau-UI, Unterrichtsverteilung-UI, Aufgaben/GVP-UI, ausgelagerter OIDC-Eingabeteil) |
+| **Stufe 0 (Durchstich unter EUPL-1.2, in Prüfung):** Monorepo (`packages/{schema,fach,svws}`, `apps/{kern,extraktor}`), Better Auth + verpflichtende TOTP-2FA, eigenständiger SVWS-Extraktor (CLI & separates Offline-HTML/WASM-Bundle), Import-Assistent, *Kollegiumsliste*, *Fachbilanz Ist*, Non-Root-Container (`compose.yaml`) | Stufen 1–4 (Mehrjahresvorschau-UI, Unterrichtsverteilung-UI, Aufgaben/GVP-UI, ausgelagerter OIDC-Eingabeteil) |
 | Seitenplan, UI/UX-Konzept (`ui-ux-konzept.md`) und frühe Skizzen (`ui-ux-mockups.html`) | Eine Klärung von Datenschutz und Mitbestimmung (D1/D2) |
 | Spezifikation für den rein lesenden SVWS-Import und sichere Exportwege (`svws-import-export.md`) | Gemessene Zahlen zum Aufwand. Bisher ist alles geschätzt |
 | Synthetischer Musterschul-Datensatz (`musterschule/`) und offline-fähiges Datenmodell-SVG (`gesamtwerkzeug-datenmodell.html`) | Praxisprüfung von `GPU002.txt` an einer realen Untis-Installation |
@@ -71,20 +71,21 @@ Einschätzungen über Personen, etwa zu Kompetenz oder Engagement, speichert das
 
 ## Wie es weitergeht
 
-Erledigt sind die gesamte Konzeptphase, der Umsetzungsplan (`umsetzungsplan.md`) sowie **Stufe 0 (dünner Durchstich & Fundament)**. Als Nächstes folgen:
+Erledigt ist die gesamte Konzeptphase einschließlich Umsetzungsplan (`umsetzungsplan.md`); **Stufe 0 (dünner Durchstich & Fundament)** steht im Entwicklungszweig zur Abnahme. Als Nächstes folgen:
 
 1. Parallel: Klärung **D1** (Datenschutz/Mitbestimmung für Verwaltungsdaten Klasse 1) für Stufen 1–3; später **D2** vor dem Lehrkräfte-Eingabeteil (Stufe 4).
 2. Auf Auftrag: **Stufe 1** (Lagebild, Erststart-Stundentafel aus Ist, Mehrjahresvorschau inkl. Ganzkurs-Korridor & Delta-Varianten) und danach **Stufe 2** (Unterrichtsverteilung mit Fachschaften).
 
 ### Schnellstart (Stufe 0 – reine Testdaten)
 
-Voraussetzung: Node.js 22+ (oder Docker für den Offline-Container `compose.yaml`).
+Voraussetzung: Node.js 22+ (oder Docker für den Container-Betrieb mit `compose.yaml`).
 
 ```sh
 npm install
-npm test                # prüft Schema, VACUUM INTO Backup/Restore, 6 Abfragen & SVWS-Extraktor (CLI + WASM)
-npm run dev             # startet den Fachwerk-Kern auf http://localhost:3000 (Musterschule im Import laden)
+npm test                           # prüft Schema, Migrationen, Backup/Restore, 6 Abfragen & SVWS-Extraktor
+FACHWERK_UEBUNGSMODUS=1 npm run dev # startet den Fachwerk-Kern auf http://localhost:3000 (inkl. Übungsmodus)
 npm run extraktor -- diagnose pfad/zur/svws-sicherung.sqlite
+npm -w @fachwerk/extraktor run build # erzeugt eigenständiges Offline-HTML-Bundle unter apps/extraktor/web/
 ```
 
 Die ausführliche Liste steht in `ROADMAP.md`. Dort steht auch, welche Stellen des Plans noch nicht ausreichend geprüft sind.
@@ -125,4 +126,4 @@ Angaben über Ihre Schule und Ihr Kollegium gehören nicht hierher, denn diese S
 
 - **Konzept, Texte und Dokumentation (`*.md`, Diagramme):** [Creative Commons Namensnennung 4.0 International](https://creativecommons.org/licenses/by/4.0/deed.de) (CC BY 4.0, siehe `LICENSE`).
 - **Programmcode (`packages/`, `apps/`, `scripts/`, `musterschule/erzeuge_musterschule.py`):** **EUPL-1.2** (*European Union Public Licence*, siehe `LICENSE-CODE`).
-- **Mitgelieferte SVWS-ASD-Kataloge (`third_party/svws-kataloge/`):** Aus den Amtlichen Schuldaten NRW / SVWS-NRW-Projekt unter **BSD-3-Clause** (siehe `third_party/svws-kataloge/README.md`). Zitate aus Gesetzen, Verordnungen und Erlassen sind amtliche Texte und von der Lizenz nicht erfasst.
+- **Amtliche NRW-ASD-Schlüsseltabellen (`packages/svws/src/asd.ts`):** Amtliche Schlüsselwerke der Schulstatistik NRW (§ 5 UrhG). Zitate aus Gesetzen, Verordnungen und Erlassen sind amtliche Texte und von der Lizenz nicht erfasst.

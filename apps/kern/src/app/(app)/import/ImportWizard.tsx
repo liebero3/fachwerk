@@ -5,13 +5,14 @@ import { useRouter } from "next/navigation";
 import { formatHours, hasSqliteMagicBytes, type ImportPaketV1 } from "@fachwerk/schema/client";
 import type { PrueflisteErgebnis } from "@fachwerk/fach";
 
-export function ImportWizard() {
+export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean }) {
   const router = useRouter();
   const [paket, setPaket] = useState<ImportPaketV1 | null>(null);
   const [pruefliste, setPruefliste] = useState<PrueflisteErgebnis | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmMuster, setConfirmMuster] = useState(false);
 
   async function runPreview(candidate: ImportPaketV1) {
     setError(null);
@@ -43,11 +44,11 @@ export function ImportWizard() {
     setError(null);
     setInfo(null);
 
-    // Clientseitige Magic-Bytes-Prüfung VOR jedem Upload!
+    // Clientseitige Magic-Bytes-Prüfung VOR jedem Upload
     const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
     if (hasSqliteMagicBytes(head)) {
       setError(
-        "Abgewiesen im Browser: Dies ist eine rohe SQLite-Datei (SQLite format 3). Bitte wandeln Sie sie zuerst mit dem lokalen Extraktor (CLI oder unten lokal im Browser per SQLite-WASM) in ein schmales Importpaket um.",
+        "Abgewiesen im Browser: Dies ist eine rohe SQLite-Datei (SQLite format 3). Erzeugen Sie zuerst mit dem eigenständigen Extraktor (CLI oder lokale Offline-HTML-Datei) ein schmales Importpaket.",
       );
       e.target.value = "";
       return;
@@ -64,31 +65,6 @@ export function ImportWizard() {
     }
   }
 
-  async function handleBrowserWasmExtract(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError(null);
-    setInfo("Extrahiere lokal im Browser (SQLite-WASM – die Rohdatei verlässt diesen Rechner nicht)…");
-    setBusy(true);
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const { extrahiereAusBytesWasm } = await import("@fachwerk/svws/browser");
-      const generated = await extrahiereAusBytesWasm(bytes, {
-        locateWasmFile: () => "/sql-wasm.wasm",
-      });
-      setInfo(
-        `Lokal im Browser extrahiert: ${generated.schule.bezeichnung} (${generated.abschnitt.halbjahr}, ${generated.personen.length} Personen, ${generated.lerngruppen.length} Lerngruppen).`,
-      );
-      await runPreview(generated);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Lokale WASM-Extraktion fehlgeschlagen.");
-      setInfo(null);
-    } finally {
-      setBusy(false);
-      e.target.value = "";
-    }
-  }
-
   async function handleCommit() {
     if (!paket) return;
     setError(null);
@@ -97,7 +73,7 @@ export function ImportWizard() {
       const res = await fetch("/api/import/commit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paket, uebungsdaten: true }),
+        body: JSON.stringify({ paket, uebungsdaten: false }),
       });
       const json = (await res.json()) as { ok?: boolean; planId?: string; error?: string };
       if (!res.ok || !json.ok) {
@@ -114,6 +90,10 @@ export function ImportWizard() {
   }
 
   async function handleLoadMusterschule() {
+    if (!confirmMuster) {
+      setError("Bitte bestätigen Sie zunächst, dass bestehende Fachdaten ersetzt werden dürfen.");
+      return;
+    }
     setError(null);
     setInfo(null);
     setBusy(true);
@@ -121,7 +101,7 @@ export function ImportWizard() {
       const res = await fetch("/api/import/commit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "musterschule" }),
+        body: JSON.stringify({ mode: "musterschule", confirm: "BESTAND_ERSETZEN" }),
       });
       const json = (await res.json()) as { ok?: boolean; planId?: string; error?: string };
       if (!res.ok || !json.ok) {
@@ -137,25 +117,14 @@ export function ImportWizard() {
     }
   }
 
-  function handleDownloadPaket() {
-    if (!paket) return;
-    const blob = new Blob([JSON.stringify(paket, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `fachwerk-import-${paket.abschnitt.halbjahr.replace("/", "-")}.v1.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
   return (
     <div className="space-y-6">
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className={`grid gap-4 ${uebungsmodusAktiv ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
         <div className="rounded-lg border border-slate-200 bg-white p-5">
           <h2 className="text-base font-semibold text-slate-900">1. Importpaket hochladen</h2>
           <p className="mt-1 text-xs text-slate-600">
-            Für Pakete aus der CLI (<code>fachwerk-extraktor extract</code>). Rohe <code>.sqlite</code>-Dateien
-            werden schon im Browser abgewiesen.
+            Für prüfsummengesicherte Pakete (<code className="font-mono">fachwerk-import.v1.json</code>). Rohe{" "}
+            <code>.sqlite</code>-Dateien werden schon im Browser abgewiesen.
           </p>
           <label className="mt-4 block">
             <span className="sr-only">Importpaket JSON wählen</span>
@@ -170,38 +139,51 @@ export function ImportWizard() {
         </div>
 
         <div className="rounded-lg border border-slate-200 bg-white p-5">
-          <h2 className="text-base font-semibold text-slate-900">2. Lokal im Browser extrahieren</h2>
+          <h2 className="text-base font-semibold text-slate-900">2. Paket lokal erzeugen (getrennt vom Kern)</h2>
           <p className="mt-1 text-xs text-slate-600">
-            SQLite-WASM direkt im Browser-Arbeitsspeicher (ohne Installation auf Citrix/Windows). Die
-            SVWS-Sicherung (<code>.sqlite</code> / <code>.zip</code>) wird niemals hochgeladen.
+            Der Fachwerk-Kern verarbeitet niemals rohe SVWS-SQLite-Dateien. Erzeugen Sie das Importpaket auf
+            dem Verwaltungsrechner mit dem eigenständigen Extraktor:
           </p>
-          <label className="mt-4 block">
-            <span className="sr-only">SVWS-Sicherung lokal im Browser extrahieren</span>
-            <input
-              type="file"
-              accept=".sqlite,.sqlite3,.zip"
-              disabled={busy}
-              onChange={handleBrowserWasmExtract}
-              className="block w-full text-xs text-slate-700 file:mr-3 file:rounded file:border-0 file:bg-blue-700 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white hover:file:bg-blue-600"
-            />
-          </label>
+          <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-slate-700">
+            <li>
+              <strong>CLI:</strong>{" "}
+              <code className="rounded bg-slate-100 px-1 py-0.5">fachwerk-extraktor extract &lt;sicherung&gt;</code>
+            </li>
+            <li>
+              <strong>Offline im Browser (ohne Installation):</strong> Eigenständiges lokales Paket{" "}
+              <code className="rounded bg-slate-100 px-1 py-0.5">apps/extraktor/web/index.html</code> (ohne
+              Netzverbindung, <code>connect-src &apos;none&apos;</code>) öffnen und das erzeugte JSON oben
+              hochladen.
+            </li>
+          </ul>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-5">
-          <h2 className="text-base font-semibold text-slate-900">3. Musterschule (Übungsdaten)</h2>
-          <p className="mt-1 text-xs text-slate-600">
-            Lädt den vollständigen synthetischen Testdatensatz („Muster-Gymnasium Weststadt“, 78 Lehrkräfte,
-            20 Fächer, 489 Lerngruppen).
-          </p>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleLoadMusterschule}
-            className="mt-4 w-full rounded border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 disabled:opacity-50"
-          >
-            {busy ? "Lädt…" : "Musterschule laden"}
-          </button>
-        </div>
+        {uebungsmodusAktiv && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-5">
+            <h2 className="text-base font-semibold text-slate-900">3. Musterschule (Übungsmodus)</h2>
+            <p className="mt-1 text-xs text-slate-600">
+              Ersetzt alle aktuellen Fachdaten durch den synthetischen Testdatensatz („Muster-Gymnasium
+              Weststadt“). Vor dem Ersetzen wird automatisch eine verifizierte Sicherung angelegt.
+            </p>
+            <label className="mt-3 flex items-start gap-2 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={confirmMuster}
+                onChange={(e) => setConfirmMuster(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>Bestehende Fachdaten nach Vorab-Sicherung vollständig ersetzen</span>
+            </label>
+            <button
+              type="button"
+              disabled={busy || !confirmMuster}
+              onClick={handleLoadMusterschule}
+              className="mt-3 w-full rounded border border-amber-400 bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-200 disabled:opacity-50"
+            >
+              {busy ? "Lädt…" : "Vorab sichern & Musterschule laden"}
+            </button>
+          </div>
+        )}
       </div>
 
       {info && (
@@ -227,17 +209,10 @@ export function ImportWizard() {
                 {pruefliste.zusammenfassung.personen_neu} neue / {pruefliste.zusammenfassung.personen_bestehend}{" "}
                 bestehende Personen · {pruefliste.zusammenfassung.faecher} Fächer ·{" "}
                 {pruefliste.zusammenfassung.lerngruppen} Lerngruppen · SHA-256{" "}
-                <code>{paket.paket_sha256.slice(0, 12)}…</code>
+                <code>{paket.paket_sha256.slice(0, 12)}…</code> (serverseitig geprüft)
               </p>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleDownloadPaket}
-                className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-              >
-                Importpaket sichern (.json)
-              </button>
               <button
                 type="button"
                 disabled={busy || !pruefliste.summenprobe.ok}

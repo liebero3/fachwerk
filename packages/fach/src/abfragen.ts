@@ -90,8 +90,20 @@ export function ermittleWirksameZuteilungen(
     if (!aufgabe) continue;
     const cands = zByLg.get(lg.lerngruppe_id) ?? [];
     if (cands.length === 0) continue;
-    const maxPrio = Math.max(...cands.map((c) => ebenePrio(c.ebene)));
-    for (const z of cands) {
+
+    // Hauptentwurf 2.2: Auswertung zum Halbjahresbeginn, kein Doppelzählen bei Wechsel im Halbjahr.
+    // Falls keine Zuteilung zu plan.gilt_ab aktiv ist, greift das früheste Zeitsegment im Halbjahr.
+    const aktivAbBeginn = cands.filter((z) => z.gilt_ab <= plan.gilt_ab && z.gilt_bis >= plan.gilt_ab);
+    let zeitscheibe: ZuteilungRec[];
+    if (aktivAbBeginn.length > 0) {
+      zeitscheibe = aktivAbBeginn;
+    } else {
+      const fruehestesAb = cands.reduce((min, z) => (z.gilt_ab < min ? z.gilt_ab : min), cands[0]!.gilt_ab);
+      zeitscheibe = cands.filter((z) => z.gilt_ab === fruehestesAb);
+    }
+
+    const maxPrio = Math.max(...zeitscheibe.map((c) => ebenePrio(c.ebene)));
+    for (const z of zeitscheibe) {
       if (ebenePrio(z.ebene) === maxPrio) {
         result.push({ lerngruppe: lg, zuteilung: z, aufgabe });
       }
@@ -385,37 +397,88 @@ export function berechneAbgangsvorschau(abzug: PlanAbzug, planId: string, person
  */
 export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): ZuteilungRec[] {
   const deltas = abzug.variante_aenderungen.filter((v) => v.variante_plan_id === variantePlanId);
-  const kopie = abzug.zuteilungen.map((z) => ({ ...z }));
+  let kopie = abzug.zuteilungen.map((z) => ({ ...z }));
 
   for (const d of deltas) {
-    if (d.ziel_tabelle !== "zuteilung") continue;
+    if (d.ziel_tabelle !== "zuteilung") {
+      throw new Error(`Nicht unterstützte Zieltabelle in variante_aenderung: ${d.ziel_tabelle}`);
+    }
     const payload = JSON.parse(d.payload_json) as {
       lerngruppe_id: string;
       person_id: string;
       ersetzt_person_id?: string;
-      ebene: string;
-      gilt_ab: string;
-      gilt_bis: string;
+      ebene?: string;
+      gilt_ab?: string;
+      gilt_bis?: string;
       wochenstunden?: number;
       wochenstunden_ch?: number;
       deputat_stunden?: number;
       deputat_stunden_ch?: number;
       doppelbesetzung?: boolean;
     };
+
+    if (d.aktion === "delete") {
+      kopie = kopie.filter((z) => {
+        if (z.lerngruppe_id !== payload.lerngruppe_id) return true;
+        if (z.person_id !== payload.person_id) return true;
+        if (payload.ebene && z.ebene !== payload.ebene) return true;
+        if (payload.gilt_ab && z.gilt_ab !== payload.gilt_ab) return true;
+        return false;
+      });
+      continue;
+    }
+
+    const ebene = payload.ebene ?? "Entscheidung der Schulleitung";
+    const giltAb = payload.gilt_ab ?? "";
+    const giltBis = payload.gilt_bis ?? "";
     const wsCh = payload.wochenstunden_ch ?? Math.round((payload.wochenstunden ?? 0) * 100);
     const depCh = payload.deputat_stunden_ch ?? Math.round((payload.deputat_stunden ?? 0) * 100);
-    if (d.aktion === "set" || d.aktion === "insert") {
+
+    if (d.aktion === "set") {
+      const zielPerson = payload.ersetzt_person_id ?? payload.person_id;
+      kopie = kopie.filter((z) => {
+        if (z.lerngruppe_id !== payload.lerngruppe_id) return true;
+        if (z.person_id === zielPerson && (!giltAb || z.gilt_ab === giltAb)) return false;
+        if (z.person_id === payload.person_id && z.ebene === ebene && z.gilt_ab === giltAb) return false;
+        return true;
+      });
       kopie.push({
         lerngruppe_id: payload.lerngruppe_id,
         person_id: payload.person_id,
-        ebene: payload.ebene,
-        gilt_ab: payload.gilt_ab,
-        gilt_bis: payload.gilt_bis,
+        ebene,
+        gilt_ab: giltAb,
+        gilt_bis: giltBis,
         wochenstunden_ch: wsCh,
         deputat_stunden_ch: depCh,
         doppelbesetzung: Boolean(payload.doppelbesetzung),
       });
+      continue;
     }
+
+    if (d.aktion === "insert") {
+      kopie = kopie.filter(
+        (z) =>
+          !(
+            z.lerngruppe_id === payload.lerngruppe_id &&
+            z.person_id === payload.person_id &&
+            z.ebene === ebene &&
+            z.gilt_ab === giltAb
+          ),
+      );
+      kopie.push({
+        lerngruppe_id: payload.lerngruppe_id,
+        person_id: payload.person_id,
+        ebene,
+        gilt_ab: giltAb,
+        gilt_bis: giltBis,
+        wochenstunden_ch: wsCh,
+        deputat_stunden_ch: depCh,
+        doppelbesetzung: Boolean(payload.doppelbesetzung),
+      });
+      continue;
+    }
+
+    throw new Error(`Unbekannte Aktion in variante_aenderung: ${d.aktion}`);
   }
   return kopie;
 }
@@ -442,21 +505,43 @@ export function pruefeUvAbgleich(
   const salden = new Map<string, { soll_ch: Centihours; ist_ch: Centihours; saldo_ch: Centihours }>();
   if (!plan) return { konflikte, salden };
 
+  const isHj1 = plan.halbjahr.endsWith("-1");
+  const isHj2 = plan.halbjahr.endsWith("-2");
+  const relevanteLgs = abzug.lerngruppen.filter((l) => {
+    const gehoertZumPaar =
+      l.plan_id === plan.plan_id ||
+      (plan.partner_plan_id !== null && l.plan_id === plan.partner_plan_id);
+    if (!gehoertZumPaar) return false;
+    if (isHj1) return l.gilt_in === "beide" || l.gilt_in === "nur 1. HJ";
+    if (isHj2) return l.gilt_in === "beide" || l.gilt_in === "nur 2. HJ";
+    return true;
+  });
+
   const wirksam = ermittleWirksameZuteilungen(abzug, zielPlanId, optionen?.zuteilungenOverride);
   const sollMap = berechneUnterrichtssollMap(abzug, zielPlanId);
   const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
+  const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
+  const kapByPerson = new Map<string, (typeof abzug.kapazitaeten)[number]>();
+  for (const k of abzug.kapazitaeten
+    .filter((x) => x.plan_id === zielPlanId)
+    .sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab))) {
+    if (!kapByPerson.has(k.person_id)) kapByPerson.set(k.person_id, k);
+  }
 
   const istByPerson = new Map<string, Centihours>();
-  const besetzteLgs = new Set<string>();
+  const hauptBesetzteLgs = new Set<string>();
 
   for (const w of wirksam) {
-    besetzteLgs.add(w.lerngruppe.lerngruppe_id);
+    if (!w.zuteilung.doppelbesetzung) {
+      hauptBesetzteLgs.add(w.lerngruppe.lerngruppe_id);
+    }
     istByPerson.set(
       w.zuteilung.person_id,
       (istByPerson.get(w.zuteilung.person_id) ?? 0) + w.zuteilung.deputat_stunden_ch,
     );
 
     const p = personById.get(w.zuteilung.person_id);
+    const kap = kapByPerson.get(w.zuteilung.person_id);
     if (p?.abgang_voraussichtlich && p.abgang_voraussichtlich < plan.gilt_ab) {
       konflikte.push({
         stufe: "blocker",
@@ -464,6 +549,26 @@ export function pruefeUvAbgleich(
         person_id: p.person_id,
         lerngruppe_id: w.lerngruppe.lerngruppe_id,
         text: `${p.kuerzel} ist im Zeitraum bereits ausgeschieden (${p.abgang_voraussichtlich}).`,
+      });
+    } else if (
+      p?.abgang_voraussichtlich &&
+      p.abgang_voraussichtlich <= plan.gilt_bis &&
+      w.zuteilung.gilt_bis > p.abgang_voraussichtlich
+    ) {
+      konflikte.push({
+        stufe: "blocker",
+        code: "PERSON_ABWESEND",
+        person_id: p.person_id,
+        lerngruppe_id: w.lerngruppe.lerngruppe_id,
+        text: `${p.kuerzel} scheidet im laufenden Halbjahr aus (${p.abgang_voraussichtlich}) – Anschlusszuteilung fehlt.`,
+      });
+    } else if (kap && kap.umfang_ch > 0 && kap.abwesenheit_ch >= kap.umfang_ch) {
+      konflikte.push({
+        stufe: "blocker",
+        code: "PERSON_ABWESEND",
+        person_id: w.zuteilung.person_id,
+        lerngruppe_id: w.lerngruppe.lerngruppe_id,
+        text: `${p?.kuerzel ?? w.zuteilung.person_id} ist im Halbjahr vollständig abwesend.`,
       });
     }
 
@@ -481,18 +586,32 @@ export function pruefeUvAbgleich(
     }
   }
 
+  // Unbesetzte Lerngruppen als Blocker melden
+  for (const lg of relevanteLgs) {
+    if (lg.wochenstunden_ch <= 0 || lg.kooperation === "Kurs an Partnerschule") continue;
+    if (!hauptBesetzteLgs.has(lg.lerngruppe_id)) {
+      const aufg = aufgabeById.get(lg.aufgabe_id);
+      konflikte.push({
+        stufe: "blocker",
+        code: "UNBESETZTE_LERNGRUPPE",
+        lerngruppe_id: lg.lerngruppe_id,
+        text: `Lerngruppe ${lg.bezeichnung} (${aufg?.bezeichnung ?? lg.aufgabe_id}, ${(lg.wochenstunden_ch / 100).toFixed(1)} Std.) ist unbesetzt.`,
+      });
+    }
+  }
+
   for (const [pid, s] of sollMap.entries()) {
     const ist = istByPerson.get(pid) ?? 0;
     const saldo = ist - s.soll_ch;
     salden.set(pid, { soll_ch: s.soll_ch, ist_ch: ist, saldo_ch: saldo });
-    if (ist > 0 && Math.abs(saldo) > blocker) {
+    if ((ist > 0 || s.soll_ch > 0) && Math.abs(saldo) > blocker) {
       konflikte.push({
         stufe: "blocker",
         code: "SALDO_BLOCKER",
         person_id: pid,
         text: `${personById.get(pid)?.kuerzel ?? pid}: Saldo ${(saldo / 100).toFixed(1)} Std. überschreitet harte Grenze.`,
       });
-    } else if (ist > 0 && Math.abs(saldo) > toleranz) {
+    } else if ((ist > 0 || s.soll_ch > 0) && Math.abs(saldo) > toleranz) {
       konflikte.push({
         stufe: "entscheiden",
         code: "SALDO_TOLERANZ",

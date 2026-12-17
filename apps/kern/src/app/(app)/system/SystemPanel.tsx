@@ -12,9 +12,11 @@ interface BackupItem {
 export function SystemPanel({
   initialBackups,
   twoFactorEnabled: initialTwoFactor,
+  backupsDisabled = false,
 }: {
   initialBackups: BackupItem[];
   twoFactorEnabled: boolean;
+  backupsDisabled?: boolean;
 }) {
   const [backups, setBackups] = useState<BackupItem[]>(initialBackups);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
@@ -90,7 +92,7 @@ export function SystemPanel({
           <h2 className="text-base font-semibold text-slate-900">SQLite-Sicherungspunkte (VACUUM INTO)</h2>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || (backupsDisabled && !twoFactorEnabled)}
             onClick={handleCreateBackup}
             className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >

@@ -97,6 +97,8 @@ export const ImportLerngruppeSchema = z.object({
   schiene: z.string().nullable().default(null),
   svws_kurzbez: z.string().nullable().default(null),
   klassen_kuerzel: z.string().nullable().default(null),
+  /** True, wenn eine Schülergruppe ohne Fachlehrkraft neben einer unterrichteten Teilgruppe derselben Klasse/Fach existiert (kein eigener Bedarf). */
+  scheingruppe_ohne_bedarf: z.boolean().optional(),
   zuteilungen: z.array(
     z.object({
       svws_lehrer_id: z.number().int(),
@@ -104,7 +106,7 @@ export const ImportLerngruppeSchema = z.object({
       deputat_stunden_ch: z.number().int().nonnegative(),
       doppelbesetzung: z.boolean().default(false),
     }),
-  ),
+  ).max(20),
 });
 
 export const ImportAnrechnungSchema = z.object({
@@ -144,22 +146,22 @@ export const ImportPaketV1Schema = z.object({
     gilt_bis: z.string(),
   }),
   profil: z.enum(["klassisch", "klassisch+uv"]).default("klassisch"),
-  faecher: z.array(ImportFachSchema),
-  personen: z.array(ImportPersonSchema),
-  kapazitaeten: z.array(ImportKapazitaetSchema),
-  qualifikationen: z.array(ImportQualifikationSchema),
-  jahrgaenge: z.array(ImportJahrgangSchema),
-  klassenleitungen: z.array(ImportKlassenleitungSchema),
-  lerngruppen: z.array(ImportLerngruppeSchema),
-  anrechnungen: z.array(ImportAnrechnungSchema),
-  funktionen: z.array(ImportFunktionSchema),
+  faecher: z.array(ImportFachSchema).max(500),
+  personen: z.array(ImportPersonSchema).max(2000),
+  kapazitaeten: z.array(ImportKapazitaetSchema).max(4000),
+  qualifikationen: z.array(ImportQualifikationSchema).max(15000),
+  jahrgaenge: z.array(ImportJahrgangSchema).max(50),
+  klassenleitungen: z.array(ImportKlassenleitungSchema).max(2000),
+  lerngruppen: z.array(ImportLerngruppeSchema).max(10000),
+  anrechnungen: z.array(ImportAnrechnungSchema).max(5000),
+  funktionen: z.array(ImportFunktionSchema).max(1000),
   summenprobe_quelle: z.object({
     unterricht_deputat_gesamt_ch: z.number().int(),
     anrechnung_gesamt_ohne_945_ch: z.number().int(),
     je_lehrer_unterricht_ch: z.record(z.string(), z.number().int()),
     je_lehrer_anrechnung_ch: z.record(z.string(), z.number().int()),
   }),
-  warnungen: z.array(ImportWarnungSchema),
+  warnungen: z.array(ImportWarnungSchema).max(5000),
 });
 
 export type ImportPaketV1 = z.infer<typeof ImportPaketV1Schema>;

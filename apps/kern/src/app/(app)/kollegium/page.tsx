@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { berechneKollegiumListe, ladePlanAbzugAusDb } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
+import { requireSchulleitung } from "@/lib/session";
 import { KollegiumTable } from "./KollegiumTable";
 
 export const dynamic = "force-dynamic";
@@ -10,6 +11,7 @@ export default async function KollegiumPage({
 }: {
   searchParams: Promise<{ plan?: string }>;
 }) {
+  await requireSchulleitung();
   const sp = await searchParams;
   const { db } = getKernConnection();
   const abzug = ladePlanAbzugAusDb(db);

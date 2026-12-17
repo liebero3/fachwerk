@@ -1,4 +1,8 @@
-# H2 – Schulnaher Eigenbetrieb im Verwaltungsnetz (ohne Internetzugriff)
+# H2 – Schulnaher Eigenbetrieb im Verwaltungsnetz (lokal an Reverse-Proxy / Caddy auf 127.0.0.1 gebunden)
+# Hinweis: Für strengen Offline-Betrieb im Verwaltungsnetz ohne Internet-Route auf dem Host sorgt die
+# Host-Firewall bzw. ein vorgelagerter Reverse-Proxy (z. B. Caddy mit interner CA).
+# Bei Betrieb hinter einem Reverse-Proxy im selben Compose-Stack kann `ports:` entfernt und
+# `internal: true` im gemeinsamen Proxy-Netz genutzt werden.
 services:
   fachwerk-kern:
     build:
@@ -6,6 +10,11 @@ services:
       dockerfile: Dockerfile
     container_name: fachwerk-kern
     restart: unless-stopped
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:3000:3000"
     environment:
@@ -21,7 +30,7 @@ services:
       - ./data:/app/data
       - ./backups:/app/backups
     networks:
-      - verwaltungsnetz
+      - fachwerk_lokal
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -29,6 +38,5 @@ services:
       retries: 3
 
 networks:
-  verwaltungsnetz:
+  fachwerk_lokal:
     driver: bridge
-    internal: true

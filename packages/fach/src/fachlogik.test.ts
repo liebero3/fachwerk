@@ -114,4 +114,202 @@ describe("@fachwerk/fach – Die 6 Abfragen des Hauptentwurfs & Musterschule", (
     const hof = liste.find((r) => r.kuerzel === "HOF");
     expect(hof?.unterrichtssoll_ch).toBe(toCentihours(20));
   });
+
+  it("Delta-Variante verarbeitet delete, set (mit ersetzt_person_id) und wirft bei unbekannter Zieltabelle", () => {
+    const basis = {
+      ...abzug,
+      variante_aenderungen: [
+        {
+          aenderung_id: "A1",
+          variante_plan_id: "TEST-V",
+          ziel_tabelle: "zuteilung",
+          ziel_id: "Z1",
+          aktion: "set",
+          payload_json: JSON.stringify({
+            lerngruppe_id: abzug.zuteilungen[0]!.lerngruppe_id,
+            person_id: "P_002",
+            ersetzt_person_id: abzug.zuteilungen[0]!.person_id,
+            ebene: abzug.zuteilungen[0]!.ebene,
+            gilt_ab: abzug.zuteilungen[0]!.gilt_ab,
+            gilt_bis: abzug.zuteilungen[0]!.gilt_bis,
+            wochenstunden_ch: abzug.zuteilungen[0]!.wochenstunden_ch,
+            deputat_stunden_ch: abzug.zuteilungen[0]!.deputat_stunden_ch,
+          }),
+        },
+        {
+          aenderung_id: "A2",
+          variante_plan_id: "TEST-DEL",
+          ziel_tabelle: "zuteilung",
+          ziel_id: "Z2",
+          aktion: "delete",
+          payload_json: JSON.stringify({
+            lerngruppe_id: abzug.zuteilungen[0]!.lerngruppe_id,
+            person_id: abzug.zuteilungen[0]!.person_id,
+            ebene: abzug.zuteilungen[0]!.ebene,
+            gilt_ab: abzug.zuteilungen[0]!.gilt_ab,
+          }),
+        },
+        {
+          aenderung_id: "A3",
+          variante_plan_id: "TEST-BAD",
+          ziel_tabelle: "unbekannt",
+          ziel_id: "X",
+          aktion: "set",
+          payload_json: "{}",
+        },
+      ],
+    };
+    const nachSet = wendeDeltaVarianteAn(basis, "TEST-V");
+    const lgId = abzug.zuteilungen[0]!.lerngruppe_id;
+    expect(
+      nachSet.filter(
+        (z) => z.lerngruppe_id === lgId && z.person_id === abzug.zuteilungen[0]!.person_id,
+      ),
+    ).toHaveLength(0);
+    expect(nachSet.filter((z) => z.lerngruppe_id === lgId && z.person_id === "P_002")).toHaveLength(1);
+
+    const nachDel = wendeDeltaVarianteAn(basis, "TEST-DEL");
+    expect(nachDel.length).toBe(abzug.zuteilungen.length - 1);
+
+    expect(() => wendeDeltaVarianteAn(basis, "TEST-BAD")).toThrow(/Nicht unterstützte Zieltabelle/);
+  });
+
+  it("Abfrage 5 meldet unbesetzte Lerngruppen, 0-Std.-Ist-Saldo und zählt Wechsel zum 1. Nov. nicht doppelt", () => {
+    const mini = {
+      ...abzug,
+      planstaende: [
+        {
+          plan_id: "MINI-1",
+          halbjahr: "2026/27-1",
+          gilt_ab: "2026-08-01",
+          gilt_bis: "2027-01-31",
+          art: "Planung",
+          basis_plan_id: null,
+          partner_plan_id: null,
+          bezeichnung: "Mini",
+          anrechnungskontingent_ch: 0,
+          leitungszeit_ch: 0,
+        },
+      ],
+      personen: [
+        {
+          person_id: "PM1",
+          kuerzel: "M1",
+          name: "Eins",
+          vorname: "A",
+          personalgruppe: "Lehrkraft",
+          dienstherr: "Land",
+          status: "Lebenszeit",
+          amt: null,
+          befristet_bis: null,
+          abgang_voraussichtlich: null,
+          abgang_art: null,
+          abgang_sicherheit: null,
+          ist_platzhalter: false,
+        },
+        {
+          person_id: "PM2",
+          kuerzel: "M2",
+          name: "Zwei",
+          vorname: "B",
+          personalgruppe: "Lehrkraft",
+          dienstherr: "Land",
+          status: "Lebenszeit",
+          amt: null,
+          befristet_bis: null,
+          abgang_voraussichtlich: null,
+          abgang_art: null,
+          abgang_sicherheit: null,
+          ist_platzhalter: false,
+        },
+      ],
+      kapazitaeten: [
+        {
+          person_id: "PM1",
+          plan_id: "MINI-1",
+          gilt_ab: "2026-08-01",
+          gilt_bis: "2027-01-31",
+          einheit: "Unterrichtsstunden",
+          umfang_ch: 300,
+          ermaessigung_ch: 0,
+          abwesenheit_ch: 0,
+          mehrleistung_ch: 0,
+          einsatzstatus: "nur hier tätig",
+          andere_schule_ch: 0,
+        },
+        {
+          person_id: "PM2",
+          plan_id: "MINI-1",
+          gilt_ab: "2026-08-01",
+          gilt_bis: "2027-01-31",
+          einheit: "Unterrichtsstunden",
+          umfang_ch: 500,
+          ermaessigung_ch: 0,
+          abwesenheit_ch: 0,
+          mehrleistung_ch: 0,
+          einsatzstatus: "nur hier tätig",
+          andere_schule_ch: 0,
+        },
+      ],
+      einsaetze: [],
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_WECHSEL",
+          plan_id: "MINI-1",
+          aufgabe_id: "A_U_CH_S1",
+          jahrgang: "07",
+          bezeichnung: "07a",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 300,
+          schuelerzahl: 25,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_LEER",
+          plan_id: "MINI-1",
+          aufgabe_id: "A_U_CH_S1",
+          jahrgang: "07",
+          bezeichnung: "07b",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 25,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_WECHSEL",
+          person_id: "PM1",
+          ebene: "Entscheidung der Schulleitung",
+          gilt_ab: "2026-08-01",
+          gilt_bis: "2026-10-31",
+          wochenstunden_ch: 300,
+          deputat_stunden_ch: 300,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_WECHSEL",
+          person_id: "PM2",
+          ebene: "Entscheidung der Schulleitung",
+          gilt_ab: "2026-11-01",
+          gilt_bis: "2027-01-31",
+          wochenstunden_ch: 300,
+          deputat_stunden_ch: 300,
+          doppelbesetzung: false,
+        },
+      ],
+    };
+    const res = pruefeUvAbgleich(mini, "MINI-1");
+    // Zum 1.8. zählt nur PM1 (300), PM2 hat 0 Ist (500 Soll -> Blocker -5,0 Std.)!
+    expect(res.salden.get("PM1")?.ist_ch).toBe(300);
+    expect(res.salden.get("PM2")?.ist_ch).toBe(0);
+    expect(res.konflikte.some((k) => k.code === "UNBESETZTE_LERNGRUPPE" && k.lerngruppe_id === "LG_LEER")).toBe(true);
+    expect(res.konflikte.some((k) => k.code === "SALDO_BLOCKER" && k.person_id === "PM2")).toBe(true);
+  });
 });

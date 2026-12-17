@@ -3,15 +3,15 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { createVerifiedBackup } from "@fachwerk/schema";
 import { getBackupDir, getKernConnection } from "@/lib/db";
-import { getSession } from "@/lib/session";
+import { assertSameOrigin } from "@/lib/http";
+import { requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const session = await getSession();
-  if (!session) {
-    return NextResponse.json({ error: "Nicht angemeldet." }, { status: 401 });
-  }
+  const authRes = await requireSchulleitungApi();
+  if (!authRes.ok) return authRes.response;
+
   const dir = getBackupDir();
   if (!fs.existsSync(dir)) {
     return NextResponse.json({ backups: [] });
@@ -27,11 +27,13 @@ export async function GET() {
   return NextResponse.json({ backups: files });
 }
 
-export async function POST() {
-  const session = await getSession();
-  if (!session) {
-    return NextResponse.json({ error: "Nicht angemeldet." }, { status: 401 });
-  }
+export async function POST(req: Request) {
+  const originErr = assertSameOrigin(req);
+  if (originErr) return originErr;
+
+  const authRes = await requireSchulleitungApi();
+  if (!authRes.ok) return authRes.response;
+
   const conn = getKernConnection();
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const target = path.join(getBackupDir(), `sicherung-${ts}.sqlite`);

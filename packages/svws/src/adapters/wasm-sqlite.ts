@@ -1,8 +1,8 @@
 import initSqlJs from "sql.js";
-import { unzipSync } from "fflate";
 import { hasSqliteMagicBytes, hasZipMagicBytes, type DiagnoseBericht, type ImportPaketV1 } from "@fachwerk/schema/client";
 import type { SqliteReadonlyAdapter } from "../adapter.ts";
 import { erstelleDiagnoseBericht, extrahiereImportPaket } from "../extractor.ts";
+import { extractSqliteFromZipSafe } from "../zip-safe.ts";
 
 export async function webSha256(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
@@ -14,27 +14,25 @@ export async function webSha256(text: string): Promise<string> {
 
 /**
  * Öffnet eine SVWS-SQLite- oder ZIP-Datei vollständig im Arbeitsspeicher über SQLite-WASM (sql.js).
- * Eignet sich für gehärtete Windows-/Citrix-Arbeitsplätze direkt im Browser ohne Upload der Rohdatei.
+ * Gedacht ausschließlich für das eigenständige Offline-Werkzeug (apps/extraktor/web) außerhalb des Kerns.
  */
 export async function openWasmSqliteReadonly(
   inputBytes: Uint8Array,
-  locateWasmFile?: (file: string) => string,
+  options?: { locateWasmFile?: (file: string) => string; wasmBinary?: Uint8Array },
 ): Promise<SqliteReadonlyAdapter> {
   let sqliteBytes = inputBytes;
   if (hasZipMagicBytes(inputBytes)) {
-    const files = unzipSync(inputBytes);
-    const entry = Object.entries(files).find(
-      ([name, bytes]) => name.toLowerCase().endsWith(".sqlite") || hasSqliteMagicBytes(bytes),
-    );
-    if (!entry) {
-      throw new Error("Das ZIP-Archiv enthält keine gültige SQLite-Datei.");
-    }
-    sqliteBytes = entry[1];
+    sqliteBytes = extractSqliteFromZipSafe(inputBytes);
   } else if (!hasSqliteMagicBytes(inputBytes)) {
     throw new Error("Datei ist weder eine gültige SQLite-Datenbank noch ein ZIP-Archiv.");
   }
 
-  const SQL = await initSqlJs(locateWasmFile ? { locateFile: locateWasmFile } : undefined);
+  const sqlConfig = options?.wasmBinary
+    ? { wasmBinary: options.wasmBinary.buffer.slice(options.wasmBinary.byteOffset, options.wasmBinary.byteOffset + options.wasmBinary.byteLength) as ArrayBuffer }
+    : options?.locateWasmFile
+      ? { locateFile: options.locateWasmFile }
+      : undefined;
+  const SQL = await initSqlJs(sqlConfig);
   const db = new SQL.Database(sqliteBytes);
 
   return {
@@ -72,9 +70,17 @@ export async function openWasmSqliteReadonly(
 
 export async function extrahiereAusBytesWasm(
   bytes: Uint8Array,
-  optionen?: { abschnittId?: number; erzeugtAm?: string; locateWasmFile?: (file: string) => string },
+  optionen?: {
+    abschnittId?: number;
+    erzeugtAm?: string;
+    locateWasmFile?: (file: string) => string;
+    wasmBinary?: Uint8Array;
+  },
 ): Promise<ImportPaketV1> {
-  const adapter = await openWasmSqliteReadonly(bytes, optionen?.locateWasmFile);
+  const adapter = await openWasmSqliteReadonly(bytes, {
+    locateWasmFile: optionen?.locateWasmFile,
+    wasmBinary: optionen?.wasmBinary,
+  });
   try {
     return await extrahiereImportPaket(adapter, webSha256, optionen);
   } finally {
@@ -84,9 +90,17 @@ export async function extrahiereAusBytesWasm(
 
 export async function diagnoseAusBytesWasm(
   bytes: Uint8Array,
-  optionen?: { abschnittId?: number; erzeugtAm?: string; locateWasmFile?: (file: string) => string },
+  optionen?: {
+    abschnittId?: number;
+    erzeugtAm?: string;
+    locateWasmFile?: (file: string) => string;
+    wasmBinary?: Uint8Array;
+  },
 ): Promise<DiagnoseBericht> {
-  const adapter = await openWasmSqliteReadonly(bytes, optionen?.locateWasmFile);
+  const adapter = await openWasmSqliteReadonly(bytes, {
+    locateWasmFile: optionen?.locateWasmFile,
+    wasmBinary: optionen?.wasmBinary,
+  });
   try {
     return await erstelleDiagnoseBericht(adapter, webSha256, optionen);
   } finally {

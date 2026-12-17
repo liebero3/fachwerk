@@ -36,7 +36,7 @@ export function LoginForm({ erststart }: { erststart: boolean }) {
           setError(res.error.message || "Konto konnte nicht angelegt werden.");
           return;
         }
-        router.push("/import");
+        router.push("/system?setup2fa=1");
         router.refresh();
         return;
       }

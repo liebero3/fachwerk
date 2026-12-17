@@ -530,6 +530,10 @@ CREATE TABLE IF NOT EXISTS "two_factor" (
 );
 
 DROP VIEW IF EXISTS "v_einsatz_unterricht";
+`;
+
+const VIEW_V2_SQL = `
+DROP VIEW IF EXISTS "v_einsatz_unterricht";
 CREATE VIEW "v_einsatz_unterricht" AS
 WITH plan_lgs AS (
   SELECT
@@ -548,14 +552,20 @@ WITH plan_lgs AS (
       OR (p.halbjahr LIKE '%-2' AND l.gilt_in IN ('beide', 'nur 2. HJ'))
     )
 ),
-ranked AS (
+-- Hauptentwurf 2.2: Die Sichten rechnen zum Halbjahresbeginn (kein Doppelzählen bei Wechsel zum 1. Nov.).
+-- Wenn zum Halbjahresbeginn keine Zuteilung existiert, greift das früheste Segment im Halbjahr.
+kandidaten AS (
   SELECT
     pl.ziel_plan_id,
     pl.aufgabe_id,
     pl.lerngruppe_id,
+    pl.plan_ab,
     z.person_id,
+    z.gilt_ab,
+    z.gilt_bis,
     z.deputat_stunden_ch,
     z.doppelbesetzung,
+    CASE WHEN z.gilt_ab <= pl.plan_ab AND z.gilt_bis >= pl.plan_ab THEN 1 ELSE 0 END AS aktiv_ab_beginn,
     CASE z.ebene
       WHEN 'Entscheidung der Schulleitung' THEN 3
       WHEN 'Vorbelegung der Schulleitung' THEN 2
@@ -567,9 +577,27 @@ ranked AS (
    AND z.gilt_ab <= pl.plan_bis
    AND z.gilt_bis >= pl.plan_ab
 ),
+stichtag_meta AS (
+  SELECT
+    ziel_plan_id,
+    lerngruppe_id,
+    MAX(aktiv_ab_beginn) AS hat_beginn,
+    MIN(gilt_ab) AS fruehestes_ab
+  FROM kandidaten
+  GROUP BY ziel_plan_id, lerngruppe_id
+),
+wirksame_zeitscheibe AS (
+  SELECT k.*
+  FROM kandidaten k
+  JOIN stichtag_meta sm
+    ON sm.ziel_plan_id = k.ziel_plan_id
+   AND sm.lerngruppe_id = k.lerngruppe_id
+  WHERE (sm.hat_beginn = 1 AND k.aktiv_ab_beginn = 1)
+     OR (sm.hat_beginn = 0 AND k.gilt_ab = sm.fruehestes_ab)
+),
 max_prio AS (
   SELECT ziel_plan_id, lerngruppe_id, MAX(prio) AS best_prio
-  FROM ranked
+  FROM wirksame_zeitscheibe
   GROUP BY ziel_plan_id, lerngruppe_id
 )
 SELECT
@@ -578,13 +606,59 @@ SELECT
   r.ziel_plan_id AS plan_id,
   SUM(CASE WHEN r.doppelbesetzung = 0 THEN r.deputat_stunden_ch ELSE 0 END) AS unterrichtsstunden_ch,
   SUM(CASE WHEN r.doppelbesetzung = 1 THEN r.deputat_stunden_ch ELSE 0 END) AS doppelbesetzung_ch
-FROM ranked r
+FROM wirksame_zeitscheibe r
 JOIN max_prio m
   ON m.ziel_plan_id = r.ziel_plan_id
  AND m.lerngruppe_id = r.lerngruppe_id
  AND m.best_prio = r.prio
 GROUP BY r.person_id, r.aufgabe_id, r.ziel_plan_id;
 `;
+
+export interface SchemaMigration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
+  { version: 1, name: "001_initial_schema", sql: INITIAL_MIGRATION_SQL },
+  { version: 2, name: "002_v_einsatz_unterricht_zeitscheiben", sql: VIEW_V2_SQL },
+];
+
+export const CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1]!.version;
+
+export function getSchemaVersion(sqlite: Database.Database): number {
+  return Number(sqlite.pragma("user_version", { simple: true }) ?? 0);
+}
+
+/** Führt ausstehende, versionierte SQL-Migrationen atomar (BEGIN IMMEDIATE) aus und protokolliert sie. */
+export function runMigrations(sqlite: Database.Database): number {
+  let current = getSchemaVersion(sqlite);
+  if (current > CURRENT_SCHEMA_VERSION) {
+    throw new Error(
+      `Datenbank-Schemaversion (${current}) ist neuer als diese Programmversion (${CURRENT_SCHEMA_VERSION}).`,
+    );
+  }
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS "schema_migrations" (
+      "version" INTEGER PRIMARY KEY NOT NULL,
+      "name" TEXT NOT NULL,
+      "applied_at" TEXT NOT NULL
+    );
+  `);
+  for (const mig of SCHEMA_MIGRATIONS) {
+    if (mig.version <= current) continue;
+    withImmediateTransaction(sqlite, () => {
+      sqlite.exec(mig.sql);
+      sqlite
+        .prepare(`INSERT OR REPLACE INTO "schema_migrations" ("version", "name", "applied_at") VALUES (?, ?, ?)`)
+        .run(mig.version, mig.name, new Date().toISOString());
+      sqlite.pragma(`user_version = ${mig.version}`);
+    });
+    current = mig.version;
+  }
+  return current;
+}
 
 export function openFachwerkDb(dbPath: string): FachwerkConnection {
   if (dbPath !== ":memory:") {
@@ -595,7 +669,7 @@ export function openFachwerkDb(dbPath: string): FachwerkConnection {
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("busy_timeout = 5000");
   sqlite.pragma("synchronous = FULL");
-  sqlite.exec(INITIAL_MIGRATION_SQL);
+  runMigrations(sqlite);
   const db = drizzle(sqlite, { schema });
   return { sqlite, db, dbPath };
 }
@@ -613,41 +687,88 @@ export interface BackupVerificationResult {
   foreignKeyErrors: number;
 }
 
-/** Konsistente Sicherung per VACUUM INTO (nie rohe Dateikopie!) + Integritäts- & FK-Prüfung. */
+export interface BackupOptions {
+  /** Wenn gesetzt, werden im Zielordner höchstens so viele .sqlite-Sicherungen behalten. */
+  maxBackups?: number;
+}
+
+/** Konsistente Sicherung per VACUUM INTO (nie rohe Dateikopie!), 0600-Rechte, Integritäts- & FK-Prüfung. */
 export function createVerifiedBackup(
   sqlite: Database.Database,
   targetPath: string,
+  options?: BackupOptions,
 ): BackupVerificationResult {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
   if (fs.existsSync(targetPath)) {
     fs.unlinkSync(targetPath);
   }
   const escaped = targetPath.replace(/'/g, "''");
-  sqlite.exec(`VACUUM INTO '${escaped}'`);
-
-  const checkDb = new Database(targetPath, { readonly: true });
   try {
-    const integrity = checkDb.pragma("integrity_check") as Array<{ integrity_check: string }>;
-    const integrityOk = integrity.length === 1 && integrity[0]?.integrity_check === "ok";
-    const fkErrors = checkDb.pragma("foreign_key_check") as unknown[];
-    const stat = fs.statSync(targetPath);
-    if (!integrityOk || fkErrors.length > 0) {
-      throw new Error(
-        `Backup-Prüfung fehlgeschlagen: integrity=${JSON.stringify(integrity)}, fkErrors=${fkErrors.length}`,
-      );
+    sqlite.exec(`VACUUM INTO '${escaped}'`);
+    try {
+      fs.chmodSync(targetPath, 0o600);
+    } catch {
+      // Dateisysteme ohne POSIX-Chmod tolerieren
     }
-    return {
-      backupPath: targetPath,
-      sizeBytes: stat.size,
-      integrityOk,
-      foreignKeyErrors: fkErrors.length,
-    };
-  } finally {
-    checkDb.close();
+
+    const checkDb = new Database(targetPath, { readonly: true });
+    try {
+      const integrity = checkDb.pragma("integrity_check") as Array<{ integrity_check: string }>;
+      const integrityOk = integrity.length === 1 && integrity[0]?.integrity_check === "ok";
+      const fkErrors = checkDb.pragma("foreign_key_check") as unknown[];
+      const stat = fs.statSync(targetPath);
+      if (!integrityOk || fkErrors.length > 0) {
+        throw new Error(
+          `Backup-Prüfung fehlgeschlagen: integrity=${JSON.stringify(integrity)}, fkErrors=${fkErrors.length}`,
+        );
+      }
+
+      if (options?.maxBackups && options.maxBackups > 0) {
+        const all = fs
+          .readdirSync(dir)
+          .filter((f) => f.endsWith(".sqlite"))
+          .map((f) => {
+            const p = path.join(dir, f);
+            return { p, mtime: fs.statSync(p).mtimeMs };
+          })
+          .sort((a, b) => b.mtime - a.mtime);
+        for (const stale of all.slice(options.maxBackups)) {
+          if (stale.p !== targetPath) {
+            try {
+              fs.unlinkSync(stale.p);
+            } catch {
+              // Ignorieren
+            }
+          }
+        }
+      }
+
+      return {
+        backupPath: targetPath,
+        sizeBytes: stat.size,
+        integrityOk,
+        foreignKeyErrors: fkErrors.length,
+      };
+    } finally {
+      checkDb.close();
+    }
+  } catch (err) {
+    if (fs.existsSync(targetPath)) {
+      try {
+        fs.unlinkSync(targetPath);
+      } catch {
+        // Ignorieren
+      }
+    }
+    throw err;
   }
 }
 
-/** Wiederherstellung eines VACUUM-INTO-Backups an einen Zielpfad inkl. Verifikation. */
+/**
+ * Wiederherstellung eines VACUUM-INTO-Backups an einen Zielpfad inkl. Verifikation.
+ * Verweigert das Überschreiben, solange ein anderer Prozess/eine offene Verbindung die Zieldatenbank hält.
+ */
 export function restoreVerifiedBackup(
   backupPath: string,
   targetDbPath: string,
@@ -658,15 +779,50 @@ export function restoreVerifiedBackup(
     if (!(integrity.length === 1 && integrity[0]?.integrity_check === "ok")) {
       throw new Error("Quelldatei der Wiederherstellung ist nicht integer.");
     }
+    const fkErrors = src.pragma("foreign_key_check") as unknown[];
+    if (fkErrors.length > 0) {
+      throw new Error(`Quelldatei hat ${fkErrors.length} Fremdschlüsselfehler.`);
+    }
   } finally {
     src.close();
   }
+
+  // Sperrprüfung gegen Überschreiben einer laufenden Datenbank
+  if (fs.existsSync(targetDbPath)) {
+    let probe: Database.Database | null = null;
+    try {
+      probe = new Database(targetDbPath, { timeout: 50 });
+      probe.pragma("busy_timeout = 50");
+      // Exklusive Sperre + vollständiger Checkpoint schlagen bei aktiver fremder Verbindung fehl
+      probe.exec("BEGIN EXCLUSIVE");
+      probe.exec("ROLLBACK");
+      const walMode = String(probe.pragma("journal_mode", { simple: true })).toLowerCase();
+      if (walMode === "wal") {
+        const cp = probe.pragma("wal_checkpoint(TRUNCATE)") as Array<{ busy?: number }>;
+        if (cp[0]?.busy && cp[0].busy !== 0) {
+          throw new Error("WAL_BUSY");
+        }
+      }
+    } catch {
+      throw new Error(
+        "Wiederherstellung abgebrochen: Zieldatenbank wird aktiv verwendet oder ist gesperrt. Bitte zuerst den Fachwerk-Dienst stoppen.",
+      );
+    } finally {
+      probe?.close();
+    }
+  }
+
   fs.mkdirSync(path.dirname(targetDbPath), { recursive: true });
   for (const suffix of ["", "-wal", "-shm"]) {
     const p = `${targetDbPath}${suffix}`;
     if (fs.existsSync(p)) fs.unlinkSync(p);
   }
   fs.copyFileSync(backupPath, targetDbPath);
+  try {
+    fs.chmodSync(targetDbPath, 0o600);
+  } catch {
+    // Ignorieren
+  }
   const check = openFachwerkDb(targetDbPath);
   try {
     const integrity = check.sqlite.pragma("integrity_check") as Array<{ integrity_check: string }>;

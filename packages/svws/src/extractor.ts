@@ -283,7 +283,7 @@ export async function extrahiereImportPaket(
      FROM K_Lehrer`,
   );
 
-  // Schritt 3: Kapazitäten + Mehr-/Minderleistungen (Gründe bleiben strikt im Extraktor!)
+  // Schritt 3: Kapazitäten + Mehr-/Minderleistungen (Gründe & Einzelstunden bleiben strikt im Extraktor!)
   const absRows = adapter.query<Record<string, unknown>>(
     `SELECT ID, Lehrer_ID, Rechtsverhaeltnis, Beschaeftigungsart, Einsatzstatus, StammschulNr, PflichtstdSoll
      FROM LehrerAbschnittsdaten
@@ -291,13 +291,68 @@ export async function extrahiereImportPaket(
     [abschnitt.id],
   );
   const absByLehrerId = new Map<number, Record<string, unknown>>();
-  const absById = new Map<number, Record<string, unknown>>();
   for (const r of absRows) {
     absByLehrerId.set(asNum(r.Lehrer_ID), r);
-    absById.set(asNum(r.ID), r);
   }
 
-  // Mehr- und Minderleistungen je LehrerAbschnittsdaten.ID summieren (ohne Einzelgründe weiterzugeben)
+  // E2: Relevante Lehrkräfte im gewählten Abschnitt bestimmen (keine Ausgeschiedenen ohne Abschnittsbezug)
+  const relevanteLehrerIds = new Set<number>(absByLehrerId.keys());
+  const addRefLehrer = (rows: Array<{ lid: number | null }>) => {
+    for (const r of rows) {
+      if (r.lid != null) relevanteLehrerIds.add(asNum(r.lid));
+    }
+  };
+  if (tables.has("Kurse")) {
+    addRefLehrer(
+      adapter.query<{ lid: number | null }>(
+        `SELECT DISTINCT Lehrer_ID AS lid FROM Kurse WHERE Schuljahresabschnitts_ID = ? AND Lehrer_ID IS NOT NULL`,
+        [abschnitt.id],
+      ),
+    );
+    if (tables.has("KursLehrer")) {
+      addRefLehrer(
+        adapter.query<{ lid: number | null }>(
+          `SELECT DISTINCT kl.Lehrer_ID AS lid
+           FROM KursLehrer kl JOIN Kurse k ON k.ID = kl.Kurs_ID
+           WHERE k.Schuljahresabschnitts_ID = ? AND kl.Lehrer_ID IS NOT NULL`,
+          [abschnitt.id],
+        ),
+      );
+    }
+  }
+  if (tables.has("KlassenLehrer")) {
+    addRefLehrer(
+      adapter.query<{ lid: number | null }>(
+        `SELECT DISTINCT kl.Lehrer_ID AS lid
+         FROM KlassenLehrer kl JOIN Klassen k ON k.ID = kl.Klassen_ID
+         WHERE k.Schuljahresabschnitts_ID = ? AND kl.Lehrer_ID IS NOT NULL`,
+        [abschnitt.id],
+      ),
+    );
+  }
+  const ldColsPre = adapter.getTableColumns("SchuelerLeistungsdaten");
+  addRefLehrer(
+    adapter.query<{ lid: number | null }>(
+      `SELECT DISTINCT ld.Fachlehrer_ID AS lid
+       FROM SchuelerLeistungsdaten ld
+       JOIN SchuelerLernabschnittsdaten sla ON sla.ID = ld.Abschnitt_ID
+       WHERE sla.Schuljahresabschnitts_ID = ? AND ld.Kurs_ID IS NULL AND ld.Fachlehrer_ID IS NOT NULL`,
+      [abschnitt.id],
+    ),
+  );
+  if (ldColsPre.has("Zusatzkraft_ID")) {
+    addRefLehrer(
+      adapter.query<{ lid: number | null }>(
+        `SELECT DISTINCT ld.Zusatzkraft_ID AS lid
+         FROM SchuelerLeistungsdaten ld
+         JOIN SchuelerLernabschnittsdaten sla ON sla.ID = ld.Abschnitt_ID
+         WHERE sla.Schuljahresabschnitts_ID = ? AND ld.Kurs_ID IS NULL AND ld.Zusatzkraft_ID IS NOT NULL`,
+        [abschnitt.id],
+      ),
+    );
+  }
+
+  // Mehr- und Minderleistungen je LehrerAbschnittsdaten.ID summieren (E1: keine Einzelgründe/-stunden im Paket!)
   const deltaByAbsId = new Map<
     number,
     { umfangAdd: number; umfangSub: number; erm: number; abw: number; mehr: number }
@@ -311,6 +366,7 @@ export async function extrahiereImportPaket(
     return cur;
   };
 
+  let minderPruefAnzahl = 0;
   if (tables.has("LehrerEntlastung")) {
     const entRows = adapter.query<{ Abschnitt_ID: number; EntlastungsgrundKrz: string | null; EntlastungStd: number | null }>(
       `SELECT e.Abschnitt_ID, e.EntlastungsgrundKrz, e.EntlastungStd
@@ -327,15 +383,19 @@ export async function extrahiereImportPaket(
       else if (mapped.ziel === "abwesenheit") d.abw += std;
       else if (mapped.ziel === "umfang_sub") d.umfangSub += std;
       if (mapped.prueflisteHinweis) {
-        warnungen.push({
-          kategorie: "zu_entscheiden",
-          code: "MINDERLEISTUNG_PRUEFEN",
-          text: `Minderleistungs-Schlüssel ${r.EntlastungsgrundKrz ?? "?"} (${std / 100} Std.) im Folgehalbjahr prüfen (Einzelgrund nicht im Paket).`,
-        });
+        minderPruefAnzahl += 1;
       }
     }
   }
+  if (minderPruefAnzahl > 0) {
+    warnungen.push({
+      kategorie: "zu_entscheiden",
+      code: "MINDERLEISTUNG_PRUEFEN",
+      text: `${minderPruefAnzahl} Minderleistungs-Einträge erfordern im Folgehalbjahr eine Prüfung (Einzelgründe und Einzelstunden sind aus Datenschutzgründen nicht im Paket enthalten).`,
+    });
+  }
 
+  let mehrPruefAnzahl = 0;
   if (tables.has("LehrerMehrleistung")) {
     const mehrRows = adapter.query<{ Abschnitt_ID: number; MehrleistungsgrundKrz: string | null; MehrleistungStd: number | null }>(
       `SELECT m.Abschnitt_ID, m.MehrleistungsgrundKrz, m.MehrleistungStd
@@ -351,13 +411,16 @@ export async function extrahiereImportPaket(
       if (mapped.ziel === "mehrleistung") d.mehr += std;
       else if (mapped.ziel === "umfang_add") d.umfangAdd += std;
       if (mapped.prueflisteHinweis) {
-        warnungen.push({
-          kategorie: "zu_entscheiden",
-          code: "MEHRLEISTUNG_PRUEFEN",
-          text: `Mehrleistungs-Schlüssel ${r.MehrleistungsgrundKrz ?? "?"} (${std / 100} Std.) manuell prüfen (kein Doppelausgleich bei Epochen).`,
-        });
+        mehrPruefAnzahl += 1;
       }
     }
+  }
+  if (mehrPruefAnzahl > 0) {
+    warnungen.push({
+      kategorie: "zu_entscheiden",
+      code: "MEHRLEISTUNG_PRUEFEN",
+      text: `${mehrPruefAnzahl} Mehrleistungs-Einträge erfordern eine manuelle Prüfung (kein Doppelausgleich bei Epochen; Einzelgründe und Einzelstunden nicht im Paket).`,
+    });
   }
 
   const personen: Array<z.infer<typeof ImportPersonSchema>> = [];
@@ -367,6 +430,7 @@ export async function extrahiereImportPaket(
 
   for (const r of lehrerRows) {
     const id = asNum(r.ID);
+    if (!relevanteLehrerIds.has(id)) continue;
     const krz = asStr(r.Kuerzel).trim();
     if (!krz) continue;
     if (kuerzelSeen.has(krz)) {
@@ -415,10 +479,17 @@ export async function extrahiereImportPaket(
         beschaeftigungsart: asNullableStr(abs.Beschaeftigungsart),
         svws_pflicht_soll_ch: pflicht,
       });
+    } else {
+      warnungen.push({
+        kategorie: "zu_entscheiden",
+        code: "LEHRKRAFT_OHNE_ABSCHNITTSDATEN",
+        text: `Lehrkraft ${krz} ist im Abschnitt eingesetzt, hat aber keine LehrerAbschnittsdaten im SVWS.`,
+        bezug: krz,
+      });
     }
   }
 
-  // Schritt 4: Formale Lehrbefähigungen
+  // Schritt 4: Formale Lehrbefähigungen (E6: explizite Stufen aus Lehramt ohne Überberechtigung)
   const qualifikationen: Array<z.infer<typeof ImportQualifikationSchema>> = [];
   if (tables.has("LehrerPersonaldatenLehramt") && tables.has("LehrerPersonaldatenLehramtLehrbefaehigung")) {
     const qualRows = adapter.query<{
@@ -433,12 +504,28 @@ export async function extrahiereImportPaket(
        WHERE lb.Lehrbefaehigung_Katalog_ID IS NOT NULL`,
     );
     const seenQ = new Set<string>();
+    const lehramtHinweisSeen = new Set<string>();
+    const krzById = new Map<number, string>(personen.map((p) => [p.svws_id, p.kuerzel]));
     for (const q of qualRows) {
       if (!activeLehrerIds.has(q.Lehrer_ID) || q.Lehrbefaehigung_Katalog_ID === null) continue;
       const entry = lookupLehrbefaehigung(q.Lehrbefaehigung_Katalog_ID);
       if (!entry) continue;
       const { art } = mapAnerkennung(q.LehrbefaehigungAnerkennung_Katalog_ID);
-      for (const stufe of stufenAusLehramt(q.Lehramt_Katalog_ID)) {
+      const laInfo = stufenAusLehramt(q.Lehramt_Katalog_ID);
+      if (laInfo.hinweis) {
+        const hKey = `${q.Lehrer_ID}:${q.Lehramt_Katalog_ID ?? "NULL"}`;
+        if (!lehramtHinweisSeen.has(hKey)) {
+          lehramtHinweisSeen.add(hKey);
+          const krz = krzById.get(q.Lehrer_ID) ?? `#${q.Lehrer_ID}`;
+          warnungen.push({
+            kategorie: "zu_entscheiden",
+            code: "LEHRAMT_STUFEN_PRUEFEN",
+            text: `Lehramt von ${krz} (${laInfo.bezeichnung ?? "ohne Angabe"}) lässt keine eindeutige Sek-I/Sek-II-Stufenzuordnung zu – Qualifikationen bitte prüfen.`,
+            bezug: krz,
+          });
+        }
+      }
+      for (const stufe of laInfo.stufen) {
         const key = `${q.Lehrer_ID}:${entry.kuerzel}:${stufe}:${art}`;
         if (seenQ.has(key)) continue;
         seenQ.add(key);
@@ -762,9 +849,45 @@ export async function extrahiereImportPaket(
     }
   }
 
-  let kvIndex = 0;
+  // E7 & E8: Deterministische Schlüssel ohne Laufindex, Scheinbedarf-Erkennung, Überlappungs- & Kopplungshinweis
+  const kvByKlFachKart = new Map<string, KvGruppe[]>();
   for (const grp of kvMap.values()) {
-    kvIndex += 1;
+    const gKey = `${grp.klassenId}:${grp.fachId}:${grp.kursart}`;
+    const list = kvByKlFachKart.get(gKey) ?? [];
+    list.push(grp);
+    kvByKlFachKart.set(gKey, list);
+  }
+
+  // Überlappende Schülergruppen pro (Klasse, Fach, Kursart) prüfen
+  for (const list of kvByKlFachKart.values()) {
+    const mitLehrer = list.filter((g) => g.fachlehrerId !== null);
+    for (let i = 0; i < mitLehrer.length; i++) {
+      for (let j = i + 1; j < mitLehrer.length; j++) {
+        const a = mitLehrer[i]!;
+        const b = mitLehrer[j]!;
+        let overlap = 0;
+        for (const sid of a.schuelerIds) {
+          if (b.schuelerIds.has(sid)) overlap += 1;
+        }
+        if (overlap > 0) {
+          const klInfo = klasseById.get(a.klassenId);
+          const fachInfo = fachById.get(a.fachId);
+          warnungen.push({
+            kategorie: "im_svws_berichtigen",
+            code: "UEBERLAPPENDE_SCHUELERGRUPPEN",
+            text: `Überlappende Schülergruppen (${overlap} gemeinsame Einträge) in ${klInfo?.kuerzel ?? a.klassenId} / ${fachInfo?.fachKrz ?? a.fachId}.`,
+            bezug: `${klInfo?.kuerzel ?? a.klassenId}-${fachInfo?.fachKrz ?? a.fachId}`,
+          });
+        }
+      }
+    }
+  }
+
+  // Kopplungsverdacht: dieselbe Lehrkraft im selben Jahrgang+Fach über >= 2 Klassen mit Teilgruppen
+  const kopplungMap = new Map<string, { klassen: string[]; susSumme: number; fachKrz: string; jg: string }>();
+  const sortedKvEntries = [...kvMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+
+  for (const [, grp] of sortedKvEntries) {
     const klInfo = klasseById.get(grp.klassenId);
     const fachInfo = fachById.get(grp.fachId);
     if (!klInfo || !fachInfo) continue;
@@ -774,7 +897,13 @@ export async function extrahiereImportPaket(
     const { modus, uneinheitlich } = berechneModus(grp.wochenstunden);
     const wstdCh = toCentihours(modus);
 
-    if (uneinheitlich) {
+    const siblings = kvByKlFachKart.get(`${grp.klassenId}:${grp.fachId}:${grp.kursart}`) ?? [];
+    const hatUnterrichteteSchwester = siblings.some(
+      (s) => s.fachlehrerId !== null && activeLehrerIds.has(s.fachlehrerId),
+    );
+    const istScheingruppeOhneBedarf = grp.fachlehrerId === null && hatUnterrichteteSchwester;
+
+    if (uneinheitlich && !istScheingruppeOhneBedarf) {
       warnungen.push({
         kategorie: "im_svws_berichtigen",
         code: "UNEINHEITLICHE_WOCHENSTUNDEN",
@@ -782,7 +911,7 @@ export async function extrahiereImportPaket(
         bezug: `${klInfo.kuerzel}-${fachInfo.fachKrz}`,
       });
     }
-    if (modus === 0) {
+    if (modus === 0 && !istScheingruppeOhneBedarf) {
       warnungen.push({
         kategorie: "im_svws_berichtigen",
         code: "FEHLENDE_WOCHENSTUNDEN",
@@ -805,6 +934,27 @@ export async function extrahiereImportPaket(
         doppelbesetzung: false,
       });
       addLehrerSum(grp.fachlehrerId, wstdCh);
+
+      const klGesamtSus = susKlasseMap.get(grp.klassenId) ?? 0;
+      if (klGesamtSus > 0 && grp.schuelerIds.size < klGesamtSus * 0.7) {
+        const kKey = `${jgKrz}:${grp.fachId}:${grp.fachlehrerId}`;
+        const cur = kopplungMap.get(kKey) ?? {
+          klassen: [],
+          susSumme: 0,
+          fachKrz: fachInfo.fachKrz,
+          jg: jgKrz,
+        };
+        cur.klassen.push(klInfo.kuerzel);
+        cur.susSumme += grp.schuelerIds.size;
+        kopplungMap.set(kKey, cur);
+      }
+    } else if (istScheingruppeOhneBedarf) {
+      warnungen.push({
+        kategorie: "im_svws_berichtigen",
+        code: "TEILGRUPPE_OHNE_LEHRKRAFT",
+        text: `Teilgruppe ohne Fachlehrkraft in ${klInfo.kuerzel} / ${fachInfo.fachKrz} (${grp.schuelerIds.size} Sch.) neben bestehendem Unterricht – kein zusätzlicher Bedarf angesetzt.`,
+        bezug: `${klInfo.kuerzel}-${fachInfo.fachKrz}`,
+      });
     } else {
       warnungen.push({
         kategorie: "im_svws_berichtigen",
@@ -827,23 +977,36 @@ export async function extrahiereImportPaket(
       addLehrerSum(zid, zCh);
     }
 
-    lerngruppen.push({
-      svws_key: `KV_${grp.klassenId}_${grp.fachId}_${kvIndex}`,
+    const lgItem: z.infer<typeof ImportLerngruppeSchema> = {
+      svws_key: `KV_${grp.klassenId}_${grp.fachId}_${grp.kursart}_${grp.fachlehrerId ?? "OHNE"}`,
       fach_statistik_krz: fachInfo.statKrz,
       fach_krz: fachInfo.fachKrz,
       stufe,
       jahrgang: jgKrz,
       bezeichnung: klInfo.kuerzel,
       kursart: grp.kursart === "PUK" ? "Klassenverband" : grp.kursart,
-      wochenstunden_ch: wstdCh,
+      wochenstunden_ch: istScheingruppeOhneBedarf ? 0 : wstdCh,
       schuelerzahl: grp.schuelerIds.size,
       gilt_in: "beide",
       kooperation: "nein",
       schiene: null,
       svws_kurzbez: null,
       klassen_kuerzel: klInfo.kuerzel,
+      ...(istScheingruppeOhneBedarf ? { scheingruppe_ohne_bedarf: true } : {}),
       zuteilungen,
-    });
+    };
+    lerngruppen.push(lgItem);
+  }
+
+  for (const kInfo of kopplungMap.values()) {
+    if (kInfo.klassen.length >= 2 && kInfo.susSumme <= 34) {
+      warnungen.push({
+        kategorie: "zu_entscheiden",
+        code: "KOPPLUNGSVERDACHT",
+        text: `Möglicher gekoppelter Unterricht in Jg. ${kInfo.jg} / ${kInfo.fachKrz} über Klassen ${kInfo.klassen.join(", ")} (${kInfo.susSumme} Sch.) – im SVWS ggf. als Kurs prüfen.`,
+        bezug: `${kInfo.jg}-${kInfo.fachKrz}`,
+      });
+    }
   }
 
   // Schritt 8: Anrechnungen & Schulfunktionen

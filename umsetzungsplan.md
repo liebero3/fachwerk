@@ -102,16 +102,14 @@ Entscheidung des Auftraggebers (17. Dezember 2026) für den schulnahen Eigenbetr
 
 ```text
 packages/
-  schema/    # Drizzle-Schema, SQL-Migrationen, Zod-Schemas (Single Source of Truth)
+  schema/    # Drizzle-Schema, versionierte SQL-Migrationen, Zod-Schemas (Single Source of Truth)
   fach/      # Reine, deterministische Fachlogik über einem Planabzug (6 Abfragen, Ganzkurs-Korridor, UV-Abgleich, Delta-Varianten)
-  svws/      # SVWS-Extraktor-Kern (Treiber-Interface für node:sqlite & SQLite-WASM), Importpaket-Vertrag v1, Diagnosemodus
+  svws/      # SVWS-Extraktor-Kern (Treiber-Interface für node:sqlite & SQLite-WASM), amtliche NRW-ASD-Tabellen (asd.ts), Diagnosemodus
   export/    # GVP-Profile, UV-Druckblätter, Übergabeliste, Excel-Vorlage/-Rücklauf, optional GPU002.txt
 apps/
   kern/      # Next.js-Kernanwendung im Verwaltungsnetz (kein Zugriff auf rohe SVWS-SQLite-Dateien)
-  extraktor/ # Dünne CLI- und Browser-WASM-Hülle um packages/svws
+  extraktor/ # Eigenständige CLI (node:sqlite) und separates Offline-HTML/WASM-Bundle (web/) um packages/svws
   portal/    # Ausgelagerter OIDC-Eingabeteil für Lehrkräfte (ab Stufe 4)
-third_party/
-  svws-kataloge/  # Mitgelieferte BSD-3-ASD-Kataloge inkl. Lizenzdatei
 ```
 
 ---
@@ -138,7 +136,7 @@ Damit Import, Rückkontrolle und Exporte (Übergabeliste, `GPU002.txt`) ohne Fre
 | `fach_extern` | PK `(quelle, svws_fach_krz)`, FK `fach_id`, `statistik_krz` | `n:1`-Zuordnung mehrerer SVWS-Fachkürzel (z. B. `F6`, `F0`) auf ein Fachwerk-Fach `fach_id` für Import und Exporte. |
 | `klasse_extern` | PK `(plan_id, klassen_kuerzel)`, `jahrgang`, `svws_klasse_id`, `vklasse_kuerzel` | Exaktes `Klassen.Klasse` für Übergabeliste, `GPU002.txt`, Klassenleitungen und `vorgaenger_id`. |
 | `lerngruppe` (Ergänzung) | `svws_kurzbez` (optional), `klassen_kuerzel` (optional) | Exaktes `Kurse.KurzBez` für Kurse bzw. Klassenbezug für Klassenverband. |
-| `qualifikation_extern` | PK `(quelle, katalog_id)`, FK `qualifikation_id` | Auflösung der SVWS-ASD-Lehrbefähigungs-Katalog-IDs (mitgelieferter BSD-3-Katalog). |
+| `qualifikation_extern` | PK `(quelle, katalog_id)`, FK `qualifikation_id` | Auflösung der amtlichen NRW-ASD-Lehrbefähigungs-Katalog-IDs (`packages/svws/src/asd.ts`). |
 
 ### 4.3 Betriebs-, Vorgangs- und Steuerungstabellen
 
@@ -217,7 +215,7 @@ Entscheidung des Auftraggebers (17. Dezember 2026) für eine **duale Lizenzstruk
 
 1. **Konzept, Texte und Dokumentation (`*.md`, Diagramme):** bleiben unter **CC BY 4.0** (`LICENSE`).
 2. **Programmcode (Kern, Extraktor, Eingabeteil sowie ab Stufe 0 auch `musterschule/erzeuge_musterschule.py`):** steht unter **EUPL-1.2** (*European Union Public Licence*, offizielle deutsche Fassung, Copyleft auch im Netzbetrieb; die vollständige `LICENSE-CODE`-Datei wird zum Start von Stufe 0 hinterlegt).
-3. **Mitgelieferte SVWS-ASD-Kataloge (Fächer, Lehrbefähigungen, Anrechnungs-/Mehr-/Minderleistungs-Schlüssel):** Stammen aus dem SVWS-NRW-Projekt und stehen dort unter **BSD-3-Clause** (am Quelltext geprüft). BSD-3-Clause lässt sich problemlos in ein EUPL-1.2-Projekt einbinden; die Kataloge werden sauber getrennt in `third_party/svws-kataloge/` samt vollständiger BSD-3-Lizenzdatei und Copyright-Hinweis des Ministeriums abgelegt. *(Hinweis: Ein direktes Übernehmen von EUPL-1.2-Code zurück in das BSD-3-SVWS-Repository wäre wegen des Copylefts nur über eine gesonderte Lizenzierung der Urheber möglich.)*
+3. **Amtliche NRW-ASD-Schlüssel (`packages/svws/src/asd.ts`):** Amtliche Schlüsselwerke der Schulstatistik NRW (§ 5 UrhG) werden kompakt als eigene Zuordnungstabellen im Paket `packages/svws` gepflegt, ohne Drittanbieter-Katalogdateien mitzuführen.
 
 ---
 
@@ -225,11 +223,11 @@ Entscheidung des Auftraggebers (17. Dezember 2026) für eine **duale Lizenzstruk
 
 Die technischen und fachlichen Grundentscheidungen vor Stufe 0 sind damit getroffen:
 
-- [x] **Code-Lizenz:** **EUPL-1.2** (Texte weiterhin CC BY 4.0, SVWS-Kataloge BSD-3-Clause).
+- [x] **Code-Lizenz:** **EUPL-1.2** (Texte weiterhin CC BY 4.0, amtliche NRW-ASD-Schlüssel nach § 5 UrhG).
 - [x] **Technik-Stack:** **Next.js (App Router) + React + TypeScript + Tailwind CSS + Drizzle ORM + SQLite + Better Auth (lokal TOTP + OIDC) + Zod + Vitest** als `npm`-Workspaces-Monorepo; lokaler Extraktor über austauschbaren Treiber (`node:sqlite` CLI **und** Browser-SQLite-WASM).
 - [x] **Modell & Stufen:** `zuteilung` mit `gilt_ab`/`gilt_bis`, Platzhalter-Lehrkräfte, Delta-Varianten am Schuljahr, UV-Ebenen als Überlagerung, dünner Durchstich in Stufe 0, **Unterrichtsverteilung (Stufe 2) vor Aufgaben & GVP (Stufe 3)**, Teilung von Block D in **D1** (parallel zu Stufe 0) und **D2**.
 - [x] **Ziel-Betriebsmodell:** **H2 (schulnaher Eigenbetrieb)**, offen für H1.
-- [x] **Stufe 0 (dünner Durchstich & Fundament) umgesetzt und abgenommen (17.12.2026):** Monorepo, `LICENSE-CODE` (EUPL-1.2), Drizzle-Schema + SQLite-Pragmas/`VACUUM INTO`-Backup/Restore, alle 6 Hauptentwurf-Abfragen in Vitest, SVWS-Extraktor (`node:sqlite` CLI + SQLite-WASM Browser + anonymer Diagnosemodus, geprüft an synthetischer Fixture und offizieller SVWS-Gymnasiums-Testdatenbank), Next.js-Kern mit Better Auth + TOTP, Import-Assistent, *Kollegiumsliste*, *Fachbilanz Ist*, Offline-SVG und H2-Container-Test (`--network none`).
+- [ ] **Stufe 0 (dünner Durchstich & Fundament) – umgesetzt im Branch `stufe-0`, Abnahme per Pull Request ausstehend:** Monorepo, `LICENSE-CODE` (EUPL-1.2), Drizzle-Schema + versionierte Migrationen + SQLite-Pragmas/`VACUUM INTO`-Backup/Restore, alle 6 Hauptentwurf-Abfragen in Vitest, eigenständiger SVWS-Extraktor (`node:sqlite` CLI + getrenntes Offline-HTML/WASM-Bundle + anonymer Diagnosemodus), Next.js-Kern ohne SQLite-WASM mit Better Auth + verpflichtender TOTP-2FA, Import-Assistent mit Post-Write-Summenprobe, *Kollegiumsliste*, *Fachbilanz Ist*, Offline-SVG und Non-Root-Container.
 - [ ] **Nächster Auftrag (Stufe 1):** Ausbau auf Lagebild, Erststart-Stundentafel aus Ist, Mehrjahresvorschau mit Ganzkurs-Korridor und Delta-Varianten (parallel dazu Klärung D1 für einen späteren Echt-Probelauf).
 
 Unabhängig von Stufe 0 bleiben für den späteren Echtbetrieb auf der Agenda (`ROADMAP.md`, Block D):

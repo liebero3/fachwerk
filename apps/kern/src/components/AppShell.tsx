@@ -1,5 +1,6 @@
 "use client";
 
+import { Suspense } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
@@ -11,20 +12,18 @@ export interface ShellPlanOption {
   bezeichnung: string;
 }
 
-export function AppShell({
+function AppShellHeader({
   schuleName,
   uebungsdatenAktiv,
   userName,
   plaene,
   aktiverPlanId,
-  children,
 }: {
   schuleName: string;
   uebungsdatenAktiv: boolean;
   userName: string;
   plaene: ShellPlanOption[];
   aktiverPlanId: string | null;
-  children: React.ReactNode;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -57,7 +56,7 @@ export function AppShell({
   ];
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <>
       {uebungsdatenAktiv && (
         <div
           role="status"
@@ -142,7 +141,36 @@ export function AppShell({
           </div>
         </div>
       </header>
+    </>
+  );
+}
 
+export function AppShell({
+  schuleName,
+  uebungsdatenAktiv,
+  userName,
+  plaene,
+  aktiverPlanId,
+  children,
+}: {
+  schuleName: string;
+  uebungsdatenAktiv: boolean;
+  userName: string;
+  plaene: ShellPlanOption[];
+  aktiverPlanId: string | null;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="min-h-screen flex flex-col">
+      <Suspense fallback={<div className="h-14 border-b border-slate-200 bg-white" />}>
+        <AppShellHeader
+          schuleName={schuleName}
+          uebungsdatenAktiv={uebungsdatenAktiv}
+          userName={userName}
+          plaene={plaene}
+          aktiverPlanId={aktiverPlanId}
+        />
+      </Suspense>
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6">{children}</main>
     </div>
   );
