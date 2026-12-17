@@ -1,5 +1,10 @@
 import Link from "next/link";
-import { berechneLagebild, berechneUvWorkspace, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import {
+  berechneAufgabenGvpWorkspace,
+  berechneLagebild,
+  berechneUvWorkspace,
+  ladePlanAbzugAusDb,
+} from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
@@ -49,6 +54,7 @@ export default async function LagebildPage({
   const ctx = loesePlanKontext(abzug, sp.plan, sp.variante);
   const heute = new Date().toISOString().slice(0, 10);
   const lagebild = berechneLagebild(abzug, ctx.planId, heute, ctx.zuteilungenOverride, ctx.varianteId);
+  const gvpWs = ctx.planId ? berechneAufgabenGvpWorkspace(abzug, ctx.planId, heute) : null;
   const lauf = jahreslaufHinweis(ctx.plan?.halbjahr);
 
   // Aktiver UV-Fortschritt (UI/UX-Konzept 4.1 Punkt 3): aktiver Planungs-Stand oder erster Planungs-Stand
@@ -124,6 +130,12 @@ export default async function LagebildPage({
               className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
             >
               Fächer & Vorschau
+            </Link>
+            <Link
+              href={`/aufgaben${suffix}`}
+              className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Aufgaben & GVP
             </Link>
             <Link
               href={`/kollegium${suffix}`}
@@ -370,7 +382,11 @@ export default async function LagebildPage({
                         ? "Abgang"
                         : f.kategorie === "wechsel_im_halbjahr"
                           ? "Wechsel HJ"
-                          : "Nachweis";
+                          : f.kategorie === "wahlamt"
+                            ? "Wahlamt"
+                            : f.kategorie === "besetzungsvorgang"
+                              ? "Vorgang"
+                              : "Nachweis";
                   return (
                     <li key={f.id} className="py-2.5">
                       <Link
@@ -397,14 +413,64 @@ export default async function LagebildPage({
             )}
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-white p-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-                3. Fachampel – Ausnahmen zuerst ({auffaelligeFaecher.length} auffällig)
-              </h2>
-              <Link href={`/faecher${suffix}`} className="text-xs font-medium text-blue-700 hover:underline">
-                Alle Fächer & Vorschau →
-              </Link>
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
+                  3. Fachampel & kritische Aufgaben ({auffaelligeFaecher.length} Fächer auffällig)
+                </h2>
+                <Link href={`/faecher${suffix}`} className="text-xs font-medium text-blue-700 hover:underline">
+                  Alle Fächer →
+                </Link>
+              </div>
+              {gvpWs && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
+                  <Link
+                    href={`/aufgaben?plan=${encodeURIComponent(ctx.plan.plan_id)}&filter=unbesetzt`}
+                    className={`rounded px-2 py-1 font-medium ${
+                      gvpWs.zaehler.unbesetzt > 0
+                        ? "bg-red-100 text-red-900 hover:bg-red-200"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    Unbesetzt: {gvpWs.zaehler.unbesetzt}
+                  </Link>
+                  <Link
+                    href={`/aufgaben?plan=${encodeURIComponent(ctx.plan.plan_id)}&filter=allein`}
+                    className="rounded bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
+                  >
+                    Allein besetzt: {gvpWs.zaehler.allein_besetzt}
+                  </Link>
+                  <Link
+                    href={`/aufgaben?plan=${encodeURIComponent(ctx.plan.plan_id)}&filter=ohne_vertretung`}
+                    className={`rounded px-2 py-1 font-medium ${
+                      gvpWs.zaehler.ohne_vertretung > 0
+                        ? "bg-amber-100 text-amber-950 hover:bg-amber-200"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    Ohne Vertretung: {gvpWs.zaehler.ohne_vertretung}
+                  </Link>
+                  <Link
+                    href={`/aufgaben?plan=${encodeURIComponent(ctx.plan.plan_id)}&filter=ohne_zweite_qual`}
+                    className={`rounded px-2 py-1 font-medium ${
+                      gvpWs.zaehler.ohne_zweite_qualifizierte_person > 0
+                        ? "bg-amber-100 text-amber-950 hover:bg-amber-200"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    Ohne 2. qual. Person: {gvpWs.zaehler.ohne_zweite_qualifizierte_person}
+                  </Link>
+                  {gvpWs.zaehler.schulprogramm_ungedeckt > 0 && (
+                    <Link
+                      href={`/aufgaben?plan=${encodeURIComponent(ctx.plan.plan_id)}&tab=schulprogramm`}
+                      className="rounded bg-red-100 px-2 py-1 font-medium text-red-900 hover:bg-red-200"
+                    >
+                      SP ungedeckt: {gvpWs.zaehler.schulprogramm_ungedeckt}
+                    </Link>
+                  )}
+                </div>
+              )}
             </div>
             {auffaelligeFaecher.length === 0 ? (
               <p className="mt-3 text-sm text-emerald-800">

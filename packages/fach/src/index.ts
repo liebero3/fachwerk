@@ -7,3 +7,6 @@ export * from "./stufe1b.ts";
 export * from "./stufe2-uv.ts";
 export * from "./stufe2-export.ts";
 export * from "./stufe2-excel.ts";
+export * from "./stufe3-gvp.ts";
+export * from "./stufe3-sekretariat.ts";
+export * from "./stufe3-kollegium.ts";

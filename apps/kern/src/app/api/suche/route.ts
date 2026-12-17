@@ -77,9 +77,8 @@ export async function GET(req: Request) {
         .filter((e) => e.plan_id === ctx.planId && e.aufgabe_id === a.aufgabe_id)
         .map((e) => personById.get(e.person_id))
         .filter((p): p is NonNullable<typeof p> => Boolean(p));
-      const targetHref = traeger[0]
-        ? `/kollegium/${encodeURIComponent(traeger[0].person_id)}${suffix}`
-        : `/kollegium${suffix}`;
+      const aufgQs = new URLSearchParams(qs);
+      aufgQs.set("aufgabe", a.aufgabe_id);
       treffer.push({
         typ: "aufgabe",
         titel: a.bezeichnung,
@@ -87,7 +86,7 @@ export async function GET(req: Request) {
           traeger.length > 0
             ? `Aufgabe · Träger: ${traeger.map((p) => p.kuerzel).join(", ")}`
             : `Aufgabe · ${a.gvp_bereich ?? a.art}`,
-        href: targetHref,
+        href: `/aufgaben?${aufgQs.toString()}`,
       });
       if (treffer.length >= 18) break;
     }

@@ -647,11 +647,10 @@ export function berechneLagebild(
     {
       nummer: 5,
       titel: "Aufgabenkatalog & GVP aufbauen",
-      beschreibung: "Geschäftsverteilungsplan und rechtliche Prüfliste folgen als eigener Arbeitsraum in Stufe 3.",
+      beschreibung: "Rechtliche Prüfliste durchgehen, bestehenden GVP per Tabellen-Einfügen übernehmen und ausgeben.",
       erledigt: hatSonderaufgaben,
-      href: `/kollegium${planQuery}`,
-      aktion_label: "Ausblick Stufe 3",
-      spaetere_stufe: true,
+      href: `/aufgaben${planQuery}`,
+      aktion_label: hatSonderaufgaben ? "Aufgaben & GVP öffnen" : "Aufgabenkatalog aufbauen",
     },
   ];
 
@@ -758,6 +757,7 @@ export function berechneLagebild(
     }
   }
 
+  const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const aktivePersonIds = new Set(kollegium.map((z) => z.person_id));
   for (const pq of abzug.person_qualifikationen) {
     if (!pq.gueltig_bis || !aktivePersonIds.has(pq.person_id)) continue;
@@ -772,7 +772,44 @@ export function berechneLagebild(
       dringlichkeit: pq.gueltig_bis <= inSechsMonaten ? "hoch" : "info",
       titel: `Nachweis läuft ab: ${q.bezeichnung} (${p.kuerzel})`,
       detail: `Gültig bis ${pq.gueltig_bis} · Nachweis: ${pq.nachweis}`,
-      href: `/kollegium/${encodeURIComponent(p.person_id)}${planQuery}`,
+      href: `/sekretariat${planQuery}`,
+    });
+  }
+
+  for (const e of abzug.einsaetze) {
+    if (e.plan_id !== plan.plan_id || !e.endet_am || e.endet_am > inZwoelfMonaten) continue;
+    const a = aufgabeById.get(e.aufgabe_id);
+    const p = personById.get(e.person_id);
+    if (!a || !p || a.art === "Unterricht" || a.aktiv === false) continue;
+    const aufgQs = new URLSearchParams(planQuery.replace(/^\?/, ""));
+    aufgQs.set("aufgabe", a.aufgabe_id);
+    fristen.push({
+      id: `wahl_${e.einsatz_id}`,
+      datum: e.endet_am,
+      kategorie: "wahlamt",
+      dringlichkeit: e.endet_am <= inSechsMonaten ? "hoch" : "mittel",
+      titel: `${(a.besetzung_durch ?? "").toLowerCase().includes("wahl") ? "Wahlamt endet" : "Aufgabe befristet"}: ${a.bezeichnung} (${p.kuerzel})`,
+      detail: `Rolle: ${e.rolle} · endet am ${e.endet_am}`,
+      href: `/aufgaben?${aufgQs.toString()}`,
+    });
+  }
+
+  for (const bv of abzug.besetzungsvorgaenge ?? []) {
+    if (bv.plan_id !== plan.plan_id) continue;
+    const termin = bv.uebergabe_bis ?? bv.besetzt_ab ?? bv.ausschreibung_am;
+    if (!termin || termin > inZwoelfMonaten) continue;
+    const a = aufgabeById.get(bv.aufgabe_id);
+    if (!a || a.aktiv === false) continue;
+    const aufgQs = new URLSearchParams(planQuery.replace(/^\?/, ""));
+    aufgQs.set("aufgabe", a.aufgabe_id);
+    fristen.push({
+      id: `bv_${bv.vorgang_id}`,
+      datum: termin,
+      kategorie: "besetzungsvorgang",
+      dringlichkeit: termin <= inSechsMonaten ? "hoch" : "mittel",
+      titel: `${bv.status === "in_ausschreibung" ? "Ausschreibung" : "Übergabe"}: ${a.bezeichnung}`,
+      detail: bv.notiz ?? `Termin ${termin}`,
+      href: `/aufgaben?${aufgQs.toString()}`,
     });
   }
 

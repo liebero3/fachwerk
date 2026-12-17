@@ -646,6 +646,30 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    name: "004_stufe3_svws_berichtigung",
+    run: (sqlite) => {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS "svws_berichtigung" (
+          "berichtigung_id" TEXT PRIMARY KEY NOT NULL,
+          "plan_id" TEXT REFERENCES "planstand"("plan_id") ON DELETE CASCADE,
+          "schluessel" TEXT NOT NULL,
+          "code" TEXT NOT NULL,
+          "text_inhalt" TEXT NOT NULL,
+          "bezug" TEXT,
+          "quelle" TEXT NOT NULL DEFAULT 'SVWS-Import',
+          "status" TEXT NOT NULL DEFAULT 'offen',
+          "erstellt_am" TEXT NOT NULL,
+          "erledigt_am" TEXT,
+          "erledigt_von" TEXT,
+          "notiz" TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "ux_svws_berichtigung_plan_schluessel"
+          ON "svws_berichtigung" ("plan_id", "schluessel");
+      `);
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1]!.version;
