@@ -1,5 +1,15 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
+import { Fachfehler } from "@fachwerk/fach";
+
+/** Wandelt Fachfehler sauber in HTTP-Antworten um und verbirgt rohe DB-/Systemfehler (P2-5). */
+export function fachErrorResponse(err: unknown, fallbackMessage: string): NextResponse {
+  if (err instanceof Fachfehler) {
+    return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+  }
+  console.error("[fachwerk-api]", err);
+  return NextResponse.json({ error: fallbackMessage }, { status: 500 });
+}
 
 export const MAX_IMPORT_BODY_BYTES = 20 * 1024 * 1024; // 20 MiB
 

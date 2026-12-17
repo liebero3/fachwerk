@@ -12,6 +12,7 @@
     "dev": "npm -w @fachwerk/kern run dev",
     "build": "npm -w @fachwerk/schema run build && npm -w @fachwerk/fach run build && npm -w @fachwerk/svws run build && npm -w @fachwerk/extraktor run build && npm -w @fachwerk/kern run build",
     "test": "vitest run",
+    "test:e2e": "node scripts/e2e-sicherheit.mjs",
     "typecheck": "npm -w @fachwerk/schema run typecheck && npm -w @fachwerk/fach run typecheck && npm -w @fachwerk/svws run typecheck && npm -w @fachwerk/extraktor run typecheck && npm -w @fachwerk/kern run typecheck",
     "extraktor": "node --experimental-strip-types apps/extraktor/src/cli.ts"
   },

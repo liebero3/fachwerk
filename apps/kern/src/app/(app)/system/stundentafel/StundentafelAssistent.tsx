@@ -3,7 +3,10 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatHours, toCentihours } from "@fachwerk/schema/client";
-import type { StundentafelVorschlagZeile } from "@fachwerk/fach";
+import type {
+  StundentafelBedarfsVorschauZeile,
+  StundentafelVorschlagZeile,
+} from "@fachwerk/fach";
 
 interface EditableRow extends StundentafelVorschlagZeile {
   stundenText: string;
@@ -12,16 +15,22 @@ interface EditableRow extends StundentafelVorschlagZeile {
 
 export function StundentafelAssistent({
   planId,
+  planArt,
   gueltigAbDefault,
   vorschlaege,
+  bedarfsVorschau,
 }: {
   planId: string;
+  planArt: string;
   gueltigAbDefault: string;
   vorschlaege: StundentafelVorschlagZeile[];
+  bedarfsVorschau: StundentafelBedarfsVorschauZeile[];
 }) {
   const router = useRouter();
+  const istPlanung = planArt === "Planung";
   const [gueltigAb, setGueltigAb] = useState(gueltigAbDefault);
-  const [bedarfAktualisieren, setBedarfAktualisieren] = useState(true);
+  // P0-2: Bedarfs-Aktualisierung standardmäßig AUS; auf gültig/abgeschlossen gesperrt!
+  const [bedarfAktualisieren, setBedarfAktualisieren] = useState(false);
   const [nurUneinheitlich, setNurUneinheitlich] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,11 +91,16 @@ export function StundentafelAssistent({
         body: JSON.stringify({
           plan_id: planId,
           gueltig_ab: gueltigAb,
-          bedarf_aktualisieren: bedarfAktualisieren,
+          bedarf_aktualisieren: istPlanung && bedarfAktualisieren,
           eintraege,
         }),
       });
-      const data = (await res.json()) as { ok?: boolean; gespeichert?: number; bedarfe_aktualisiert?: number; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        gespeichert?: number;
+        bedarfe_aktualisiert?: number;
+        error?: string;
+      };
       if (!res.ok) {
         setError(data.error || "Speichern fehlgeschlagen.");
         return;
@@ -94,8 +108,8 @@ export function StundentafelAssistent({
       setSuccess(
         `${data.gespeichert} Stundentafel-Einträge gespeichert` +
           (data.bedarfe_aktualisiert
-            ? ` und ${data.bedarfe_aktualisiert} Sek-I-Fachbedarfe aus dem Jahrgangsgerüst neu berechnet.`
-            : "."),
+            ? ` und ${data.bedarfe_aktualisiert} veränderte Sek-I-Fachbedarfe (inkl. Partner-HJ) neu berechnet.`
+            : " (bestehende Sollbedarfe blieben unverändert)."),
       );
       router.refresh();
     } catch {
@@ -119,15 +133,22 @@ export function StundentafelAssistent({
             />
           </label>
 
-          <label className="flex items-center gap-2 text-xs text-slate-700">
-            <input
-              type="checkbox"
-              checked={bedarfAktualisieren}
-              onChange={(e) => setBedarfAktualisieren(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            Sek-I-Sollbedarf im Planstand {planId} aus Stundentafel × Züge aktualisieren
-          </label>
+          {istPlanung ? (
+            <label className="flex items-center gap-2 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={bedarfAktualisieren}
+                onChange={(e) => setBedarfAktualisieren(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Veränderte Sek-I-Sollbedarfe im Jahrespaar {planId} nachrechnen (inkl. WP/Förder-Anteil)
+            </label>
+          ) : (
+            <span className="text-xs text-slate-500">
+              Planstand ist „{planArt}“: Nur die Stundentafel wird gespeichert, bestehende Sollbedarfe bleiben
+              geschützt.
+            </span>
+          )}
 
           {uneinheitlichCount > 0 && (
             <label className="flex items-center gap-2 text-xs text-amber-900">
@@ -151,6 +172,49 @@ export function StundentafelAssistent({
           {saving ? "Speichere…" : `Stundentafel übernehmen (${rows.filter((r) => r.uebernehmen).length})`}
         </button>
       </div>
+
+      {/* Vorher/Nachher-Vorschau bei aktiver Bedarfs-Aktualisierung im Planungsstand (P0-2) */}
+      {istPlanung && bedarfAktualisieren && bedarfsVorschau.length > 0 && (
+        <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-4 space-y-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-blue-900">
+            Vorschau Bedarfs-Neuberechnung (Basis- & Partner-Halbjahr, unveränderte Zeilen bleiben unangetastet)
+          </h2>
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-blue-200 text-left text-xs bg-white rounded border border-blue-200">
+              <thead className="bg-blue-50 text-blue-950">
+                <tr>
+                  <th className="px-2.5 py-1.5">Halbjahr</th>
+                  <th className="px-2.5 py-1.5">Fach</th>
+                  <th className="px-2.5 py-1.5 text-right">Soll vorher</th>
+                  <th className="px-2.5 py-1.5 text-right">Stundentafel</th>
+                  <th className="px-2.5 py-1.5 text-right">WP / Förder</th>
+                  <th className="px-2.5 py-1.5 text-right">Soll nachher</th>
+                  <th className="px-2.5 py-1.5 text-right">Delta</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {bedarfsVorschau.map((b) => (
+                  <tr key={`${b.plan_id}-${b.aufgabe_id}`} className={b.delta_ch !== 0 ? "bg-amber-50/50" : ""}>
+                    <td className="px-2.5 py-1.5 font-mono">{b.halbjahr}</td>
+                    <td className="px-2.5 py-1.5 font-medium text-slate-900">
+                      {b.fach_kuerzel} {b.fach_bezeichnung}
+                    </td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">{formatHours(b.soll_vorher_ch)}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">{formatHours(b.stundentafel_anteil_ch)}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">{formatHours(b.rest_anteil_ch)}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono font-semibold">{formatHours(b.soll_nachher_ch)}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">
+                      <span className={b.delta_ch !== 0 ? "font-semibold text-amber-900" : "text-slate-400"}>
+                        {formatHours(b.delta_ch, true)}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900">

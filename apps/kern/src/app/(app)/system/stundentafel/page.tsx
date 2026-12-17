@@ -1,5 +1,9 @@
 import Link from "next/link";
-import { ladePlanAbzugAusDb, leiteStundentafelAusIstAb } from "@fachwerk/fach";
+import {
+  berechneStundentafelBedarfsVorschau,
+  ladePlanAbzugAusDb,
+  leiteStundentafelAusIstAb,
+} from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -36,9 +40,28 @@ export default async function StundentafelPage({
   }
 
   const vorschlaege = leiteStundentafelAusIstAb(abzug, ctx.plan.plan_id);
+  const bedarfsVorschau =
+    ctx.plan.art === "Planung"
+      ? berechneStundentafelBedarfsVorschau(
+          abzug,
+          ctx.plan.plan_id,
+          ctx.plan.gilt_ab,
+          vorschlaege.map((v) => ({
+            aufgabe_id: v.aufgabe_id,
+            jahrgang: v.jahrgang,
+            wochenstunden_ch: v.vorgeschlagen_ch,
+            halbjahre: v.halbjahre,
+          })),
+        )
+      : [];
 
   return (
     <section className="space-y-4">
+      {ctx.kontextHinweis && (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+          {ctx.kontextHinweis}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">
@@ -46,8 +69,8 @@ export default async function StundentafelPage({
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             Häufigste Wochenstunden je Fach und Sek-I-Jahrgang aus dem Klassenverband des Planstands{" "}
-            <strong>{ctx.plan.halbjahr}</strong> ({vorschlaege.length} Vorschläge). Alle Werte lassen sich
-            vor der Übernahme anpassen.
+            <strong>{ctx.plan.halbjahr}</strong> ({ctx.plan.art}, {vorschlaege.length} Vorschläge). Alle
+            Werte lassen sich vor der Übernahme anpassen.
           </p>
         </div>
         <Link
@@ -66,8 +89,10 @@ export default async function StundentafelPage({
       ) : (
         <StundentafelAssistent
           planId={ctx.plan.plan_id}
+          planArt={ctx.plan.art}
           gueltigAbDefault={ctx.plan.gilt_ab}
           vorschlaege={vorschlaege}
+          bedarfsVorschau={bedarfsVorschau}
         />
       )}
     </section>

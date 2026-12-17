@@ -72,6 +72,11 @@ export default async function PersonenblattPage({
 
   return (
     <section className="space-y-4">
+      {ctx.kontextHinweis && (
+        <div role="status" className="no-print rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+          {ctx.kontextHinweis}
+        </div>
+      )}
       <div className="no-print flex items-center justify-between gap-2">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">
@@ -91,6 +96,8 @@ export default async function PersonenblattPage({
         blatt={blatt}
         abgangsvorschau={abgangsvorschau}
         schuleName={abzug.schule_einstellung?.schulname ?? "Fachwerk"}
+        uebungsdatenAktiv={abzug.schule_einstellung?.uebungsdaten_aktiv ?? false}
+        varianteBezeichnung={ctx.variante?.bezeichnung ?? null}
         druckDatum={heute}
         schreibgeschuetzt={ctx.plan.art === "abgeschlossen" || Boolean(ctx.variante)}
       />

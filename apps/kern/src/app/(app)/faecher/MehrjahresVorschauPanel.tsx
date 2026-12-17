@@ -125,12 +125,26 @@ export function MehrjahresVorschauPanel({
         </div>
       </div>
 
-      {daten.szenario.beschreibung && (
-        <p className="text-xs text-slate-600 px-1">
-          <strong>Szenario:</strong> {daten.szenario.beschreibung} (Richtgrößen: GK max.{" "}
-          {daten.szenario.kurs_max_gk}, LK max. {daten.szenario.kurs_max_lk} SuS)
-        </p>
-      )}
+      <div className="space-y-1.5 px-1 text-xs text-slate-600">
+        <div>
+          <strong>Bezugsgröße:</strong> Halbjahres-Sicht <strong>{daten.bezugs_halbjahr}</strong> (Basis{" "}
+          {daten.basis_plan_id}
+          {daten.berechnet_fuer_variante ? ` · Variante „${daten.berechnet_fuer_variante}“` : ""}) ·{" "}
+          {daten.szenario.beschreibung ? `${daten.szenario.beschreibung} · ` : ""}Richtgrößen: GK max.{" "}
+          {daten.szenario.kurs_max_gk}, LK max. {daten.szenario.kurs_max_lk} SuS.
+          {(daten.jahre[0]?.kap_platzhalter_ch ?? 0) > 0 && (
+            <span className="ml-2 rounded bg-purple-100 px-1.5 py-0.5 font-medium text-purple-900">
+              Platzhalter-Stellen ({formatHours(daten.jahre[0]!.kap_platzhalter_ch)} Std.) getrennt ausgewiesen
+            </span>
+          )}
+        </div>
+        {daten.annahmen_hinweise.length > 0 && (
+          <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
+            <strong>Annahmen & Rückfälle in dieser Berechnung:</strong>{" "}
+            {daten.annahmen_hinweise.join(" · ")}
+          </div>
+        )}
+      </div>
 
       {/* Offline-SVG-Verlaufsdiagramm */}
       <div className="rounded-lg border border-slate-200 bg-white p-4">

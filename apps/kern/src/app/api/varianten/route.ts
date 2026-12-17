@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { erstelleDeltaVariante } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, readLimitedBody } from "@/lib/http";
+import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
 import { requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -46,9 +46,6 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ ok: true, ...res }, { status: 201 });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Variante konnte nicht erstellt werden." },
-      { status: 400 },
-    );
+    return fachErrorResponse(err, "Variante konnte nicht erstellt werden.");
   }
 }

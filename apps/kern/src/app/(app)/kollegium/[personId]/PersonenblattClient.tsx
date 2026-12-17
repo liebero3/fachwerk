@@ -23,12 +23,16 @@ export function PersonenblattClient({
   blatt,
   abgangsvorschau,
   schuleName,
+  uebungsdatenAktiv,
+  varianteBezeichnung,
   druckDatum,
   schreibgeschuetzt,
 }: {
   blatt: PersonenblattDaten;
   abgangsvorschau: AbgangsvorschauData;
   schuleName: string;
+  uebungsdatenAktiv: boolean;
+  varianteBezeichnung: string | null;
   druckDatum: string;
   schreibgeschuetzt: boolean;
 }) {
@@ -77,8 +81,20 @@ export function PersonenblattClient({
 
   return (
     <div className="space-y-6">
-      {/* Druckkopf (nur im Ausdruck sichtbar) */}
+      {/* Druckkopf (nur im Ausdruck sichtbar, P2-3: inkl. Entwurf-/Varianten- & Übungsdaten-Hinweis) */}
       <div className="hidden print-only border-b-2 border-slate-900 pb-3 mb-4">
+        {uebungsdatenAktiv && (
+          <div className="mb-2 border border-slate-900 px-2 py-1 text-center text-xs font-bold uppercase tracking-wider">
+            ÜBUNGS- / TESTDATEN ({schuleName}) – KEIN PRODUKTIVBESTAND
+          </div>
+        )}
+        {(blatt.planstand.art === "Planung" || varianteBezeichnung) && (
+          <div className="mb-2 border border-dashed border-slate-700 px-2 py-1 text-center text-xs font-bold uppercase tracking-wider">
+            {varianteBezeichnung
+              ? `ENTWURF – ARBEITSVARIANTE „${varianteBezeichnung}“ (ZÄHLT NOCH NICHT)`
+              : "ENTWURF – PLANUNGSSTAND (NOCH NICHT GÜLTIG)"}
+          </div>
+        )}
         <div className="flex items-baseline justify-between">
           <div className="text-lg font-bold">
             Personenblatt (Schutzklasse 1 – Tatsachenteil zur stillen Kontrolle)
@@ -88,8 +104,8 @@ export function PersonenblattClient({
           </div>
         </div>
         <div className="mt-1 text-sm">
-          Planstand: <strong>{blatt.planstand.halbjahr}</strong> ({blatt.planstand.gilt_ab} bis{" "}
-          {blatt.planstand.gilt_bis})
+          Planstand: <strong>{blatt.planstand.halbjahr}</strong> ({blatt.planstand.art},{" "}
+          {blatt.planstand.gilt_ab} bis {blatt.planstand.gilt_bis})
         </div>
       </div>
 
@@ -398,21 +414,30 @@ export function PersonenblattClient({
                 <tr>
                   <th className="px-2 py-1.5">Fach / Gruppe</th>
                   <th className="px-2 py-1.5">Stufe</th>
-                  <th className="px-2 py-1.5">Zeitraum</th>
+                  <th className="px-2 py-1.5">Zeitraum / Status</th>
                   <th className="px-2 py-1.5">Qualifikation</th>
                   <th className="px-2 py-1.5 text-right">Deputat</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {blatt.unterricht.map((u) => (
-                  <tr key={`${u.lerngruppe_id}-${u.ebene}-${u.gilt_ab}`}>
+                  <tr
+                    key={`${u.lerngruppe_id}-${u.ebene}-${u.gilt_ab}`}
+                    className={!u.wirksam_zum_beginn ? "no-print bg-slate-50/80 text-slate-500" : ""}
+                  >
                     <td className="px-2 py-1.5 font-medium text-slate-900">
                       {u.fach_kuerzel} · {u.bezeichnung}
                       {u.doppelbesetzung && <span className="ml-1 text-slate-500">(Doppelbes.)</span>}
+                      {!u.wirksam_zum_beginn && (
+                        <span className="ml-1.5 rounded bg-slate-200 px-1 py-0.5 text-[10px] font-medium text-slate-700">
+                          {u.gilt_ab > blatt.planstand.gilt_ab ? `ab ${u.gilt_ab}` : `verdrängt (${u.ebene})`}
+                        </span>
+                      )}
                     </td>
                     <td className="px-2 py-1.5 text-slate-600">{u.stufe}</td>
                     <td className="px-2 py-1.5 font-mono text-slate-600">
                       {u.gilt_ab}–{u.gilt_bis}
+                      <div className="no-print font-sans text-[10px] text-slate-400">{u.ebene}</div>
                     </td>
                     <td className="px-2 py-1.5">
                       <span

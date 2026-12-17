@@ -4,6 +4,17 @@ import path from "node:path";
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: path.resolve(import.meta.dirname, "../.."),
+  outputFileTracingExcludes: {
+    "/**": [
+      "apps/kern/data/**",
+      "apps/kern/backups/**",
+      "musterschule/**",
+      "../../musterschule/**",
+      "**/*.sqlite",
+      "**/*.sqlite-wal",
+      "**/*.sqlite-shm",
+    ],
+  },
   serverExternalPackages: ["better-sqlite3"],
   transpilePackages: ["@fachwerk/schema", "@fachwerk/fach"],
   async headers() {

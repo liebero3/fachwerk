@@ -1,4 +1,5 @@
 import type { Centihours } from "@fachwerk/schema";
+import { addDaysIso, Fachfehler } from "./validierung.ts";
 import type {
   FachbilanzZeile,
   KollegiumZeile,
@@ -393,15 +394,42 @@ export function berechneAbgangsvorschau(abzug: PlanAbzug, planId: string, person
 }
 
 /**
- * Abfrage 4 (Hauptentwurf): Wendet eine Delta-Variante auf einen Basisplan an und vergleicht Fächer & Salden.
+ * Kürzt eine Zuteilung zeitlich um ein herausgeschnittenes Intervall [cutAb, cutBis] (Split-Semantik).
+ * Gibt 0, 1 oder 2 verbleibende Rest-Segmente zurück.
+ */
+function schneideZeitraumAus(
+  z: ZuteilungRec,
+  cutAb: string,
+  cutBis: string,
+): ZuteilungRec[] {
+  if (!cutAb || !cutBis) return [];
+  // Keine Überlappung -> unverändert behalten
+  if (z.gilt_bis < cutAb || z.gilt_ab > cutBis) {
+    return [z];
+  }
+  const rest: ZuteilungRec[] = [];
+  if (z.gilt_ab < cutAb) {
+    rest.push({ ...z, gilt_bis: addDaysIso(cutAb, -1) });
+  }
+  if (z.gilt_bis > cutBis) {
+    rest.push({ ...z, gilt_ab: addDaysIso(cutBis, 1) });
+  }
+  return rest;
+}
+
+/**
+ * Abfrage 4 (Hauptentwurf): Wendet eine Delta-Variante auf einen Basisplan an.
+ * Gemeinsame einzige Quelle für Variantenvergleich UND atomare Varianten-Übernahme (P0-1).
  */
 export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): ZuteilungRec[] {
-  const deltas = abzug.variante_aenderungen.filter((v) => v.variante_plan_id === variantePlanId);
+  const deltas = abzug.variante_aenderungen
+    .filter((v) => v.variante_plan_id === variantePlanId)
+    .sort((a, b) => a.aenderung_id.localeCompare(b.aenderung_id));
   let kopie = abzug.zuteilungen.map((z) => ({ ...z }));
 
   for (const d of deltas) {
     if (d.ziel_tabelle !== "zuteilung") {
-      throw new Error(`Nicht unterstützte Zieltabelle in variante_aenderung: ${d.ziel_tabelle}`);
+      throw new Fachfehler(`Nicht unterstützte Zieltabelle in variante_aenderung: ${d.ziel_tabelle}`, 400);
     }
     const payload = JSON.parse(d.payload_json) as {
       lerngruppe_id: string;
@@ -418,13 +446,23 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
     };
 
     if (d.aktion === "delete") {
-      kopie = kopie.filter((z) => {
-        if (z.lerngruppe_id !== payload.lerngruppe_id) return true;
-        if (z.person_id !== payload.person_id) return true;
-        if (payload.ebene && z.ebene !== payload.ebene) return true;
-        if (payload.gilt_ab && z.gilt_ab !== payload.gilt_ab) return true;
-        return false;
-      });
+      const next: ZuteilungRec[] = [];
+      for (const z of kopie) {
+        const matchBase =
+          z.lerngruppe_id === payload.lerngruppe_id &&
+          z.person_id === payload.person_id &&
+          (!payload.ebene || z.ebene === payload.ebene);
+        if (!matchBase) {
+          next.push(z);
+          continue;
+        }
+        if (payload.gilt_ab && payload.gilt_bis) {
+          next.push(...schneideZeitraumAus(z, payload.gilt_ab, payload.gilt_bis));
+        } else if (payload.gilt_ab && z.gilt_ab !== payload.gilt_ab) {
+          next.push(z);
+        }
+      }
+      kopie = next;
       continue;
     }
 
@@ -436,13 +474,33 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
 
     if (d.aktion === "set") {
       const zielPerson = payload.ersetzt_person_id ?? payload.person_id;
-      kopie = kopie.filter((z) => {
-        if (z.lerngruppe_id !== payload.lerngruppe_id) return true;
-        if (z.person_id === zielPerson && (!giltAb || z.gilt_ab === giltAb)) return false;
-        if (z.person_id === payload.person_id && z.ebene === ebene && z.gilt_ab === giltAb) return false;
-        return true;
-      });
-      kopie.push({
+      const next: ZuteilungRec[] = [];
+      for (const z of kopie) {
+        if (z.lerngruppe_id !== payload.lerngruppe_id) {
+          next.push(z);
+          continue;
+        }
+        // Bestehende Zuteilung der ersetzten Person zeitlich split-sicher kürzen (erhält Partner-HJ!)
+        if (z.person_id === zielPerson) {
+          if (giltAb && giltBis) {
+            next.push(...schneideZeitraumAus(z, giltAb, giltBis));
+          } else if (giltAb && z.gilt_ab !== giltAb) {
+            next.push(z);
+          }
+          continue;
+        }
+        // Überlappende Zuteilung derselben Zielperson auf gleicher Ebene ebenfalls split-sicher kürzen
+        if (z.person_id === payload.person_id && z.ebene === ebene) {
+          if (giltAb && giltBis) {
+            next.push(...schneideZeitraumAus(z, giltAb, giltBis));
+          } else if (giltAb && z.gilt_ab !== giltAb) {
+            next.push(z);
+          }
+          continue;
+        }
+        next.push(z);
+      }
+      next.push({
         lerngruppe_id: payload.lerngruppe_id,
         person_id: payload.person_id,
         ebene,
@@ -452,20 +510,28 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
         deputat_stunden_ch: depCh,
         doppelbesetzung: Boolean(payload.doppelbesetzung),
       });
+      kopie = next;
       continue;
     }
 
     if (d.aktion === "insert") {
-      kopie = kopie.filter(
-        (z) =>
-          !(
-            z.lerngruppe_id === payload.lerngruppe_id &&
-            z.person_id === payload.person_id &&
-            z.ebene === ebene &&
-            z.gilt_ab === giltAb
-          ),
-      );
-      kopie.push({
+      const next: ZuteilungRec[] = [];
+      for (const z of kopie) {
+        if (
+          z.lerngruppe_id === payload.lerngruppe_id &&
+          z.person_id === payload.person_id &&
+          z.ebene === ebene
+        ) {
+          if (giltAb && giltBis) {
+            next.push(...schneideZeitraumAus(z, giltAb, giltBis));
+          } else if (giltAb && z.gilt_ab !== giltAb) {
+            next.push(z);
+          }
+          continue;
+        }
+        next.push(z);
+      }
+      next.push({
         lerngruppe_id: payload.lerngruppe_id,
         person_id: payload.person_id,
         ebene,
@@ -475,10 +541,11 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
         deputat_stunden_ch: depCh,
         doppelbesetzung: Boolean(payload.doppelbesetzung),
       });
+      kopie = next;
       continue;
     }
 
-    throw new Error(`Unbekannte Aktion in variante_aenderung: ${d.aktion}`);
+    throw new Fachfehler(`Unbekannte Aktion in variante_aenderung: ${d.aktion}`, 400);
   }
   return kopie;
 }

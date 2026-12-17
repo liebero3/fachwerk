@@ -4,10 +4,11 @@ import {
   aktualisierePersonPlanungsdaten,
   berechneAbgangsvorschau,
   berechnePersonenblatt,
+  istGueltigesIsoDatum,
   ladePlanAbzugAusDb,
 } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, readLimitedBody } from "@/lib/http";
+import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitungApi } from "@/lib/session";
 
@@ -15,7 +16,7 @@ export const dynamic = "force-dynamic";
 
 const isoDateOrNull = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "Datum im Format JJJJ-MM-TT erwartet")
+  .refine(istGueltigesIsoDatum, "Ungültiges Kalenderdatum (erwartet JJJJ-MM-TT, 1990–2100).")
   .nullable();
 
 const personPatchSchema = z.object({
@@ -74,7 +75,6 @@ export async function GET(
           const p = personById.get(id);
           return p ? `${p.kuerzel} (${p.name})` : id;
         }),
-        // Schutzklasse 2 nur ausgeben, wenn Selbstauskunft freigeschaltet
         interessierte: selbstauskunftAktiv ? a.interessierte : [],
         interessierte_labels: selbstauskunftAktiv
           ? a.interessierte.map((id) => {
@@ -113,7 +113,7 @@ export async function PATCH(
   const parsed = personPatchSchema.safeParse(raw);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Ungültige Eingaben.", details: parsed.error.issues.slice(0, 5) },
+      { error: parsed.error.issues[0]?.message || "Ungültige Eingaben." },
       { status: 400 },
     );
   }
@@ -137,9 +137,6 @@ export async function PATCH(
     });
     return NextResponse.json({ ok: true });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Aktualisierung fehlgeschlagen." },
-      { status: 400 },
-    );
+    return fachErrorResponse(err, "Aktualisierung fehlgeschlagen.");
   }
 }
