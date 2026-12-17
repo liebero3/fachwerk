@@ -65,10 +65,6 @@ export async function POST(req: Request) {
       );
     }
 
-    const ts = new Date().toISOString().replace(/[:.]/g, "-");
-    const backupTarget = path.join(getBackupDir(), `vor-musterschule-${ts}.sqlite`);
-    const backup = createVerifiedBackup(conn.sqlite, backupTarget);
-
     let musterPath: string;
     try {
       musterPath = resolveMusterschulePath();
@@ -78,6 +74,10 @@ export async function POST(req: Request) {
         { status: 404 },
       );
     }
+
+    const ts = new Date().toISOString().replace(/[:.]/g, "-");
+    const backupTarget = path.join(getBackupDir(), `vor-musterschule-${ts}.sqlite`);
+    const backup = createVerifiedBackup(conn.sqlite, backupTarget);
 
     const rawMuster = JSON.parse(fs.readFileSync(musterPath, "utf-8")) as Record<string, unknown>;
     const res = importiereMusterschuleJson(conn, rawMuster);
@@ -123,7 +123,12 @@ export async function POST(req: Request) {
       backupDir: getBackupDir(),
       uebungsdaten: Boolean(body.uebungsdaten ?? false),
     });
-    return NextResponse.json({ ok: true, mode: "svws", ...res });
+    return NextResponse.json({
+      ok: true,
+      mode: "svws",
+      ...res,
+      backupPath: res.backupPath ? path.basename(res.backupPath) : null,
+    });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Übernahme fehlgeschlagen (Transaktion zurückgerollt)." },

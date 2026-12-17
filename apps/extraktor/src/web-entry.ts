@@ -18,7 +18,7 @@ function downloadJson(filename: string, obj: unknown) {
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function initOfflineExtraktor() {

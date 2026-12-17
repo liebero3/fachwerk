@@ -665,6 +665,13 @@ export function openFachwerkDb(dbPath: string): FachwerkConnection {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
   const sqlite = new Database(dbPath);
+  if (dbPath !== ":memory:") {
+    try {
+      fs.chmodSync(dbPath, 0o600);
+    } catch {
+      // Dateisysteme ohne POSIX-Chmod tolerieren
+    }
+  }
   sqlite.pragma("foreign_keys = ON");
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("busy_timeout = 5000");
@@ -787,25 +794,26 @@ export function restoreVerifiedBackup(
     src.close();
   }
 
-  // Sperrprüfung gegen Überschreiben einer laufenden Datenbank
+  // Sperrprüfung gegen Überschreiben einer laufenden Datenbank (auch bei völlig untätiger WAL-Verbindung!)
   if (fs.existsSync(targetDbPath)) {
     let probe: Database.Database | null = null;
     try {
       probe = new Database(targetDbPath, { timeout: 50 });
       probe.pragma("busy_timeout = 50");
-      // Exklusive Sperre + vollständiger Checkpoint schlagen bei aktiver fremder Verbindung fehl
-      probe.exec("BEGIN EXCLUSIVE");
-      probe.exec("ROLLBACK");
-      const walMode = String(probe.pragma("journal_mode", { simple: true })).toLowerCase();
-      if (walMode === "wal") {
-        const cp = probe.pragma("wal_checkpoint(TRUNCATE)") as Array<{ busy?: number }>;
-        if (cp[0]?.busy && cp[0].busy !== 0) {
-          throw new Error("WAL_BUSY");
+      // Im WAL-Modus schlägt der Wechsel auf DELETE mit SQLITE_BUSY fehl, solange auch nur eine
+      // andere (selbst untätige) Verbindung die DB noch geöffnet hält.
+      const prevMode = String(probe.pragma("journal_mode", { simple: true })).toLowerCase();
+      if (prevMode === "wal") {
+        const nextMode = String(probe.pragma("journal_mode = DELETE", { simple: true })).toLowerCase();
+        if (nextMode !== "delete") {
+          throw new Error("WAL_IN_USE");
         }
       }
+      probe.exec("BEGIN EXCLUSIVE");
+      probe.exec("ROLLBACK");
     } catch {
       throw new Error(
-        "Wiederherstellung abgebrochen: Zieldatenbank wird aktiv verwendet oder ist gesperrt. Bitte zuerst den Fachwerk-Dienst stoppen.",
+        "Wiederherstellung abgebrochen: Zieldatenbank wird aktiv verwendet oder ist noch geöffnet. Bitte zuerst den Fachwerk-Dienst stoppen.",
       );
     } finally {
       probe?.close();

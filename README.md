@@ -126,4 +126,4 @@ Angaben über Ihre Schule und Ihr Kollegium gehören nicht hierher, denn diese S
 
 - **Konzept, Texte und Dokumentation (`*.md`, Diagramme):** [Creative Commons Namensnennung 4.0 International](https://creativecommons.org/licenses/by/4.0/deed.de) (CC BY 4.0, siehe `LICENSE`).
 - **Programmcode (`packages/`, `apps/`, `scripts/`, `musterschule/erzeuge_musterschule.py`):** **EUPL-1.2** (*European Union Public Licence*, siehe `LICENSE-CODE`).
-- **Amtliche NRW-ASD-Schlüsseltabellen (`packages/svws/src/asd.ts`):** Amtliche Schlüsselwerke der Schulstatistik NRW (§ 5 UrhG). Zitate aus Gesetzen, Verordnungen und Erlassen sind amtliche Texte und von der Lizenz nicht erfasst.
+- **SVWS-Katalogzuordnungen (`packages/svws/src/asd.ts`):** Katalog-IDs und Bezeichnungen abgeleitet aus dem SVWS-Server-Projekt (© Ministerium für Schule und Bildung NRW, **BSD-3-Clause**) auf Basis der ASD-Schlüssel NRW. Zitate aus Gesetzen, Verordnungen und Erlassen sind amtliche Texte und von der Lizenz nicht erfasst.

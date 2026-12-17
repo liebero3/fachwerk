@@ -31,5 +31,7 @@ export function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // /api/import/* prüft Origin, Sitzung, Rolle, 2FA und gestreamtes 20-MiB-Limit direkt in der Route
+  // (vermeidet das 10-MB-Middleware-Body-Limit von Next.js 15).
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/import/).*)"],
 };

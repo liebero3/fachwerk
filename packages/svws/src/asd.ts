@@ -1,6 +1,10 @@
 /**
- * Amtliche NRW-ASD-Schlüsseltabellen (MSB NRW / IT.NRW, § 5 UrhG) für den rein lesenden
- * SVWS-Extraktor. Keine Drittanbieter-Katalogdateien erforderlich.
+ * Katalog-IDs und Zuordnungen für Lehrbefähigungen, Lehrämter und Mehr-/Minderleistungen im
+ * rein lesenden SVWS-Extraktor.
+ *
+ * Katalog-IDs und Bezeichnungen abgeleitet aus dem SVWS-Server-Projekt
+ * (© Ministerium für Schule und Bildung NRW, BSD-3-Clause) auf Basis der amtlichen
+ * Schulstatistik-Schlüssel NRW (ASD).
  */
 
 export interface AsdKatalogEintrag {

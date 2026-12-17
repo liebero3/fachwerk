@@ -1,8 +1,7 @@
 # H2 – Schulnaher Eigenbetrieb im Verwaltungsnetz (lokal an Reverse-Proxy / Caddy auf 127.0.0.1 gebunden)
-# Hinweis: Für strengen Offline-Betrieb im Verwaltungsnetz ohne Internet-Route auf dem Host sorgt die
-# Host-Firewall bzw. ein vorgelagerter Reverse-Proxy (z. B. Caddy mit interner CA).
-# Bei Betrieb hinter einem Reverse-Proxy im selben Compose-Stack kann `ports:` entfernt und
-# `internal: true` im gemeinsamen Proxy-Netz genutzt werden.
+# Hinweis: Benannte Docker-Volumes übernehmen beim Erststart automatisch uid 1000 (node) aus dem Image.
+# Bei Verwendung von Host-Bind-Mounts (./data:/app/data) müssen die Ordner vorab für uid 1000 angelegt
+# sein: mkdir -p data backups && chown 1000:1000 data backups
 services:
   fachwerk-kern:
     build:
@@ -27,8 +26,8 @@ services:
       # FACHWERK_OIDC_CLIENT_ID: "fachwerk-kern"
       # FACHWERK_OIDC_CLIENT_SECRET: "..."
     volumes:
-      - ./data:/app/data
-      - ./backups:/app/backups
+      - fachwerk_data:/app/data
+      - fachwerk_backups:/app/backups
     networks:
       - fachwerk_lokal
     healthcheck:
@@ -36,6 +35,10 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+
+volumes:
+  fachwerk_data:
+  fachwerk_backups:
 
 networks:
   fachwerk_lokal:

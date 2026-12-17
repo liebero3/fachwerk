@@ -215,7 +215,7 @@ Entscheidung des Auftraggebers (17. Dezember 2026) für eine **duale Lizenzstruk
 
 1. **Konzept, Texte und Dokumentation (`*.md`, Diagramme):** bleiben unter **CC BY 4.0** (`LICENSE`).
 2. **Programmcode (Kern, Extraktor, Eingabeteil sowie ab Stufe 0 auch `musterschule/erzeuge_musterschule.py`):** steht unter **EUPL-1.2** (*European Union Public Licence*, offizielle deutsche Fassung, Copyleft auch im Netzbetrieb; die vollständige `LICENSE-CODE`-Datei wird zum Start von Stufe 0 hinterlegt).
-3. **Amtliche NRW-ASD-Schlüssel (`packages/svws/src/asd.ts`):** Amtliche Schlüsselwerke der Schulstatistik NRW (§ 5 UrhG) werden kompakt als eigene Zuordnungstabellen im Paket `packages/svws` gepflegt, ohne Drittanbieter-Katalogdateien mitzuführen.
+3. **SVWS-Katalogzuordnungen (`packages/svws/src/asd.ts`):** Die kompakten Zuordnungstabellen (Katalog-IDs und Bezeichnungen) sind aus dem SVWS-Server-Projekt abgeleitet (© Ministerium für Schule und Bildung NRW, **BSD-3-Clause**) und mit entsprechender Namensnennung eingebunden. BSD-3-Clause ist mit EUPL-1.2 vereinbar.
 
 ---
 
@@ -223,7 +223,7 @@ Entscheidung des Auftraggebers (17. Dezember 2026) für eine **duale Lizenzstruk
 
 Die technischen und fachlichen Grundentscheidungen vor Stufe 0 sind damit getroffen:
 
-- [x] **Code-Lizenz:** **EUPL-1.2** (Texte weiterhin CC BY 4.0, amtliche NRW-ASD-Schlüssel nach § 5 UrhG).
+- [x] **Code-Lizenz:** **EUPL-1.2** (Texte weiterhin CC BY 4.0, SVWS-Katalogzuordnungen BSD-3-Clause mit Namensnennung).
 - [x] **Technik-Stack:** **Next.js (App Router) + React + TypeScript + Tailwind CSS + Drizzle ORM + SQLite + Better Auth (lokal TOTP + OIDC) + Zod + Vitest** als `npm`-Workspaces-Monorepo; lokaler Extraktor über austauschbaren Treiber (`node:sqlite` CLI **und** Browser-SQLite-WASM).
 - [x] **Modell & Stufen:** `zuteilung` mit `gilt_ab`/`gilt_bis`, Platzhalter-Lehrkräfte, Delta-Varianten am Schuljahr, UV-Ebenen als Überlagerung, dünner Durchstich in Stufe 0, **Unterrichtsverteilung (Stufe 2) vor Aufgaben & GVP (Stufe 3)**, Teilung von Block D in **D1** (parallel zu Stufe 0) und **D2**.
 - [x] **Ziel-Betriebsmodell:** **H2 (schulnaher Eigenbetrieb)**, offen für H1.

@@ -2,9 +2,12 @@
 **/node_modules
 **/.next
 **/dist
-data
-backups
-*.sqlite
-*.sqlite3
+**/data
+**/backups
+**/*.sqlite
+**/*.sqlite3
+**/*.sqlite-wal
+**/*.sqlite-shm
+apps/extraktor/web
 .env
 .env.*

@@ -68,10 +68,13 @@ describe("@fachwerk/schema", () => {
       // Dateirechte 0600 prüfen (POSIX)
       expect(fs.statSync(backupPath).mode & 0o777).toBe(0o600);
 
-      // Wiederherstellung auf aktiv gesperrte Datenbank muss abbrechen
+      // Wiederherstellung auf geöffnete, völlig untätige WAL-Datenbank muss abbrechen!
+      expect(() => restoreVerifiedBackup(backupPath, dbPath)).toThrow(/aktiv verwendet|geöffnet/);
+
+      // Auch bei offener Schreibtransaktion muss sie abbrechen
       conn.sqlite.exec("BEGIN IMMEDIATE");
       try {
-        expect(() => restoreVerifiedBackup(backupPath, dbPath)).toThrow(/aktiv verwendet|gesperrt/);
+        expect(() => restoreVerifiedBackup(backupPath, dbPath)).toThrow(/aktiv verwendet|geöffnet/);
       } finally {
         conn.sqlite.exec("ROLLBACK");
       }

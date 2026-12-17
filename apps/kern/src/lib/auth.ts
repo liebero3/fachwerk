@@ -21,7 +21,7 @@ function resolveAuthSecret(): string {
   const isBuildPhase = process.env.NEXT_PHASE === "phase-production-build";
   if (process.env.NODE_ENV === "production" && !isBuildPhase) {
     throw new Error(
-      "BETTER_AUTH_SECRET fehlt oder ist kürzer als 32 Zeichen. Start in Produktion aus Sicherheitsgründen abgebrochen.",
+      "BETTER_AUTH_SECRET fehlt oder ist kürzer als 32 Zeichen. Authentisierung in Produktion aus Sicherheitsgründen verweigert.",
     );
   }
   if (!globalThis.__fachwerkEphemeralSecret) {
