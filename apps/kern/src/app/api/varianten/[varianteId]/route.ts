@@ -2,15 +2,20 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   entferneVarianteDelta,
+  istGueltigesIsoDatum,
   speichereVarianteZuteilungDelta,
   uebernehmeDeltaVariante,
   verwerfeDeltaVariante,
 } from "@fachwerk/fach";
 import { getBackupDir, getKernConnection } from "@/lib/db";
-import { assertSameOrigin, readLimitedBody } from "@/lib/http";
+import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
 import { requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
+
+const isoDate = z
+  .string()
+  .refine(istGueltigesIsoDatum, "Ungültiges Kalenderdatum (erwartet JJJJ-MM-TT, 1990–2100).");
 
 const actionSchema = z.discriminatedUnion("aktion", [
   z.object({
@@ -18,8 +23,8 @@ const actionSchema = z.discriminatedUnion("aktion", [
     lerngruppe_id: z.string().min(1).max(80),
     person_id: z.string().min(1).max(80),
     ersetzt_person_id: z.string().max(80).nullable().optional(),
-    gilt_ab: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-    gilt_bis: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    gilt_ab: isoDate,
+    gilt_bis: isoDate,
     wochenstunden_ch: z.number().int().min(1).max(3000),
     deputat_stunden_ch: z.number().int().min(1).max(3000),
     begruendung: z.string().trim().max(240).nullable().optional(),
@@ -30,6 +35,7 @@ const actionSchema = z.discriminatedUnion("aktion", [
   }),
   z.object({
     aktion: z.literal("uebernehmen"),
+    erwartete_basis_version: z.number().int().min(1).optional(),
   }),
   z.object({
     aktion: z.literal("verwerfen"),
@@ -60,7 +66,7 @@ export async function POST(
   const parsed = actionSchema.safeParse(raw);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Ungültige Eingaben.", details: parsed.error.issues.slice(0, 5) },
+      { error: parsed.error.issues[0]?.message || "Ungültige Eingaben." },
       { status: 400 },
     );
   }
@@ -99,6 +105,7 @@ export async function POST(
         variante_plan_id: varianteId,
         backup_dir: getBackupDir(),
         benutzer_kennung: userKennung,
+        erwartete_basis_version: parsed.data.erwartete_basis_version,
       });
       return NextResponse.json({ ok: true, ...res });
     }
@@ -109,9 +116,6 @@ export async function POST(
     });
     return NextResponse.json({ ok: true, ...res });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Aktion fehlgeschlagen." },
-      { status: 400 },
-    );
+    return fachErrorResponse(err, "Varianten-Aktion fehlgeschlagen.");
   }
 }

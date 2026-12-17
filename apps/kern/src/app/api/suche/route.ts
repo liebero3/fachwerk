@@ -28,7 +28,12 @@ export async function GET(req: Request) {
   if (ctx.varianteId) qs.set("variante", ctx.varianteId);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
 
-  const treffer: Array<{ typ: "person" | "fach" | "aufgabe"; titel: string; untertitel: string; href: string }> = [];
+  const treffer: Array<{
+    typ: "person" | "fach" | "aufgabe" | "lerngruppe";
+    titel: string;
+    untertitel: string;
+    href: string;
+  }> = [];
 
   for (const p of abzug.personen) {
     const full = `${p.kuerzel} ${p.name} ${p.vorname}`.toLowerCase();
@@ -40,7 +45,7 @@ export async function GET(req: Request) {
         href: `/kollegium/${encodeURIComponent(p.person_id)}${suffix}`,
       });
     }
-    if (treffer.length >= 12) break;
+    if (treffer.length >= 8) break;
   }
 
   for (const f of abzug.faecher) {
@@ -56,8 +61,58 @@ export async function GET(req: Request) {
         href: `/faecher?${fQs.toString()}`,
       });
     }
-    if (treffer.length >= 20) break;
+    if (treffer.length >= 13) break;
   }
 
-  return NextResponse.json({ ok: true, treffer: treffer.slice(0, 15) });
+  // P2-12: Aufgaben & Lerngruppen ebenfalls durchsuchen
+  const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
+  const aufgById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
+
+  if (ctx.planId && treffer.length < 18) {
+    for (const a of abzug.aufgaben) {
+      if (a.art === "Unterricht") continue;
+      const full = `${a.bezeichnung} ${a.gvp_bereich ?? ""}`.toLowerCase();
+      if (!full.includes(q)) continue;
+      const traeger = abzug.einsaetze
+        .filter((e) => e.plan_id === ctx.planId && e.aufgabe_id === a.aufgabe_id)
+        .map((e) => personById.get(e.person_id))
+        .filter((p): p is NonNullable<typeof p> => Boolean(p));
+      const targetHref = traeger[0]
+        ? `/kollegium/${encodeURIComponent(traeger[0].person_id)}${suffix}`
+        : `/kollegium${suffix}`;
+      treffer.push({
+        typ: "aufgabe",
+        titel: a.bezeichnung,
+        untertitel:
+          traeger.length > 0
+            ? `Aufgabe · Träger: ${traeger.map((p) => p.kuerzel).join(", ")}`
+            : `Aufgabe · ${a.gvp_bereich ?? a.art}`,
+        href: targetHref,
+      });
+      if (treffer.length >= 18) break;
+    }
+  }
+
+  if (ctx.plan && treffer.length < 22) {
+    for (const lg of abzug.lerngruppen) {
+      const imPaar =
+        lg.plan_id === ctx.plan.plan_id ||
+        (ctx.plan.partner_plan_id !== null && lg.plan_id === ctx.plan.partner_plan_id);
+      if (!imPaar) continue;
+      const aufg = aufgById.get(lg.aufgabe_id);
+      const full = `${lg.bezeichnung} ${lg.jahrgang} ${lg.kursart} ${aufg?.bezeichnung ?? ""}`.toLowerCase();
+      if (!full.includes(q)) continue;
+      const fQs = new URLSearchParams(qs);
+      if (aufg?.fach_id) fQs.set("fach", aufg.fach_id);
+      treffer.push({
+        typ: "lerngruppe",
+        titel: `${lg.bezeichnung} (${aufg?.bezeichnung ?? lg.aufgabe_id})`,
+        untertitel: `Lerngruppe · Jg. ${lg.jahrgang} · ${lg.kursart}`,
+        href: `/faecher?${fQs.toString()}`,
+      });
+      if (treffer.length >= 22) break;
+    }
+  }
+
+  return NextResponse.json({ ok: true, treffer: treffer.slice(0, 18) });
 }

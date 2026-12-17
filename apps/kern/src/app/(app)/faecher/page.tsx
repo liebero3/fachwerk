@@ -71,8 +71,19 @@ export default async function FaecherPage({
     sp.tab === "vorschau" || sp.tab === "ausschreibung" ? sp.tab : "bilanz";
 
   let extraTabContent: React.ReactNode = null;
+  const vorschauOpt = {
+    zuteilungenOverride: ctx.zuteilungenOverride,
+    varianteBezeichnung: ctx.variante?.bezeichnung ?? null,
+  };
   if (selectedFachId && activeTab === "vorschau") {
-    const vorschau = berechneMehrjahresVorschau(abzug, ctx.plan.plan_id, selectedFachId, sp.szenario, 7);
+    const vorschau = berechneMehrjahresVorschau(
+      abzug,
+      ctx.plan.plan_id,
+      selectedFachId,
+      sp.szenario,
+      7,
+      vorschauOpt,
+    );
     if (vorschau) {
       extraTabContent = (
         <MehrjahresVorschauPanel daten={vorschau} planId={ctx.plan.plan_id} varianteId={ctx.varianteId} />
@@ -85,6 +96,7 @@ export default async function FaecherPage({
       selectedFachId,
       sp.szenario,
       3,
+      vorschauOpt,
     );
     if (grundlagen) {
       extraTabContent = (
@@ -95,6 +107,11 @@ export default async function FaecherPage({
 
   return (
     <section className="space-y-4">
+      {ctx.kontextHinweis && (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+          {ctx.kontextHinweis}
+        </div>
+      )}
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Fächer & Vorschau</h1>

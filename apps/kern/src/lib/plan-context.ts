@@ -13,11 +13,13 @@ export interface AktiverPlanKontext {
   variante: PlanstandRec | null;
   varianteId: string | null;
   zuteilungenOverride: ZuteilungRec[] | undefined;
+  kontextHinweis: string | null;
 }
 
 /**
  * Löst ?plan und ?variante konsistent auf.
  * Varianten sind ausschließlich für Planstände mit art === "Planung" zulässig.
+ * Ungültige URL-Parameter werden nicht still ignoriert, sondern über `kontextHinweis` gemeldet (P2-2).
  */
 export function loesePlanKontext(
   abzug: PlanAbzug,
@@ -28,11 +30,20 @@ export function loesePlanKontext(
     .filter((p) => p.art !== "Variante")
     .sort((a, b) => a.halbjahr.localeCompare(b.halbjahr));
 
-  const plan =
-    (requestedPlanId ? hauptPlaene.find((p) => p.plan_id === requestedPlanId) : undefined) ??
-    hauptPlaene.find((p) => p.art === "gültig") ??
-    hauptPlaene[0] ??
-    null;
+  const standardPlan = hauptPlaene.find((p) => p.art === "gültig") ?? hauptPlaene[0] ?? null;
+  const hinweise: string[] = [];
+
+  let plan = standardPlan;
+  if (requestedPlanId) {
+    const gefunden = hauptPlaene.find((p) => p.plan_id === requestedPlanId);
+    if (gefunden) {
+      plan = gefunden;
+    } else if (standardPlan) {
+      hinweise.push(
+        `Angeforderter Planstand „${requestedPlanId}“ existiert nicht – Anzeige erfolgt für ${standardPlan.halbjahr}.`,
+      );
+    }
+  }
 
   if (!plan) {
     return {
@@ -43,6 +54,7 @@ export function loesePlanKontext(
       variante: null,
       varianteId: null,
       zuteilungenOverride: undefined,
+      kontextHinweis: hinweise.length > 0 ? hinweise.join(" ") : null,
     };
   }
 
@@ -53,9 +65,17 @@ export function loesePlanKontext(
           .sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de"))
       : [];
 
-  const variante = requestedVarianteId
-    ? (variantenFuerPlan.find((v) => v.plan_id === requestedVarianteId) ?? null)
-    : null;
+  let variante: PlanstandRec | null = null;
+  if (requestedVarianteId) {
+    const gefVar = variantenFuerPlan.find((v) => v.plan_id === requestedVarianteId) ?? null;
+    if (gefVar) {
+      variante = gefVar;
+    } else {
+      hinweise.push(
+        `Angeforderte Variante „${requestedVarianteId}“ gilt nicht für ${plan.halbjahr} – Anzeige erfolgt für den Hauptplan.`,
+      );
+    }
+  }
 
   const zuteilungenOverride = variante ? wendeDeltaVarianteAn(abzug, variante.plan_id) : undefined;
 
@@ -67,5 +87,6 @@ export function loesePlanKontext(
     variante,
     varianteId: variante?.plan_id ?? null,
     zuteilungenOverride,
+    kontextHinweis: hinweise.length > 0 ? hinweise.join(" ") : null,
   };
 }

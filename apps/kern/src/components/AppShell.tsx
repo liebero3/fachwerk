@@ -21,7 +21,7 @@ export interface ShellVarianteOption {
 }
 
 interface SearchHit {
-  typ: "person" | "fach" | "aufgabe";
+  typ: "person" | "fach" | "aufgabe" | "lerngruppe";
   titel: string;
   untertitel: string;
   href: string;
@@ -57,7 +57,8 @@ function AppShellHeader({
   const searchParams = useSearchParams();
 
   const currentPlan = searchParams.get("plan") || aktiverPlanId || "";
-  const activeMeta = plaene.find((p) => p.plan_id === currentPlan) ?? plaene[0];
+  const standardMeta = plaene.find((p) => p.plan_id === aktiverPlanId) ?? plaene.find((p) => p.art === "gültig") ?? plaene[0];
+  const activeMeta = plaene.find((p) => p.plan_id === currentPlan) ?? standardMeta;
   const effectivePlanId = activeMeta?.plan_id ?? "";
 
   const planVarianten = useMemo(
@@ -455,7 +456,13 @@ function AppShellHeader({
                           <div className="text-xs text-slate-500">{hit.untertitel}</div>
                         </div>
                         <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
-                          {hit.typ === "person" ? "Person" : "Fach"}
+                          {hit.typ === "person"
+                            ? "Person"
+                            : hit.typ === "fach"
+                              ? "Fach"
+                              : hit.typ === "aufgabe"
+                                ? "Aufgabe"
+                                : "Lerngruppe"}
                         </span>
                       </Link>
                     </li>

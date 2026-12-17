@@ -1,16 +1,18 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { speichereStundentafelUndBedarf } from "@fachwerk/fach";
+import { istGueltigesIsoDatum, speichereStundentafelUndBedarf } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, readLimitedBody } from "@/lib/http";
+import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
 import { requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 const stundentafelSchema = z.object({
   plan_id: z.string().min(1).max(64),
-  gueltig_ab: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Datum im Format JJJJ-MM-TT erwartet"),
-  bedarf_aktualisieren: z.boolean().default(true),
+  gueltig_ab: z
+    .string()
+    .refine(istGueltigesIsoDatum, "Ungültiges Kalenderdatum (erwartet JJJJ-MM-TT, 1990–2100)."),
+  bedarf_aktualisieren: z.boolean().default(false),
   eintraege: z
     .array(
       z.object({
@@ -44,7 +46,7 @@ export async function POST(req: Request) {
   const parsed = stundentafelSchema.safeParse(raw);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Eingaben ungültig.", details: parsed.error.issues.slice(0, 5) },
+      { error: parsed.error.issues[0]?.message || "Eingaben ungültig." },
       { status: 400 },
     );
   }
@@ -57,9 +59,6 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ ok: true, ...res });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Speichern fehlgeschlagen." },
-      { status: 400 },
-    );
+    return fachErrorResponse(err, "Speichern der Stundentafel fehlgeschlagen.");
   }
 }

@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { speicherePrognoseszenario } from "@fachwerk/fach";
+import {
+  istGueltigesSchuljahr,
+  loeschePrognoseszenario,
+  speicherePrognoseszenario,
+} from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, readLimitedBody } from "@/lib/http";
+import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
 import { requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +21,9 @@ const szenarioSchema = z.object({
   eingangsprognosen: z
     .array(
       z.object({
-        schuljahr: z.string().regex(/^\d{4}\/\d{2}$/, "Schuljahr im Format JJJJ/JJ erwartet"),
+        schuljahr: z
+          .string()
+          .refine(istGueltigesSchuljahr, "Ungültiges Schuljahr (erwartet z. B. 2027/28)."),
         zuege: z.number().int().min(1).max(15),
         schuelerzahl: z.number().int().min(10).max(500),
         grundlage: z.string().trim().min(1).max(80),
@@ -34,6 +40,10 @@ const szenarioSchema = z.object({
       }),
     )
     .max(20),
+});
+
+const deleteSchema = z.object({
+  szenario_id: z.string().min(1).max(64),
 });
 
 export async function POST(req: Request) {
@@ -56,7 +66,7 @@ export async function POST(req: Request) {
   const parsed = szenarioSchema.safeParse(raw);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Ungültige Szenario-Daten.", details: parsed.error.issues.slice(0, 5) },
+      { error: parsed.error.issues[0]?.message || "Ungültige Szenario-Daten." },
       { status: 400 },
     );
   }
@@ -69,9 +79,40 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ ok: true, ...res });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Szenario konnte nicht gespeichert werden." },
-      { status: 400 },
-    );
+    return fachErrorResponse(err, "Szenario konnte nicht gespeichert werden.");
+  }
+}
+
+export async function DELETE(req: Request) {
+  const originErr = assertSameOrigin(req);
+  if (originErr) return originErr;
+
+  const authCheck = await requireSchulleitungApi();
+  if (!authCheck.ok) return authCheck.response;
+
+  const bodyRes = await readLimitedBody(req, 16 * 1024);
+  if (!bodyRes.ok) return bodyRes.response;
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
+  } catch {
+    return NextResponse.json({ error: "Ungültiges JSON." }, { status: 400 });
+  }
+
+  const parsed = deleteSchema.safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Ungültige Szenario-ID." }, { status: 400 });
+  }
+
+  try {
+    const conn = getKernConnection();
+    loeschePrognoseszenario(conn, {
+      szenario_id: parsed.data.szenario_id,
+      benutzer_kennung: authCheck.session.user.email || authCheck.session.user.name,
+    });
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return fachErrorResponse(err, "Szenario konnte nicht gelöscht werden.");
   }
 }

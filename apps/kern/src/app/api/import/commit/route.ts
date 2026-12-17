@@ -11,6 +11,7 @@ export const dynamic = "force-dynamic";
 
 function resolveMusterschulePath(): string {
   const candidates = [
+    ...(process.env.FACHWERK_MUSTERSCHULE_PATH ? [path.resolve(process.env.FACHWERK_MUSTERSCHULE_PATH)] : []),
     path.resolve(process.cwd(), "musterschule/musterschule.json"),
     path.resolve(process.cwd(), "../../musterschule/musterschule.json"),
   ];

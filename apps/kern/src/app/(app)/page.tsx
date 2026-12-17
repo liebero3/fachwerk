@@ -48,7 +48,7 @@ export default async function LagebildPage({
   const abzug = ladePlanAbzugAusDb(db);
   const ctx = loesePlanKontext(abzug, sp.plan, sp.variante);
   const heute = new Date().toISOString().slice(0, 10);
-  const lagebild = berechneLagebild(abzug, ctx.planId, heute, ctx.zuteilungenOverride);
+  const lagebild = berechneLagebild(abzug, ctx.planId, heute, ctx.zuteilungenOverride, ctx.varianteId);
   const lauf = jahreslaufHinweis(ctx.plan?.halbjahr);
 
   const planQs = new URLSearchParams();
@@ -62,6 +62,11 @@ export default async function LagebildPage({
 
   return (
     <section className="space-y-6">
+      {ctx.kontextHinweis && (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+          {ctx.kontextHinweis}
+        </div>
+      )}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Lagebild</h1>

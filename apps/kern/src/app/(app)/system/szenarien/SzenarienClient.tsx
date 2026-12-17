@@ -142,6 +142,32 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
     }
   }
 
+  async function handleDelete() {
+    if (selectedId === "__neu__") return;
+    if (!window.confirm(`Prognoseszenario „${bezeichnung}“ unwiderruflich löschen?`)) return;
+    setMsg(null);
+    setSaving(true);
+    try {
+      const res = await fetch("/api/szenarien", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ szenario_id: selectedId }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok) {
+        setMsg({ type: "err", text: data.error || "Löschen fehlgeschlagen." });
+        return;
+      }
+      setMsg({ type: "ok", text: "Prognoseszenario gelöscht." });
+      loadBundle("__neu__");
+      router.refresh();
+    } catch {
+      setMsg({ type: "err", text: "Netzwerkfehler." });
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -359,13 +385,25 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
           </div>
         </div>
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="rounded bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-        >
-          {saving ? "Speichere…" : "Prognoseszenario speichern"}
-        </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {saving ? "Speichere…" : "Prognoseszenario speichern"}
+          </button>
+          {selectedId !== "__neu__" && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleDelete}
+              className="rounded border border-red-300 bg-white px-3 py-2 text-xs font-medium text-red-800 hover:bg-red-50 disabled:opacity-50"
+            >
+              Szenario löschen
+            </button>
+          )}
+        </div>
       </form>
     </div>
   );
