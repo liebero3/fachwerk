@@ -279,7 +279,7 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
         conn.sqlite
           .prepare(
             `INSERT INTO wunsch (wunsch_id, person_id, lerngruppe_id, richtung, erfasst_am, verfaellt_am, sichtbar_fuer, erfasst_quelle, stand)
-             VALUES ('W_N6', 'P_SVWS_101', 'LG_2026/27-1_K_601', 'behalten', '2026-10-15', '2027-07-31', 'nur Schulleitung', 'Selbstauskunft', '2026-10-15')`,
+             VALUES ('W_N6', 'P_SVWS_101', 'LG_2026/27-1_K_601', 'weiterführen', '2026-10-15', '2027-07-31', 'nur Schulleitung', 'Selbstauskunft', '2026-10-15')`,
           )
           .run();
 

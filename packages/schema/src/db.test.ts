@@ -289,7 +289,7 @@ describe("@fachwerk/schema", () => {
 
     const migrated = openFachwerkDb(dbPath);
     try {
-      expect(getSchemaVersion(migrated.sqlite)).toBe(6);
+      expect(getSchemaVersion(migrated.sqlite)).toBe(CURRENT_SCHEMA_VERSION);
       const row = migrated.sqlite
         .prepare(`SELECT inhalt_hash, sl_bestaetigt_am, lk_bestaetigt_am, version FROM vereinbarung WHERE vereinbarung_id = 'V_1'`)
         .get() as { inhalt_hash: string; sl_bestaetigt_am: string | null; lk_bestaetigt_am: string | null; version: number };

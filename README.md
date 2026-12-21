@@ -55,7 +55,7 @@ Fachwerk besteht als `npm`-Workspaces-Monorepo aus drei getrennten Bausteinen (`
 
 ### 1. Fundament, SVWS-Extraktor & Sicherheit (Stufe 0)
 - **Zweistufiger, rein lesender SVWS-Import:** Eigenständiger lokaler Extraktor als CLI (`node:sqlite`, strikt `immutable=1`) **und** als getrenntes Offline-HTML/WASM-Bundle (`apps/extraktor/web/`, `connect-src 'none'`) ohne Netzverbindung – inklusive anonymem Diagnosemodus. Schüler-Einzeldaten, Benutzer-/Zugangstabellen und Einzelgründe für Ermäßigungen/Abwesenheiten (Schlüssel 100–380) verlassen das Verwaltungsnetz nicht.
-- **Datenbank & Sicherung:** SQLite mit Drizzle ORM, versionierten Migrationen (Schema v1–v6), `PRAGMA foreign_keys = ON`, `PRAGMA secure_delete = ON`, Festkomma-Stunden (Hundertstelstunden) und automatischen `VACUUM INTO`-Sicherungspunkten mit Integritäts- und Wiederherstellungsprüfung.
+- **Datenbank & Sicherung:** SQLite mit Drizzle ORM, versionierten Migrationen (Schema v1–v7), `PRAGMA foreign_keys = ON`, `PRAGMA secure_delete = ON`, Festkomma-Stunden (Hundertstelstunden) und automatischen `VACUUM INTO`-Sicherungspunkten mit Integritäts- und Wiederherstellungsprüfung.
 - **Zugriffsschutz:** Better Auth mit Erststart-Sperre (keine öffentliche Selbstregistrierung), serverseitiger Rollenbindung (`schulleitung` / `sekretariat`), verpflichtender TOTP-2FA, CSRF-/Origin-Prüfung, Body-Limits und Schulleitungs-Kontoverwaltung (`/api/benutzer`).
 - **Import-Assistent (`/import`):** 3-Arten-Prüfliste (zur Kenntnis / zu entscheiden / im SVWS zu berichtigen) mit Zwischenstand, gemerkten Zuordnungen, Schutz geplanter Zeilen und automatischer Summenprobe.
 
