@@ -847,6 +847,14 @@ export function UvPersonenSchublade({
             >
               Personenblatt
             </Link>
+            {!person.ist_platzhalter && (
+              <Link
+                href={`/varianten/ausfall?plan=${encodeURIComponent(ws.plan.plan_id)}&person=${encodeURIComponent(person.person_id)}`}
+                className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Ausfall durchrechnen
+              </Link>
+            )}
             <button
               type="button"
               onClick={onClose}

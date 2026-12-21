@@ -153,6 +153,12 @@ export default async function VariantenPage({
           Planungsstand <strong>{ctx.plan.halbjahr}</strong> (Version {basisRow?.version ?? 1}) · Änderungen
           werden als leichtgewichtige Deltas geführt und über das gesamte Jahrespaar verglichen.
         </p>
+        <Link
+          href={`/varianten/ausfall?plan=${encodeURIComponent(ctx.plan.plan_id)}`}
+          className="mt-2 inline-block rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          Ausfall einer Lehrkraft durchrechnen
+        </Link>
       </div>
 
       <VariantenClient

@@ -132,6 +132,14 @@ export function PersonenSchublade({
             )}
           </div>
           <div className="flex items-center gap-2">
+            {blatt?.person.personalgruppe === "Lehrkraft" && (
+              <Link
+                href={`/varianten/ausfall?plan=${encodeURIComponent(planId)}&person=${encodeURIComponent(personId)}`}
+                className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Ausfall durchrechnen
+              </Link>
+            )}
             <Link
               href={vollHref}
               className="rounded bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800"

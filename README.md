@@ -64,6 +64,7 @@ Fachwerk besteht als `npm`-Workspaces-Monorepo aus drei getrennten Bausteinen (`
 - **Stundentafel-Ableitung (`/system/stundentafel`):** Erststart-Assistent leitet die schuleigene Stundentafel mit Vorher-/Nachher-Vorschau direkt aus dem Ist-Stand ab.
 - **Fächer & 2–7-Jahres-Vorschau (`/faecher`, `/system/szenarien`):** Fachbilanz, Fachpotenzial (inkl. Zweitfach-Bindung), mehrjährige Bedarfs- und Kapazitätsvorschau mit Offline-SVG-Verlaufsdiagramm, Prognoseszenarien, Ganzkurs-Korridor (Sek I exakt + Sek II GK/LK-Korridor), sichtbarem unterjährigen Wegfall zum 31.01. (2. HJ) sowie *Grundlagen der Ausschreibung*.
 - **Delta-Variantenvergleich (`/varianten`):** Was-wäre-wenn-Varianten über beide Halbjahre mit atomarer Übernahme nach automatischem Vorab-Backup.
+- **Ausfall durchrechnen (`/varianten/ausfall`):** Zeigt für die längere Abwesenheit einer Lehrkraft direkte Übernahmen und Folgetäusche mit ihren Folgen und legt die ausgewählte Möglichkeit als Variante an (kein Vertretungsplan, keine Empfehlung).
 - **Kontextführung:** URL-gebundene getrennte Wähler für Halbjahr und Planstand/Variante sowie globale Schnellsuche (`Strg+K`).
 
 ### 3. Unterrichtsverteilung mit Fachschaften (Stufe 2)

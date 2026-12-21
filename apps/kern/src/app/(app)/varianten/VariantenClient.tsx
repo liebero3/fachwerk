@@ -546,7 +546,7 @@ export function VariantenClient({
                           {d.lerngruppe_bezeichnung}
                         </td>
                         <td className="px-2.5 py-2 font-mono">
-                          {d.alt_person_kuerzel ?? "unbesetzt"} → <strong>{d.neu_person_kuerzel ?? "–"}</strong>
+                          {d.alt_person_kuerzel ?? "unbesetzt"} → <strong>{d.neu_person_kuerzel ?? "unbesetzt"}</strong>
                         </td>
                         <td className="px-2.5 py-2 font-mono text-slate-600">
                           {d.gilt_ab}–{d.gilt_bis}

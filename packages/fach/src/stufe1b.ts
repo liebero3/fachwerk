@@ -1013,6 +1013,7 @@ export function vergleicheVarianteMitHauptplan(
       deputat_stunden_ch?: number;
       begruendung?: string;
     };
+    const entfernt = d.aktion === "delete";
     const lg = lgById.get(p.lerngruppe_id);
     const aufg = lg ? aufgById.get(lg.aufgabe_id) : undefined;
     const f = aufg?.fach_id ? fachById.get(aufg.fach_id) : undefined;
@@ -1047,7 +1048,7 @@ export function vergleicheVarianteMitHauptplan(
       alt_person_kuerzel: p.ersetzt_person_id
         ? (personById.get(p.ersetzt_person_id)?.kuerzel ?? p.ersetzt_person_id)
         : null,
-      neu_person_kuerzel: p.person_id ? (personById.get(p.person_id)?.kuerzel ?? p.person_id) : null,
+      neu_person_kuerzel: p.person_id && !entfernt ? (personById.get(p.person_id)?.kuerzel ?? p.person_id) : null,
       gilt_ab: giltAb,
       gilt_bis: giltBis,
       deputat_stunden_ch: p.deputat_stunden_ch ?? Math.round((p.deputat_stunden ?? 0) * 100),
@@ -1172,6 +1173,8 @@ export function speichereVarianteZuteilungDelta(
     deputat_stunden_ch: Centihours;
     begruendung?: string | null;
     benutzer_kennung: string;
+    /** „delete“ nimmt die Zuteilung von `person_id` im Zeitraum heraus, die Lerngruppe bleibt offen. */
+    aktion?: "set" | "delete";
   },
 ): { aenderung_id: string } {
   const jetzt = new Date().toISOString();
@@ -1203,11 +1206,13 @@ export function speichereVarianteZuteilungDelta(
     }
 
     const aenderungId = newId("VA");
+    const aktion = params.aktion ?? "set";
     const payload = {
       lerngruppe_id: params.lerngruppe_id,
       person_id: params.person_id,
       ersetzt_person_id: params.ersetzt_person_id || undefined,
-      ebene: "Entscheidung der Schulleitung",
+      // Beim Herausnehmen ohne Ebene, damit keine tiefere Ebene derselben Person nachrückt.
+      ebene: aktion === "set" ? "Entscheidung der Schulleitung" : undefined,
       gilt_ab: params.gilt_ab,
       gilt_bis: params.gilt_bis,
       wochenstunden_ch: params.wochenstunden_ch,
@@ -1223,7 +1228,7 @@ export function speichereVarianteZuteilungDelta(
         variante_plan_id: params.variante_plan_id,
         ziel_tabelle: "zuteilung",
         ziel_id: params.lerngruppe_id,
-        aktion: "set",
+        aktion,
         payload_json: JSON.stringify(payload),
         erstellt_am: stand,
         erfasst_quelle: "Schulleitung",
@@ -1243,11 +1248,56 @@ export function speichereVarianteZuteilungDelta(
         datensatz_id: aenderungId,
         aktion: "variante_delta_hinzugefuegt",
         alt_wert_json: null,
-        neu_wert_json: JSON.stringify({ ...auditPayload, basis_plan_id: vPlan.basis_plan_id }),
+        neu_wert_json: JSON.stringify({ ...auditPayload, ...(aktion === "delete" ? { aktion } : {}), basis_plan_id: vPlan.basis_plan_id }),
       })
       .run();
 
     return { aenderung_id: aenderungId };
+  });
+}
+
+/**
+ * Legt eine Variante samt aller Änderungen in einer Transaktion an: entweder vollständig oder gar nicht.
+ * `ermittleAenderungen` läuft innerhalb der Transaktion auf dem dann gültigen Bestand.
+ */
+export function erstelleDeltaVarianteMitAenderungen(
+  conn: FachwerkConnection,
+  params: {
+    basis_plan_id: string;
+    bezeichnung: string;
+    benutzer_kennung: string;
+    erwartete_basis_version: number;
+    ermittleAenderungen: (abzug: PlanAbzug) => Array<{
+      aktion: "set" | "delete";
+      lerngruppe_id: string;
+      person_id: string;
+      ersetzt_person_id: string | null;
+      gilt_ab: string;
+      gilt_bis: string;
+      wochenstunden_ch: Centihours;
+      deputat_stunden_ch: Centihours;
+      begruendung?: string | null;
+    }>;
+  },
+): { variante_plan_id: string; anzahl_aenderungen: number } {
+  return withImmediateTransaction(conn.sqlite, () => {
+    const abzug = ladePlanAbzugAusDb(conn.db);
+    const basis = abzug.planstaende.find((p) => p.plan_id === params.basis_plan_id);
+    if (basis && (basis.version ?? 1) !== params.erwartete_basis_version) {
+      throw new Fachfehler(
+        `Der Hauptplan ${basis.halbjahr} wurde zwischenzeitlich geändert. Bitte neu rechnen.`,
+        409,
+        "VERSION_KONFLIKT",
+      );
+    }
+    // Innere Transaktionen werden von better-sqlite3 als Sicherungspunkte dieser Transaktion geführt.
+    const { variante_plan_id } = erstelleDeltaVariante(conn, params);
+    const aenderungen = params.ermittleAenderungen(abzug);
+    if (aenderungen.length === 0) throw new Fachfehler("Es gibt keine Änderungen für eine Variante.", 400);
+    for (const a of aenderungen) {
+      speichereVarianteZuteilungDelta(conn, { ...a, variante_plan_id, benutzer_kennung: params.benutzer_kennung });
+    }
+    return { variante_plan_id, anzahl_aenderungen: aenderungen.length };
   });
 }
 

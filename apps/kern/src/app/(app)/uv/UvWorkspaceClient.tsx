@@ -242,6 +242,12 @@ export function UvWorkspaceClient({
               </button>
             </>
           )}
+          <Link
+            href={`/varianten/ausfall?plan=${encodeURIComponent(ws.plan.plan_id)}`}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Ausfall durchrechnen
+          </Link>
           <button
             type="button"
             onClick={() => setShowNeuesJahr((v) => !v)}

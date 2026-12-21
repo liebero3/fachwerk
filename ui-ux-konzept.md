@@ -100,6 +100,17 @@ Die UV-Seite führt oben einen klaren **6-Schritte-Stepper**, zwischen dem jeder
 
 *Qualitätssicherung vor Baubeginn von Stufe 2:* Kurze Bedienprobe des Abgleichs an der vollständigen 78-Personen-Musterschule mit drei festen Aufgaben (HOF-Konflikt lösen, drei offene Lerngruppen besetzen, freie Kapazität in Mathematik finden).
 
+### 4.2a Ausfall einer Lehrkraft durchrechnen (`/varianten/ausfall`)
+
+Für längere Abwesenheiten (Elternzeit, Krankheit über Wochen, Abgang), nicht für den täglichen Vertretungsplan: Ein Stundenplan mit Uhrzeiten ist nicht vorhanden, die Seite weist darauf hin. Einstieg aus Personenblatt, Personen-Schublade, Unterrichtsverteilung und Varianten.
+
+1. **Person und Zeitraum** wählen, vorbelegt ist das aktive Halbjahr.
+2. **Betroffene Lerngruppen** ansehen und bei Bedarf abwählen. Je Lerngruppe stehen direkte Übernahmen, Ketten (B übernimmt und gibt dafür eine eigene Lerngruppe an C ab, höchstens drei Schritte) und die Gründe, warum andere Qualifizierte nicht direkt infrage kommen. Eine Übernahme lässt sich festlegen. Weitere Aufgaben der Person ohne eingetragene Vertretung erscheinen als Hinweis.
+3. **Möglichkeiten für alle Lerngruppen zusammen** vergleichen, wahlweise sortiert nach offenen Stunden, zusätzlichen Wechseln oder Saldo-Abweichung. Gleichstand entscheidet das Kürzel. Die Reihenfolge ist keine Empfehlung, Punkte für Personen gibt es nicht, Wünsche gehen nicht ein.
+4. **Folgen** ansehen (Saldo vorher und nachher, betroffene Klassen, offene Lerngruppen, neue und entfallende Prüfpunkte) und als Variante anlegen. Der Plan ändert sich erst mit der Übernahme der Variante.
+
+Harte Ausschlüsse sind Abwesenheit, Abgang oder Befristungsende im Zeitraum, fehlende Qualifikation, die Saldo-Obergrenze, die Grenze im Vorbereitungsdienst, bestehende Doppelbesetzung, eigener Unterricht in derselben Schiene, 📌-Vorbelegungen und entschiedene Fächer. Die Suche geht nach steigender Zahl zusätzlicher Wechsel vor und hat eine feste Zahl von Rechenschritten. Wird sie erreicht, steht auf der Seite, bis zu wie vielen Wechseln das Ergebnis gesichert ist.
+
 ### 4.3 Fächer & Vorschau (Fachbilanz, Mehrjahres-Korridor, Ausschreibungen)
 
 Geteilt in die **schulweite Fachliste links** (mit Ampel, Ist/Soll, fachfremdem Anteil) und die **Detailfläche rechts** mit drei Reitern:
