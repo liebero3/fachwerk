@@ -1,8 +1,23 @@
 import type { Centihours } from "@fachwerk/schema";
 import { berechneAnrechnungJePersonMap, istFormaleQualifikation, lokalesDatumDe } from "./stufe3-helfer.ts";
-import { addDaysIso, Fachfehler } from "./validierung.ts";
+import {
+  addiere,
+  anhaengen,
+  EBENE_ENTSCHEIDUNG,
+  ebenePrio,
+  ersteKapazitaetJePerson,
+  giltImJahrespaar,
+  giltLerngruppeImPlan,
+  rangAusQualifikationsart,
+  rangPrio,
+  schneideIntervallAus,
+  sichtbarFuerPlanung,
+  type SaldenMap,
+} from "./uv-helfer.ts";
+import { Fachfehler } from "./validierung.ts";
 import type {
   FachbilanzZeile,
+  KapazitaetRec,
   KollegiumZeile,
   KorridorErgebnis,
   KorridorKursEingabe,
@@ -12,19 +27,6 @@ import type {
   WirksameZuteilung,
   ZuteilungRec,
 } from "./types.ts";
-
-function ebenePrio(ebene: string): number {
-  if (ebene === "Entscheidung der Schulleitung") return 3;
-  if (ebene === "Vorbelegung der Schulleitung") return 2;
-  return 1;
-}
-
-function qualRangPrio(rang: QualifikationsRang): number {
-  if (rang === "Lehrbefähigung") return 3;
-  if (rang === "Unterrichtserlaubnis") return 2;
-  if (rang === "Unterrichtspraxis") return 1;
-  return 0;
-}
 
 /** Ermittelt den besten Qualifikationsrang einer Person für ein Unterrichtsfach + Stufe. */
 export function pruefeUnterrichtsQualifikation(
@@ -41,11 +43,8 @@ export function pruefeUnterrichtsQualifikation(
     const q = qualById.get(pq.qualifikation_id);
     if (!q || q.fach_id !== fachId) continue;
     if (stufe && q.stufe && q.stufe !== stufe) continue;
-    let rang: QualifikationsRang = "fachfremd";
-    if (q.art === "Lehrbefähigung") rang = "Lehrbefähigung";
-    else if (q.art === "Unterrichtserlaubnis") rang = "Unterrichtserlaubnis";
-    else if (q.art.startsWith("Unterrichtspraxis")) rang = "Unterrichtspraxis";
-    if (qualRangPrio(rang) > qualRangPrio(best)) best = rang;
+    const rang = rangAusQualifikationsart(q.art) ?? "fachfremd";
+    if (rangPrio(rang) > rangPrio(best)) best = rang;
   }
   return best;
 }
@@ -62,8 +61,6 @@ export function ermittleWirksameZuteilungen(
   const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
   if (!plan) return [];
 
-  const isHj1 = plan.halbjahr.endsWith("-1");
-  const isHj2 = plan.halbjahr.endsWith("-2");
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const zuteilungen = zuteilungenOverride ?? abzug.zuteilungen;
 
@@ -74,23 +71,15 @@ export function ermittleWirksameZuteilungen(
   // Gültige Pläne führen ihren eigenen vollständigen SVWS-Bestand ohne Fremd-Lerngruppen vom Partner.
   const koppelMitPartner = partner !== null && plan.art === "Planung" && partner.art === "Planung";
 
-  const relevanteLgs = abzug.lerngruppen.filter((l) => {
-    const gehoertZumPaar =
-      l.plan_id === plan.plan_id ||
-      (koppelMitPartner && l.plan_id === partner!.plan_id);
-    if (!gehoertZumPaar) return false;
-    if (isHj1) return l.gilt_in === "beide" || l.gilt_in === "nur 1. HJ";
-    if (isHj2) return l.gilt_in === "beide" || l.gilt_in === "nur 2. HJ";
-    return true;
-  });
+  const relevanteLgs = abzug.lerngruppen.filter(
+    (l) =>
+      (l.plan_id === plan.plan_id || (koppelMitPartner && l.plan_id === partner!.plan_id)) &&
+      giltLerngruppeImPlan(l, plan),
+  );
 
   const zByLg = new Map<string, ZuteilungRec[]>();
   for (const z of zuteilungen) {
-    if (z.gilt_ab <= plan.gilt_bis && z.gilt_bis >= plan.gilt_ab) {
-      const list = zByLg.get(z.lerngruppe_id) ?? [];
-      list.push(z);
-      zByLg.set(z.lerngruppe_id, list);
-    }
+    if (z.gilt_ab <= plan.gilt_bis && z.gilt_bis >= plan.gilt_ab) anhaengen(zByLg, z.lerngruppe_id, z);
   }
 
   const pickWirksamFuerGruppe = (gruppe: ZuteilungRec[]): ZuteilungRec[] => {
@@ -126,6 +115,9 @@ export function ermittleWirksameZuteilungen(
   return result;
 }
 
+const verfuegbareStunden = (k: KapazitaetRec): Centihours =>
+  k.umfang_ch - k.ermaessigung_ch - k.abwesenheit_ch - k.andere_schule_ch + k.mehrleistung_ch;
+
 /** Berechnet das Unterrichtssoll (verfügbare Kapazität minus zeitanteilige Halbjahres-Anrechnungsstunden aktiver Aufgaben) je Person (N-3/N-4). */
 export function berechneUnterrichtssollMap(
   abzug: PlanAbzug,
@@ -134,13 +126,8 @@ export function berechneUnterrichtssollMap(
   const anrMap = berechneAnrechnungJePersonMap(abzug, zielPlanId);
   const res = new Map<string, { verfuegbar_ch: Centihours; anrechnung_ch: Centihours; soll_ch: Centihours }>();
   // Bei mehreren Kapazitätszeilen im Halbjahr zählt zum Halbjahresbeginn die früheste (gilt_ab sortiert)
-  const kaps = abzug.kapazitaeten
-    .filter((k) => k.plan_id === zielPlanId && k.einheit === "Unterrichtsstunden")
-    .sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab));
-  for (const k of kaps) {
-    if (res.has(k.person_id)) continue;
-    const verfuegbar =
-      k.umfang_ch - k.ermaessigung_ch - k.abwesenheit_ch - k.andere_schule_ch + k.mehrleistung_ch;
+  for (const k of ersteKapazitaetJePerson(abzug, zielPlanId, true).values()) {
+    const verfuegbar = verfuegbareStunden(k);
     const anr = anrMap.get(k.person_id) ?? 0;
     res.set(k.person_id, {
       verfuegbar_ch: Math.max(0, verfuegbar),
@@ -265,7 +252,7 @@ export function berechneFachVorschau(
   abgaenge: Array<{ person_id: string; kuerzel: string; abgang: string; sicherheit: string }>;
 } {
   const abgangSet = new Set<string>();
-  const abgaenge: Array<{ person_id: string; kuerzel: string; abgang: string; sicherheit: string }> = [];
+  const abgaenge: ReturnType<typeof berechneFachVorschau>["abgaenge"] = [];
   for (const p of abzug.personen) {
     if (
       p.abgang_voraussichtlich &&
@@ -292,30 +279,22 @@ export function berechneFachVorschau(
   }
   const eingangZuege = zuegeBasis.get(5) ?? 0;
 
+  const planBedarf = (aufgabeId: string): Centihours =>
+    abzug.bedarfe.find((b) => b.plan_id === basisPlanId && b.aufgabe_id === aufgabeId)?.soll_stunden_ch ?? 0;
   const sek1Aufgabe = abzug.aufgaben.find((a) => a.fach_id === fachId && a.stufe === "Sek I");
   const sek2Aufgabe = abzug.aufgaben.find((a) => a.fach_id === fachId && a.stufe === "Sek II");
 
   let sek1Bedarf = 0;
   if (sek1Aufgabe) {
     const stRows = abzug.stundentafeln.filter((s) => s.aufgabe_id === sek1Aufgabe.aufgabe_id);
-    if (stRows.length > 0) {
-      for (const st of stRows) {
-        if (st.halbjahre === "nur das zweite") continue;
-        const jgNum = Number.parseInt(st.jahrgang, 10);
-        const herkunftJg = jgNum - jahreVoraus;
-        const zuege = zuegeBasis.get(herkunftJg) ?? eingangZuege;
-        sek1Bedarf += zuege * st.wochenstunden_ch;
-      }
-    } else {
-      sek1Bedarf =
-        abzug.bedarfe.find((b) => b.plan_id === basisPlanId && b.aufgabe_id === sek1Aufgabe.aufgabe_id)
-          ?.soll_stunden_ch ?? 0;
+    for (const st of stRows) {
+      if (st.halbjahre === "nur das zweite") continue;
+      const herkunftJg = Number.parseInt(st.jahrgang, 10) - jahreVoraus;
+      sek1Bedarf += (zuegeBasis.get(herkunftJg) ?? eingangZuege) * st.wochenstunden_ch;
     }
+    if (stRows.length === 0) sek1Bedarf = planBedarf(sek1Aufgabe.aufgabe_id);
   }
-  const sek2Bedarf = sek2Aufgabe
-    ? (abzug.bedarfe.find((b) => b.plan_id === basisPlanId && b.aufgabe_id === sek2Aufgabe.aufgabe_id)
-        ?.soll_stunden_ch ?? 0)
-    : 0;
+  const sek2Bedarf = sek2Aufgabe ? planBedarf(sek2Aufgabe.aufgabe_id) : 0;
 
   const wirksam = ermittleWirksameZuteilungen(abzug, basisPlanId);
   let fortIst = 0;
@@ -331,15 +310,13 @@ export function berechneFachVorschau(
   }
 
   const gesamtBedarf = sek1Bedarf + sek2Bedarf;
-  const unbesetzt = Math.max(0, gesamtBedarf - fortIst);
-  const nichtFachgerecht = Math.max(0, gesamtBedarf - fortFachgerecht);
   return {
     sek1_bedarf_ch: sek1Bedarf,
     sek2_bedarf_ch: sek2Bedarf,
     fortgeschrieben_ist_ch: fortIst,
     fortgeschrieben_fachgerecht_ch: fortFachgerecht,
-    unbesetzt_ch: unbesetzt,
-    nicht_fachgerecht_ch: nichtFachgerecht,
+    unbesetzt_ch: Math.max(0, gesamtBedarf - fortIst),
+    nicht_fachgerecht_ch: Math.max(0, gesamtBedarf - fortFachgerecht),
     abgaenge,
   };
 }
@@ -370,7 +347,7 @@ export function berechneAbgangsvorschau(
   const unterricht = new Map<string, Centihours>();
   for (const w of wirksam) {
     if (w.zuteilung.person_id === personId && !w.zuteilung.doppelbesetzung) {
-      unterricht.set(w.aufgabe.aufgabe_id, (unterricht.get(w.aufgabe.aufgabe_id) ?? 0) + w.zuteilung.deputat_stunden_ch);
+      addiere(unterricht, w.aufgabe.aufgabe_id, w.zuteilung.deputat_stunden_ch);
     }
   }
 
@@ -400,17 +377,13 @@ export function berechneAbgangsvorschau(
         .map((p) => p.person_id);
       const interessierte = wuenscheErlaubt
         ? abzug.wuensche
-            .filter((w) => {
-              if (w.aufgabe_id !== e.aufgabe_id || w.richtung !== "übernehmen") return false;
-              if (w.verfaellt_am && w.verfaellt_am < stichtag) return false;
-              return (
-                w.sichtbar_fuer === "nur Schulleitung" ||
-                w.sichtbar_fuer === "auch Aufgabenplanung" ||
-                w.sichtbar_fuer === "auch die eigene Fachschaft" ||
-                w.sichtbar_fuer === "Aufgabenplanung" ||
-                w.sichtbar_fuer === "Fachschaft"
-              );
-            })
+            .filter(
+              (w) =>
+                w.aufgabe_id === e.aufgabe_id &&
+                w.richtung === "übernehmen" &&
+                !(w.verfaellt_am && w.verfaellt_am < stichtag) &&
+                sichtbarFuerPlanung(w),
+            )
             .map((w) => w.person_id)
         : [];
       return {
@@ -437,27 +410,12 @@ export function berechneAbgangsvorschau(
 }
 
 /**
- * Kürzt eine Zuteilung zeitlich um ein herausgeschnittenes Intervall [cutAb, cutBis] (Split-Semantik).
- * Gibt 0, 1 oder 2 verbleibende Rest-Segmente zurück.
+ * Rest einer Zuteilung außerhalb des Änderungszeitraums [ab, bis] (0, 1 oder 2 Segmente; Split-Semantik).
+ * Ohne vollständigen Zeitraum bleibt nur eine Zeile bestehen, die an einem anderen Tag als `ab` beginnt.
  */
-function schneideZeitraumAus(
-  z: ZuteilungRec,
-  cutAb: string,
-  cutBis: string,
-): ZuteilungRec[] {
-  if (!cutAb || !cutBis) return [];
-  // Keine Überlappung -> unverändert behalten
-  if (z.gilt_bis < cutAb || z.gilt_ab > cutBis) {
-    return [z];
-  }
-  const rest: ZuteilungRec[] = [];
-  if (z.gilt_ab < cutAb) {
-    rest.push({ ...z, gilt_bis: addDaysIso(cutAb, -1) });
-  }
-  if (z.gilt_bis > cutBis) {
-    rest.push({ ...z, gilt_ab: addDaysIso(cutBis, 1) });
-  }
-  return rest;
+function restAusserhalb(z: ZuteilungRec, ab: string | undefined, bis: string | undefined): ZuteilungRec[] {
+  if (ab && bis) return schneideIntervallAus(z, ab, bis);
+  return ab && z.gilt_ab !== ab ? [z] : [];
 }
 
 /**
@@ -489,106 +447,41 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
     };
 
     if (d.aktion === "delete") {
-      const next: ZuteilungRec[] = [];
-      for (const z of kopie) {
-        const matchBase =
-          z.lerngruppe_id === payload.lerngruppe_id &&
-          z.person_id === payload.person_id &&
-          (!payload.ebene || z.ebene === payload.ebene);
-        if (!matchBase) {
-          next.push(z);
-          continue;
-        }
-        if (payload.gilt_ab && payload.gilt_bis) {
-          next.push(...schneideZeitraumAus(z, payload.gilt_ab, payload.gilt_bis));
-        } else if (payload.gilt_ab && z.gilt_ab !== payload.gilt_ab) {
-          next.push(z);
-        }
-      }
-      kopie = next;
+      kopie = kopie.flatMap((z) =>
+        z.lerngruppe_id === payload.lerngruppe_id &&
+        z.person_id === payload.person_id &&
+        (!payload.ebene || z.ebene === payload.ebene)
+          ? restAusserhalb(z, payload.gilt_ab, payload.gilt_bis)
+          : [z],
+      );
       continue;
     }
+    if (d.aktion !== "set" && d.aktion !== "insert") {
+      throw new Fachfehler(`Unbekannte Aktion in variante_aenderung: ${d.aktion}`, 400);
+    }
 
-    const ebene = payload.ebene ?? "Entscheidung der Schulleitung";
+    const ebene = payload.ebene ?? EBENE_ENTSCHEIDUNG;
     const giltAb = payload.gilt_ab ?? "";
     const giltBis = payload.gilt_bis ?? "";
-    const wsCh = payload.wochenstunden_ch ?? Math.round((payload.wochenstunden ?? 0) * 100);
-    const depCh = payload.deputat_stunden_ch ?? Math.round((payload.deputat_stunden ?? 0) * 100);
-
-    if (d.aktion === "set") {
-      const zielPerson = payload.ersetzt_person_id ?? payload.person_id;
-      const next: ZuteilungRec[] = [];
-      for (const z of kopie) {
-        if (z.lerngruppe_id !== payload.lerngruppe_id) {
-          next.push(z);
-          continue;
-        }
-        // Bestehende Zuteilung der ersetzten Person zeitlich split-sicher kürzen (erhält Partner-HJ!)
-        if (z.person_id === zielPerson) {
-          if (giltAb && giltBis) {
-            next.push(...schneideZeitraumAus(z, giltAb, giltBis));
-          } else if (giltAb && z.gilt_ab !== giltAb) {
-            next.push(z);
-          }
-          continue;
-        }
-        // Überlappende Zuteilung derselben Zielperson auf gleicher Ebene ebenfalls split-sicher kürzen
-        if (z.person_id === payload.person_id && z.ebene === ebene) {
-          if (giltAb && giltBis) {
-            next.push(...schneideZeitraumAus(z, giltAb, giltBis));
-          } else if (giltAb && z.gilt_ab !== giltAb) {
-            next.push(z);
-          }
-          continue;
-        }
-        next.push(z);
-      }
-      next.push({
-        lerngruppe_id: payload.lerngruppe_id,
-        person_id: payload.person_id,
-        ebene,
-        gilt_ab: giltAb,
-        gilt_bis: giltBis,
-        wochenstunden_ch: wsCh,
-        deputat_stunden_ch: depCh,
-        doppelbesetzung: Boolean(payload.doppelbesetzung),
-      });
-      kopie = next;
-      continue;
-    }
-
-    if (d.aktion === "insert") {
-      const next: ZuteilungRec[] = [];
-      for (const z of kopie) {
-        if (
-          z.lerngruppe_id === payload.lerngruppe_id &&
-          z.person_id === payload.person_id &&
-          z.ebene === ebene
-        ) {
-          if (giltAb && giltBis) {
-            next.push(...schneideZeitraumAus(z, giltAb, giltBis));
-          } else if (giltAb && z.gilt_ab !== giltAb) {
-            next.push(z);
-          }
-          continue;
-        }
-        next.push(z);
-      }
-      next.push({
-        lerngruppe_id: payload.lerngruppe_id,
-        person_id: payload.person_id,
-        ebene,
-        gilt_ab: giltAb,
-        gilt_bis: giltBis,
-        wochenstunden_ch: wsCh,
-        deputat_stunden_ch: depCh,
-        doppelbesetzung: Boolean(payload.doppelbesetzung),
-      });
-      kopie = next;
-      continue;
-    }
-
-    throw new Fachfehler(`Unbekannte Aktion in variante_aenderung: ${d.aktion}`, 400);
+    // „set“ kürzt zusätzlich die Zuteilung der ersetzten Person
+    const ersetztePerson = d.aktion === "set" ? (payload.ersetzt_person_id ?? payload.person_id) : null;
+    kopie = kopie.flatMap((z) => {
+      if (z.lerngruppe_id !== payload.lerngruppe_id) return [z];
+      // Zuteilung der ersetzten Person (erhält Partner-HJ!) sowie überlappende Zuteilung derselben
+      // Zielperson auf gleicher Ebene zeitlich split-sicher kürzen
+      const betroffen = z.person_id === ersetztePerson || (z.person_id === payload.person_id && z.ebene === ebene);
+      return betroffen ? restAusserhalb(z, giltAb, giltBis) : [z];
+    });
+    kopie.push({
+      lerngruppe_id: payload.lerngruppe_id,
+      person_id: payload.person_id,
+      ebene,
+      gilt_ab: giltAb,
+      gilt_bis: giltBis,
+      wochenstunden_ch: payload.wochenstunden_ch ?? Math.round((payload.wochenstunden ?? 0) * 100),
+      deputat_stunden_ch: payload.deputat_stunden_ch ?? Math.round((payload.deputat_stunden ?? 0) * 100),
+      doppelbesetzung: Boolean(payload.doppelbesetzung),
+    });
   }
   return kopie;
 }
@@ -606,37 +499,23 @@ export function pruefeUvAbgleich(
   },
 ): {
   konflikte: UvKonflikt[];
-  salden: Map<string, { soll_ch: Centihours; ist_ch: Centihours; saldo_ch: Centihours }>;
+  salden: SaldenMap;
 } {
   const toleranz = optionen?.saldoToleranzCh ?? 100;
   const blocker = optionen?.saldoBlockerCh ?? 300;
   const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
   const konflikte: UvKonflikt[] = [];
-  const salden = new Map<string, { soll_ch: Centihours; ist_ch: Centihours; saldo_ch: Centihours }>();
+  const salden: SaldenMap = new Map();
   if (!plan) return { konflikte, salden };
 
-  const isHj1 = plan.halbjahr.endsWith("-1");
-  const isHj2 = plan.halbjahr.endsWith("-2");
-  const relevanteLgs = abzug.lerngruppen.filter((l) => {
-    const gehoertZumPaar =
-      l.plan_id === plan.plan_id ||
-      (plan.partner_plan_id !== null && l.plan_id === plan.partner_plan_id);
-    if (!gehoertZumPaar) return false;
-    if (isHj1) return l.gilt_in === "beide" || l.gilt_in === "nur 1. HJ";
-    if (isHj2) return l.gilt_in === "beide" || l.gilt_in === "nur 2. HJ";
-    return true;
-  });
+  const relevanteLgs = abzug.lerngruppen.filter((l) => giltImJahrespaar(l, plan));
 
   const wirksam = ermittleWirksameZuteilungen(abzug, zielPlanId, optionen?.zuteilungenOverride);
   const sollMap = berechneUnterrichtssollMap(abzug, zielPlanId);
   const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
-  const kapByPerson = new Map<string, (typeof abzug.kapazitaeten)[number]>();
-  for (const k of abzug.kapazitaeten
-    .filter((x) => x.plan_id === zielPlanId)
-    .sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab))) {
-    if (!kapByPerson.has(k.person_id)) kapByPerson.set(k.person_id, k);
-  }
+  const kapByPerson = ersteKapazitaetJePerson(abzug, zielPlanId, false);
+  const kuerzelVon = (pid: string) => personById.get(pid)?.kuerzel ?? pid;
 
   const istByPerson = new Map<string, Centihours>();
   const hauptBesetzteLgs = new Set<string>();
@@ -645,41 +524,25 @@ export function pruefeUvAbgleich(
     if (!w.zuteilung.doppelbesetzung) {
       hauptBesetzteLgs.add(w.lerngruppe.lerngruppe_id);
     }
-    istByPerson.set(
-      w.zuteilung.person_id,
-      (istByPerson.get(w.zuteilung.person_id) ?? 0) + w.zuteilung.deputat_stunden_ch,
-    );
+    addiere(istByPerson, w.zuteilung.person_id, w.zuteilung.deputat_stunden_ch);
 
     const p = personById.get(w.zuteilung.person_id);
     const kap = kapByPerson.get(w.zuteilung.person_id);
+    const krz = kuerzelVon(w.zuteilung.person_id);
+    const bezug = { person_id: w.zuteilung.person_id, lerngruppe_id: w.lerngruppe.lerngruppe_id };
+    const abwesend = (text: string) => konflikte.push({ stufe: "blocker", code: "PERSON_ABWESEND", ...bezug, text });
     if (p?.abgang_voraussichtlich && p.abgang_voraussichtlich < plan.gilt_ab) {
-      konflikte.push({
-        stufe: "blocker",
-        code: "PERSON_ABWESEND",
-        person_id: p.person_id,
-        lerngruppe_id: w.lerngruppe.lerngruppe_id,
-        text: `${p.kuerzel} ist im Zeitraum bereits ausgeschieden (${p.abgang_voraussichtlich}).`,
-      });
+      abwesend(`${krz} ist im Zeitraum bereits ausgeschieden (${p.abgang_voraussichtlich}).`);
     } else if (
       p?.abgang_voraussichtlich &&
       p.abgang_voraussichtlich <= plan.gilt_bis &&
       w.zuteilung.gilt_bis > p.abgang_voraussichtlich
     ) {
-      konflikte.push({
-        stufe: "blocker",
-        code: "PERSON_ABWESEND",
-        person_id: p.person_id,
-        lerngruppe_id: w.lerngruppe.lerngruppe_id,
-        text: `${p.kuerzel} scheidet im laufenden Halbjahr aus (${p.abgang_voraussichtlich}) – Anschlusszuteilung fehlt.`,
-      });
+      abwesend(
+        `${krz} scheidet im laufenden Halbjahr aus (${p.abgang_voraussichtlich}) – Anschlusszuteilung fehlt.`,
+      );
     } else if (kap && kap.umfang_ch > 0 && kap.abwesenheit_ch >= kap.umfang_ch) {
-      konflikte.push({
-        stufe: "blocker",
-        code: "PERSON_ABWESEND",
-        person_id: w.zuteilung.person_id,
-        lerngruppe_id: w.lerngruppe.lerngruppe_id,
-        text: `${p?.kuerzel ?? w.zuteilung.person_id} ist im Halbjahr vollständig abwesend.`,
-      });
+      abwesend(`${krz} ist im Halbjahr vollständig abwesend.`);
     }
 
     if (!w.zuteilung.doppelbesetzung) {
@@ -688,9 +551,8 @@ export function pruefeUvAbgleich(
         konflikte.push({
           stufe: "entscheiden",
           code: "FACHFREMD",
-          person_id: w.zuteilung.person_id,
-          lerngruppe_id: w.lerngruppe.lerngruppe_id,
-          text: `${p?.kuerzel ?? w.zuteilung.person_id} ohne Lehrbefähigung in ${w.aufgabe.bezeichnung} (${w.lerngruppe.bezeichnung}).`,
+          ...bezug,
+          text: `${krz} ohne Lehrbefähigung in ${w.aufgabe.bezeichnung} (${w.lerngruppe.bezeichnung}).`,
         });
       }
     }
@@ -714,20 +576,14 @@ export function pruefeUvAbgleich(
     const ist = istByPerson.get(pid) ?? 0;
     const saldo = ist - s.soll_ch;
     salden.set(pid, { soll_ch: s.soll_ch, ist_ch: ist, saldo_ch: saldo });
-    if ((ist > 0 || s.soll_ch > 0) && Math.abs(saldo) > blocker) {
-      konflikte.push({
-        stufe: "blocker",
-        code: "SALDO_BLOCKER",
-        person_id: pid,
-        text: `${personById.get(pid)?.kuerzel ?? pid}: Saldo ${(saldo / 100).toFixed(1)} Std. überschreitet harte Grenze.`,
-      });
-    } else if ((ist > 0 || s.soll_ch > 0) && Math.abs(saldo) > toleranz) {
-      konflikte.push({
-        stufe: "entscheiden",
-        code: "SALDO_TOLERANZ",
-        person_id: pid,
-        text: `${personById.get(pid)?.kuerzel ?? pid}: Saldo ${(saldo / 100).toFixed(1)} Std. außerhalb Toleranz.`,
-      });
+    if (ist <= 0 && s.soll_ch <= 0) continue;
+    const saldoText = `${kuerzelVon(pid)}: Saldo ${(saldo / 100).toFixed(1)} Std.`;
+    if (Math.abs(saldo) > blocker) {
+      const text = `${saldoText} überschreitet harte Grenze.`;
+      konflikte.push({ stufe: "blocker", code: "SALDO_BLOCKER", person_id: pid, text });
+    } else if (Math.abs(saldo) > toleranz) {
+      const text = `${saldoText} außerhalb Toleranz.`;
+      konflikte.push({ stufe: "entscheiden", code: "SALDO_TOLERANZ", person_id: pid, text });
     }
   }
 
@@ -803,18 +659,9 @@ export function berechneKollegiumListe(
   const wirksam = ermittleWirksameZuteilungen(abzug, zielPlanId, zuteilungenOverride);
   const alleZuteilungen = zuteilungenOverride ?? abzug.zuteilungen;
 
-  const relevanteLgIds = new Set<string>();
-  if (plan) {
-    const isHj1 = plan.halbjahr.endsWith("-1");
-    const isHj2 = plan.halbjahr.endsWith("-2");
-    for (const l of abzug.lerngruppen) {
-      const imPaar = l.plan_id === plan.plan_id || (plan.partner_plan_id !== null && l.plan_id === plan.partner_plan_id);
-      if (!imPaar) continue;
-      if (isHj1 && !(l.gilt_in === "beide" || l.gilt_in === "nur 1. HJ")) continue;
-      if (isHj2 && !(l.gilt_in === "beide" || l.gilt_in === "nur 2. HJ")) continue;
-      relevanteLgIds.add(l.lerngruppe_id);
-    }
-  }
+  const relevanteLgIds = new Set(
+    plan ? abzug.lerngruppen.filter((l) => giltImJahrespaar(l, plan)).map((l) => l.lerngruppe_id) : [],
+  );
 
   // N-3 / N-4: Einheitliche zeitanteilige Halbjahres-Anrechnung aktiver Aufgaben (keine Doppelzählung, keine inaktiven Aufgaben)
   const anrMap = berechneAnrechnungJePersonMap(abzug, zielPlanId);
@@ -825,26 +672,18 @@ export function berechneKollegiumListe(
 
   for (const w of wirksam) {
     const pid = w.zuteilung.person_id;
-    if (w.zuteilung.doppelbesetzung) {
-      dopMap.set(pid, (dopMap.get(pid) ?? 0) + w.zuteilung.deputat_stunden_ch);
-    } else {
-      istMap.set(pid, (istMap.get(pid) ?? 0) + w.zuteilung.deputat_stunden_ch);
-    }
+    addiere(w.zuteilung.doppelbesetzung ? dopMap : istMap, pid, w.zuteilung.deputat_stunden_ch);
     const fKrz = w.aufgabe.fach_id ? (fachById.get(w.aufgabe.fach_id)?.kuerzel ?? "?") : "?";
     const m = fachStdMap.get(pid) ?? new Map<string, Centihours>();
-    m.set(fKrz, (m.get(fKrz) ?? 0) + w.zuteilung.deputat_stunden_ch);
+    addiere(m, fKrz, w.zuteilung.deputat_stunden_ch);
     fachStdMap.set(pid, m);
   }
 
-  const kapByPerson = new Map<string, (typeof abzug.kapazitaeten)[number]>();
-  const kapAllByPerson = new Map<string, Array<(typeof abzug.kapazitaeten)[number]>>();
+  const kapAllByPerson = new Map<string, KapazitaetRec[]>();
   for (const k of abzug.kapazitaeten
     .filter((x) => x.plan_id === zielPlanId)
     .sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab))) {
-    if (!kapByPerson.has(k.person_id)) kapByPerson.set(k.person_id, k);
-    const arr = kapAllByPerson.get(k.person_id) ?? [];
-    arr.push(k);
-    kapAllByPerson.set(k.person_id, arr);
+    anhaengen(kapAllByPerson, k.person_id, k);
   }
 
   // Unterjährige Zuteilungswechsel (gilt_ab > plan.gilt_ab oder gilt_bis < plan.gilt_bis)
@@ -852,22 +691,16 @@ export function berechneKollegiumListe(
   if (plan) {
     for (const z of alleZuteilungen) {
       if (!relevanteLgIds.has(z.lerngruppe_id)) continue;
-      if (z.gilt_ab > plan.gilt_bis || z.gilt_bis < plan.gilt_ab) continue;
-      if (z.gilt_ab > plan.gilt_ab) {
-        if (!zutWechselByPerson.has(z.person_id)) {
-          zutWechselByPerson.set(z.person_id, `Zuteilung ab ${z.gilt_ab}`);
-        }
-      } else if (z.gilt_bis < plan.gilt_bis) {
-        if (!zutWechselByPerson.has(z.person_id)) {
-          zutWechselByPerson.set(z.person_id, `Zuteilung bis ${z.gilt_bis}`);
-        }
-      }
+      if (z.gilt_ab > plan.gilt_bis || z.gilt_bis < plan.gilt_ab || zutWechselByPerson.has(z.person_id)) continue;
+      if (z.gilt_ab > plan.gilt_ab) zutWechselByPerson.set(z.person_id, `Zuteilung ab ${z.gilt_ab}`);
+      else if (z.gilt_bis < plan.gilt_bis) zutWechselByPerson.set(z.person_id, `Zuteilung bis ${z.gilt_bis}`);
     }
   }
 
   const zeilen: KollegiumZeile[] = [];
   for (const p of abzug.personen) {
-    const k = kapByPerson.get(p.person_id);
+    const kaps = kapAllByPerson.get(p.person_id) ?? [];
+    const k = kaps[0];
     if (!k) continue;
 
     const faecherSet = new Set<string>();
@@ -880,10 +713,7 @@ export function berechneKollegiumListe(
       }
     }
 
-    const verfuegbar = Math.max(
-      0,
-      k.umfang_ch - k.ermaessigung_ch - k.abwesenheit_ch - k.andere_schule_ch + k.mehrleistung_ch,
-    );
+    const verfuegbar = Math.max(0, verfuegbareStunden(k));
     const anr = anrMap.get(p.person_id) ?? 0;
     const isLk = k.einheit === "Unterrichtsstunden";
     const soll = isLk ? Math.max(0, verfuegbar - anr) : 0;
@@ -895,7 +725,6 @@ export function berechneKollegiumListe(
 
     // Wechsel im Halbjahr erkennen
     const hinweise: string[] = [];
-    const kaps = kapAllByPerson.get(p.person_id) ?? [];
     if (kaps.length > 1) {
       hinweise.push(`Kapazitätsänderung ab ${kaps[1]!.gilt_ab}`);
     } else if (plan && (k.gilt_ab > plan.gilt_ab || k.gilt_bis < plan.gilt_bis)) {

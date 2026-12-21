@@ -2,9 +2,17 @@
  * Gemeinsame Hilfen der Unterrichtsverteilung und der Planstand-Auswertungen (nur paketintern, daher nicht in index.ts).
  */
 import path from "node:path";
-import { createVerifiedBackup, type FachwerkConnection } from "@fachwerk/schema";
+import { createVerifiedBackup, type Centihours, type FachwerkConnection } from "@fachwerk/schema";
 import { addDaysIso } from "./validierung.ts";
-import type { KapazitaetRec, PlanAbzug, QualifikationsRang, ZuteilungRec } from "./types.ts";
+import type {
+  KapazitaetRec,
+  LerngruppeRec,
+  PlanAbzug,
+  PlanstandRec,
+  QualifikationsRang,
+  WunschRec,
+  ZuteilungRec,
+} from "./types.ts";
 
 export const EBENE_VORSCHLAG = "Vorschlag der Fachschaft";
 export const EBENE_VORBELEGUNG = "Vorbelegung der Schulleitung";
@@ -14,6 +22,34 @@ export function ebenePrio(ebene: string): number {
   if (ebene === EBENE_ENTSCHEIDUNG) return 3;
   if (ebene === EBENE_VORBELEGUNG) return 2;
   return 1;
+}
+
+export type SaldenMap = Map<string, { soll_ch: Centihours; ist_ch: Centihours; saldo_ch: Centihours }>;
+
+export function giltLerngruppeImPlan(lg: Pick<LerngruppeRec, "gilt_in">, plan: PlanstandRec): boolean {
+  if (plan.halbjahr.endsWith("-1")) return lg.gilt_in === "beide" || lg.gilt_in === "nur 1. HJ";
+  if (plan.halbjahr.endsWith("-2")) return lg.gilt_in === "beide" || lg.gilt_in === "nur 2. HJ";
+  return true;
+}
+
+/** Gehört die Lerngruppe zum Planstand oder seinem Partner-Halbjahr (unabhängig von deren Status)? */
+export function gehoertZumJahrespaar(lg: Pick<LerngruppeRec, "plan_id">, plan: PlanstandRec): boolean {
+  return lg.plan_id === plan.plan_id || (plan.partner_plan_id !== null && lg.plan_id === plan.partner_plan_id);
+}
+
+export function giltImJahrespaar(lg: LerngruppeRec, plan: PlanstandRec): boolean {
+  return gehoertZumJahrespaar(lg, plan) && giltLerngruppeImPlan(lg, plan);
+}
+
+/** Darf der Wunsch in Auswertungen der Planung erscheinen? */
+export function sichtbarFuerPlanung(w: Pick<WunschRec, "sichtbar_fuer">): boolean {
+  return [
+    "nur Schulleitung",
+    "auch Aufgabenplanung",
+    "auch die eigene Fachschaft",
+    "Aufgabenplanung",
+    "Fachschaft",
+  ].includes(w.sichtbar_fuer);
 }
 
 /** Schneidet [cutAb, cutBis] aus der Zuteilung aus und liefert die verbleibenden Teile davor und danach. */

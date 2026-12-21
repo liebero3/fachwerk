@@ -36,10 +36,12 @@ import {
   aufnehmen,
   ebenePrio,
   ersteKapazitaetJePerson,
+  giltLerngruppeImPlan,
   personName,
   rangAusQualifikationsart,
   rangPrio,
   schneideIntervallAus,
+  type SaldenMap,
 } from "./uv-helfer.ts";
 import {
   addDaysIso,
@@ -58,7 +60,7 @@ import type {
   ZuteilungRec,
 } from "./types.ts";
 
-export { EBENE_ENTSCHEIDUNG, EBENE_VORBELEGUNG, EBENE_VORSCHLAG, ebenePrio };
+export { EBENE_ENTSCHEIDUNG, EBENE_VORBELEGUNG, EBENE_VORSCHLAG, ebenePrio, giltLerngruppeImPlan };
 
 // ---------------------------------------------------------------------------
 // Hilfsfunktionen: Jahrespaar, Ebenen, Zeitraum-Split, Korrekturgruppen
@@ -122,12 +124,6 @@ export function holeJahrespaarLerngruppen(abzug: PlanAbzug, paar: JahrespaarInfo
   return abzug.lerngruppen.filter(
     (l) => l.plan_id === paar.plan.plan_id || (koppelMitPartner && l.plan_id === paar.partner!.plan_id),
   );
-}
-
-export function giltLerngruppeImPlan(lg: Pick<LerngruppeRec, "gilt_in">, plan: PlanstandRec): boolean {
-  if (plan.halbjahr.endsWith("-1")) return lg.gilt_in === "beide" || lg.gilt_in === "nur 1. HJ";
-  if (plan.halbjahr.endsWith("-2")) return lg.gilt_in === "beide" || lg.gilt_in === "nur 2. HJ";
-  return true;
 }
 
 export function standardZeitraumFuerLerngruppe(
@@ -278,8 +274,6 @@ export interface UvKonfliktErweitert extends UvKonflikt {
   lerngruppe_bezeichnung?: string | null;
   person_kuerzel?: string | null;
 }
-
-type SaldenMap = Map<string, { soll_ch: Centihours; ist_ch: Centihours; saldo_ch: Centihours }>;
 
 export function berechneErweiterteUvKonflikte(
   abzug: PlanAbzug,
@@ -3117,7 +3111,7 @@ interface UndoKandidat {
   alt_wert_json: string;
   neu_wert_json: string;
 }
-/** Sucht in SQL (ohne 30er-Limit, deterministisch per rowid DESC, P2-3) die offenen Undo-Kandidaten für das Planungs-Paar. */
+/** Offene Undo-Kandidaten des Planungs-Paars (in SQL, ohne 30er-Limit, deterministisch per rowid DESC, P2-3). */
 function findeOffeneUndoKandidaten(conn: FachwerkConnection, paar: JahrespaarInfo): UndoKandidat[] {
   const paarIds = planungsPlanIds(paar);
   const placeholders = paarIds.map(() => "?").join(", ");
