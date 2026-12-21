@@ -2,14 +2,16 @@
  * Gemeinsame Hilfen der Unterrichtsverteilung und der Planstand-Auswertungen (nur paketintern, daher nicht in index.ts).
  */
 import path from "node:path";
-import { createVerifiedBackup, type Centihours, type FachwerkConnection } from "@fachwerk/schema";
-import { addDaysIso } from "./validierung.ts";
+import { eq } from "drizzle-orm";
+import { createVerifiedBackup, planstand, type Centihours, type FachwerkConnection } from "@fachwerk/schema";
+import { addDaysIso, kanonischerJahrgang } from "./validierung.ts";
 import type {
   KapazitaetRec,
   LerngruppeRec,
   PlanAbzug,
   PlanstandRec,
   QualifikationsRang,
+  StundentafelRec,
   WunschRec,
   ZuteilungRec,
 } from "./types.ts";
@@ -26,10 +28,22 @@ export function ebenePrio(ebene: string): number {
 
 export type SaldenMap = Map<string, { soll_ch: Centihours; ist_ch: Centihours; saldo_ch: Centihours }>;
 
+/** Übernimmt die genannten Felder unverändert (und in dieser Reihenfolge) in ein neues Objekt. */
+export function felder<T extends object, K extends keyof T>(quelle: T, ...namen: K[]): Pick<T, K> {
+  return Object.fromEntries(namen.map((n) => [n, quelle[n]])) as Pick<T, K>;
+}
+
+export function ladePlanstand(conn: Pick<FachwerkConnection, "db">, planId: string) {
+  return conn.db.select().from(planstand).where(eq(planstand.plan_id, planId)).all()[0];
+}
+
+export function giltImHalbjahr(lg: Pick<LerngruppeRec, "gilt_in">, istHj2: boolean): boolean {
+  return lg.gilt_in === "beide" || lg.gilt_in === (istHj2 ? "nur 2. HJ" : "nur 1. HJ");
+}
+
 export function giltLerngruppeImPlan(lg: Pick<LerngruppeRec, "gilt_in">, plan: PlanstandRec): boolean {
-  if (plan.halbjahr.endsWith("-1")) return lg.gilt_in === "beide" || lg.gilt_in === "nur 1. HJ";
-  if (plan.halbjahr.endsWith("-2")) return lg.gilt_in === "beide" || lg.gilt_in === "nur 2. HJ";
-  return true;
+  if (!/-[12]$/.test(plan.halbjahr)) return true;
+  return giltImHalbjahr(lg, plan.halbjahr.endsWith("-2"));
 }
 
 /** Gehört die Lerngruppe zum Planstand oder seinem Partner-Halbjahr (unabhängig von deren Status)? */
@@ -39,6 +53,36 @@ export function gehoertZumJahrespaar(lg: Pick<LerngruppeRec, "plan_id">, plan: P
 
 export function giltImJahrespaar(lg: LerngruppeRec, plan: PlanstandRec): boolean {
   return gehoertZumJahrespaar(lg, plan) && giltLerngruppeImPlan(lg, plan);
+}
+
+/** Je Aufgabe und kanonischem Jahrgang die zum Stichtag geltende (sonst die früheste künftige) Stundentafelzeile. */
+export function geltendeStundentafeln<T extends Pick<StundentafelRec, "aufgabe_id" | "jahrgang" | "gueltig_ab">>(
+  zeilen: readonly T[],
+  stichtag: string,
+): Map<string, Map<string, T>> {
+  const jeAufgabe = new Map<string, Map<string, T>>();
+  for (const st of [...zeilen].sort((a, b) => a.gueltig_ab.localeCompare(b.gueltig_ab))) {
+    const tafel = jeAufgabe.get(st.aufgabe_id) ?? new Map<string, T>();
+    jeAufgabe.set(st.aufgabe_id, tafel);
+    const jg = kanonischerJahrgang(st.jahrgang);
+    const bisher = tafel.get(jg);
+    if (!bisher || (st.gueltig_ab <= stichtag && st.gueltig_ab >= bisher.gueltig_ab)) tafel.set(jg, st);
+  }
+  return jeAufgabe;
+}
+
+/** Stundentafel × Züge im jeweiligen Halbjahr. */
+export function stundentafelAnteil(
+  tafel: Map<string, Pick<StundentafelRec, "halbjahre" | "wochenstunden_ch">> | undefined,
+  zuegeJeJahrgang: Record<string, number>,
+  istHj2: boolean,
+): Centihours {
+  let summe = 0;
+  for (const [jg, st] of tafel ?? []) {
+    if (st.halbjahre === (istHj2 ? "nur das erste" : "nur das zweite")) continue;
+    summe += (zuegeJeJahrgang[jg] ?? 0) * st.wochenstunden_ch;
+  }
+  return summe;
 }
 
 /** Darf der Wunsch in Auswertungen der Planung erscheinen? */
