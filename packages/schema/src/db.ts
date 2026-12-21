@@ -3,6 +3,7 @@ import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3"
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { protokolliereRegelverstoesse, setzeIntegritaetsTrigger } from "./integritaet.ts";
 import * as schema from "./schema.ts";
 
 export type FachwerkDb = BetterSQLite3Database<typeof schema>;
@@ -867,6 +868,21 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
         CREATE UNIQUE INDEX IF NOT EXISTS "ux_portal_paket_log_kanal_richtung_nr"
           ON "portal_paket_log" ("kanal_id", "richtung", "paket_nr");
       `);
+    },
+  },
+  {
+    version: 7,
+    name: "007_indizes_und_integritaetsregeln",
+    run: (sqlite) => {
+      // Beide Spalten werden beim Löschen jeder einzelnen Lerngruppe durchsucht (Fremdschlüsselprüfung und
+      // Umhängen beim Übergang Planung -> gültig). Ohne Index wächst der Aufwand quadratisch mit dem Bestand.
+      sqlite.exec(`
+        CREATE INDEX IF NOT EXISTS "ix_lerngruppe_vorgaenger" ON "lerngruppe" ("vorgaenger_id");
+        CREATE INDEX IF NOT EXISTS "ix_wunsch_lerngruppe" ON "wunsch" ("lerngruppe_id");
+      `);
+      // Bestandszeilen bleiben unverändert; Abweichungen werden im Änderungsprotokoll festgehalten.
+      protokolliereRegelverstoesse(sqlite, "Migration 007");
+      setzeIntegritaetsTrigger(sqlite);
     },
   },
 ];

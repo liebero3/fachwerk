@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  EINSATZSTATUS_WERTE,
+  IMPORT_ANRECHNUNG_TOEPFE,
+  KAPAZITAET_EINHEITEN,
+  LERNGRUPPE_GILT_IN,
+  LERNGRUPPE_KOOPERATIONEN,
+} from "./wertelisten.ts";
 
 export const IMPORT_PAKET_FORMAT = "fachwerk-import.v1" as const;
 
@@ -35,17 +42,13 @@ export const ImportPersonSchema = z.object({
 
 export const ImportKapazitaetSchema = z.object({
   svws_lehrer_id: z.number().int(),
-  einheit: z.enum(["Unterrichtsstunden", "Zeitstunden"]).default("Unterrichtsstunden"),
+  einheit: z.enum(KAPAZITAET_EINHEITEN).default("Unterrichtsstunden"),
   /** Alle Stundenwerte im Importpaket als Festkomma-Hundertstel (z. B. 25,5 Std. -> 2550). */
   umfang_ch: z.number().int(),
   ermaessigung_ch: z.number().int().default(0),
   abwesenheit_ch: z.number().int().default(0),
   mehrleistung_ch: z.number().int().default(0),
-  einsatzstatus: z.enum([
-    "nur hier tätig",
-    "Stammschule hier und auch anderswo tätig",
-    "Stammschule anderswo",
-  ]).default("nur hier tätig"),
+  einsatzstatus: z.enum(EINSATZSTATUS_WERTE).default("nur hier tätig"),
   stammschul_nr: z.string().nullable().default(null),
   rechtsverhaeltnis: z.string().nullable().default(null),
   beschaeftigungsart: z.string().nullable().default(null),
@@ -92,8 +95,8 @@ export const ImportLerngruppeSchema = z.object({
   kursart: z.string(),
   wochenstunden_ch: z.number().int().nonnegative(),
   schuelerzahl: z.number().int().nonnegative(),
-  gilt_in: z.enum(["beide", "nur 1. HJ", "nur 2. HJ"]).default("beide"),
-  kooperation: z.enum(["nein", "eigener Kurs mit Externen", "Kurs an Partnerschule"]).default("nein"),
+  gilt_in: z.enum(LERNGRUPPE_GILT_IN).default("beide"),
+  kooperation: z.enum(LERNGRUPPE_KOOPERATIONEN).default("nein"),
   schiene: z.string().nullable().default(null),
   svws_kurzbez: z.string().nullable().default(null),
   klassen_kuerzel: z.string().nullable().default(null),
@@ -115,11 +118,7 @@ export const ImportAnrechnungSchema = z.object({
   svws_lehrer_id: z.number().int(),
   anrechnungsgrund_krz: z.string(),
   stunden_ch: z.number().int().nonnegative(),
-  topf_vorschlag: z.enum([
-    "Anrechnungsstunden der Schule",
-    "Leitungszeit",
-    "zweckgebundene Zuweisung",
-  ]),
+  topf_vorschlag: z.enum(IMPORT_ANRECHNUNG_TOEPFE),
 });
 
 export const ImportFunktionSchema = z.object({

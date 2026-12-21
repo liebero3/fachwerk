@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   sqliteTable,
   text,
@@ -5,8 +6,18 @@ import {
   real,
   primaryKey,
   uniqueIndex,
+  index,
   type AnySQLiteColumn,
 } from "drizzle-orm/sqlite-core";
+import * as W from "./wertelisten.ts";
+
+/**
+ * Textspalte mit geschlossener Werteliste. Aus der hier hinterlegten Liste (`enumValues`) entstehen auch die
+ * Prüf-Trigger der Datenbank (`integritaet.ts`). Der TypeScript-Typ bleibt `string`, bis die Fachlogik ihre
+ * Rohwerte (Import, Musterschule, Tabellen-Einfügen) typisiert übergibt.
+ */
+const werte = (name: string, liste: readonly [string, ...string[]]) =>
+  text(name, { enum: liste as [string, ...string[]] });
 
 // ---------------------------------------------------------------------------
 // 1. Zeitachse & Prognoseszenarien
@@ -17,7 +28,7 @@ export const planstand = sqliteTable("planstand", {
   halbjahr: text("halbjahr").notNull(),
   gilt_ab: text("gilt_ab").notNull(),
   gilt_bis: text("gilt_bis").notNull(),
-  art: text("art").notNull(), // gültig | Planung | Variante | abgeschlossen
+  art: werte("art", W.PLANSTAND_ARTEN).notNull(),
   basis_plan_id: text("basis_plan_id").references((): AnySQLiteColumn => planstand.plan_id),
   partner_plan_id: text("partner_plan_id").references((): AnySQLiteColumn => planstand.plan_id),
   bezeichnung: text("bezeichnung").notNull(),
@@ -102,7 +113,7 @@ export const person = sqliteTable("person", {
   befristet_bis: text("befristet_bis"),
   abgang_voraussichtlich: text("abgang_voraussichtlich"),
   abgang_art: text("abgang_art"),
-  abgang_sicherheit: text("abgang_sicherheit"),
+  abgang_sicherheit: werte("abgang_sicherheit", W.ABGANG_SICHERHEITEN),
   ist_platzhalter: integer("ist_platzhalter", { mode: "boolean" }).notNull().default(false),
   erfasst_quelle: text("erfasst_quelle").notNull(),
   stand: text("stand").notNull(),
@@ -119,14 +130,14 @@ export const kapazitaet = sqliteTable(
       .references(() => planstand.plan_id, { onDelete: "cascade" }),
     gilt_ab: text("gilt_ab").notNull(),
     gilt_bis: text("gilt_bis").notNull(),
-    einheit: text("einheit").notNull().default("Unterrichtsstunden"),
+    einheit: werte("einheit", W.KAPAZITAET_EINHEITEN).notNull().default("Unterrichtsstunden"),
     umfang_ch: integer("umfang_ch").notNull().default(0),
     ermaessigung_ch: integer("ermaessigung_ch").notNull().default(0),
     abwesenheit_ch: integer("abwesenheit_ch").notNull().default(0),
     mehrleistung_ch: integer("mehrleistung_ch").notNull().default(0),
-    einsatzstatus: text("einsatzstatus").notNull().default("nur hier tätig"),
+    einsatzstatus: werte("einsatzstatus", W.EINSATZSTATUS_WERTE).notNull().default("nur hier tätig"),
     andere_schule_ch: integer("andere_schule_ch").notNull().default(0),
-    zeilenart: text("zeilenart").notNull().default("importiert"),
+    zeilenart: werte("zeilenart", W.ZEILENARTEN).notNull().default("importiert"),
     version: integer("version").notNull().default(1),
     erfasst_quelle: text("erfasst_quelle").notNull(),
     stand: text("stand").notNull(),
@@ -190,7 +201,7 @@ export const aufgabe = sqliteTable("aufgabe", {
   fundstelle: text("fundstelle"),
   besetzung_durch: text("besetzung_durch"),
   asd_anrechnungsgrund: text("asd_anrechnungsgrund"),
-  fuehrende_quelle: text("fuehrende_quelle").notNull().default("Werkzeug"),
+  fuehrende_quelle: werte("fuehrende_quelle", W.FUEHRENDE_QUELLEN).notNull().default("Werkzeug"),
   svws_funktion_id: integer("svws_funktion_id"),
   aktiv: integer("aktiv", { mode: "boolean" }).notNull().default(true),
   version: integer("version").notNull().default(1),
@@ -227,11 +238,11 @@ export const bedarf = sqliteTable(
     soll_personen: integer("soll_personen"),
     soll_vertretung: integer("soll_vertretung"),
     anrechnung_vorgesehen_ch: integer("anrechnung_vorgesehen_ch").notNull().default(0),
-    anrechnung_aus: text("anrechnung_aus"),
-    herkunft: text("herkunft").notNull().default("Stundentafel"),
-    sicherheit: text("sicherheit").notNull().default("feststehend"),
+    anrechnung_aus: werte("anrechnung_aus", W.ANRECHNUNG_TOPF_WERTE),
+    herkunft: werte("herkunft", W.BEDARF_HERKUNFT_WERTE).notNull().default("Stundentafel"),
+    sicherheit: werte("sicherheit", W.BEDARF_SICHERHEITEN).notNull().default("feststehend"),
     berechnung: text("berechnung"),
-    zeilenart: text("zeilenart").notNull().default("importiert"),
+    zeilenart: werte("zeilenart", W.ZEILENARTEN).notNull().default("importiert"),
     version: integer("version").notNull().default(1),
     erfasst_quelle: text("erfasst_quelle").notNull(),
     stand: text("stand").notNull(),
@@ -248,7 +259,7 @@ export const stundentafel = sqliteTable(
     jahrgang: text("jahrgang").notNull(),
     gueltig_ab: text("gueltig_ab").notNull(),
     wochenstunden_ch: integer("wochenstunden_ch").notNull(),
-    halbjahre: text("halbjahre").notNull().default("beide"),
+    halbjahre: werte("halbjahre", W.STUNDENTAFEL_HALBJAHRE).notNull().default("beide"),
     erfasst_quelle: text("erfasst_quelle").notNull(),
     stand: text("stand").notNull(),
   },
@@ -265,7 +276,7 @@ export const jahrgangsgeruest = sqliteTable(
     schuelerzahl: integer("schuelerzahl").notNull().default(0),
     zuege: integer("zuege"),
     grundlage: text("grundlage").notNull().default("Ist"),
-    zeilenart: text("zeilenart").notNull().default("importiert"),
+    zeilenart: werte("zeilenart", W.ZEILENARTEN).notNull().default("importiert"),
     erfasst_quelle: text("erfasst_quelle").notNull(),
     stand: text("stand").notNull(),
   },
@@ -292,12 +303,12 @@ export const einsatz = sqliteTable(
     unterrichtsstunden_ch: integer("unterrichtsstunden_ch").notNull().default(0),
     doppelbesetzung_ch: integer("doppelbesetzung_ch").notNull().default(0),
     anrechnungsstunden_ch: integer("anrechnungsstunden_ch").notNull().default(0),
-    anrechnung_aus: text("anrechnung_aus"),
+    anrechnung_aus: werte("anrechnung_aus", W.ANRECHNUNG_TOPF_WERTE),
     rolle: text("rolle").notNull().default("Leitung"),
     detail: text("detail").notNull().default(""),
     beginnt_am: text("beginnt_am"),
     endet_am: text("endet_am"),
-    zeilenart: text("zeilenart").notNull().default("geplant"),
+    zeilenart: werte("zeilenart", W.ZEILENARTEN).notNull().default("geplant"),
     erfasst_quelle: text("erfasst_quelle").notNull(),
     stand: text("stand").notNull(),
   },
@@ -315,7 +326,7 @@ export const wunsch = sqliteTable("wunsch", {
   aufgabe_id: text("aufgabe_id").references(() => aufgabe.aufgabe_id),
   lerngruppe_id: text("lerngruppe_id").references(() => lerngruppe.lerngruppe_id),
   qualifikation_id: text("qualifikation_id").references(() => qualifikation.qualifikation_id),
-  richtung: text("richtung").notNull(),
+  richtung: werte("richtung", W.WUNSCH_RICHTUNGEN).notNull(),
   stufe: text("stufe"),
   jahrgang: text("jahrgang"),
   stunden_von_ch: integer("stunden_von_ch"),
@@ -329,7 +340,7 @@ export const wunsch = sqliteTable("wunsch", {
   herkunft_sign_fingerabdruck: text("herkunft_sign_fingerabdruck"),
   erfasst_quelle: text("erfasst_quelle").notNull(),
   stand: text("stand").notNull(),
-});
+}, (t) => [index("ix_wunsch_lerngruppe").on(t.lerngruppe_id)]);
 
 export const vereinbarung = sqliteTable("vereinbarung", {
   vereinbarung_id: text("vereinbarung_id").primaryKey(),
@@ -342,7 +353,7 @@ export const vereinbarung = sqliteTable("vereinbarung", {
   ziel: text("ziel").notNull(),
   unterstuetzung: text("unterstuetzung").notNull(),
   termin: text("termin"),
-  status: text("status").notNull().default("offen"),
+  status: werte("status", W.VEREINBARUNG_STATUS_WERTE).notNull().default("offen"),
   gespraech_am: text("gespraech_am").notNull(),
   sl_bestaetigt_am: text("sl_bestaetigt_am"),
   lk_bestaetigt_am: text("lk_bestaetigt_am"),
@@ -373,19 +384,19 @@ export const lerngruppe = sqliteTable("lerngruppe", {
   kursart: text("kursart").notNull(),
   wochenstunden_ch: integer("wochenstunden_ch").notNull(),
   schuelerzahl: integer("schuelerzahl"),
-  gilt_in: text("gilt_in").notNull().default("beide"),
-  kooperation: text("kooperation").notNull().default("nein"),
+  gilt_in: werte("gilt_in", W.LERNGRUPPE_GILT_IN).notNull().default("beide"),
+  kooperation: werte("kooperation", W.LERNGRUPPE_KOOPERATIONEN).notNull().default("nein"),
   kooperationsschule: text("kooperationsschule"),
   schiene: text("schiene"),
   vorgaenger_id: text("vorgaenger_id").references((): AnySQLiteColumn => lerngruppe.lerngruppe_id),
-  zeilenart: text("zeilenart").notNull().default("importiert"),
+  zeilenart: werte("zeilenart", W.ZEILENARTEN).notNull().default("importiert"),
   svws_lerngruppe_id: text("svws_lerngruppe_id"),
   svws_kurzbez: text("svws_kurzbez"),
   klassen_kuerzel: text("klassen_kuerzel"),
   version: integer("version").notNull().default(1),
   erfasst_quelle: text("erfasst_quelle").notNull(),
   stand: text("stand").notNull(),
-});
+}, (t) => [index("ix_lerngruppe_vorgaenger").on(t.vorgaenger_id)]);
 
 export const fachrahmen = sqliteTable(
   "fachrahmen",
@@ -417,7 +428,7 @@ export const fachschaftsstatus = sqliteTable(
     fach_id: text("fach_id")
       .notNull()
       .references(() => fach.fach_id, { onDelete: "cascade" }),
-    status: text("status").notNull().default("offen"),
+    status: werte("status", W.FACHSCHAFTSSTATUS_WERTE).notNull().default("offen"),
     eingereicht_am: text("eingereicht_am"),
     quelle_formular: text("quelle_formular"),
     erfasst_quelle: text("erfasst_quelle").notNull(),
@@ -435,14 +446,14 @@ export const zuteilung = sqliteTable(
     person_id: text("person_id")
       .notNull()
       .references(() => person.person_id, { onDelete: "cascade" }),
-    ebene: text("ebene").notNull(),
+    ebene: werte("ebene", W.ZUTEILUNG_EBENEN).notNull(),
     gilt_ab: text("gilt_ab").notNull(),
     gilt_bis: text("gilt_bis").notNull(),
     wochenstunden_ch: integer("wochenstunden_ch").notNull(),
     deputat_stunden_ch: integer("deputat_stunden_ch").notNull(),
     doppelbesetzung: integer("doppelbesetzung", { mode: "boolean" }).notNull().default(false),
     bemerkung: text("bemerkung"),
-    zeilenart: text("zeilenart").notNull().default("importiert"),
+    zeilenart: werte("zeilenart", W.ZEILENARTEN).notNull().default("importiert"),
     erfasst_quelle: text("erfasst_quelle").notNull(),
     stand: text("stand").notNull(),
   },
@@ -532,7 +543,7 @@ export const variante_aenderung = sqliteTable("variante_aenderung", {
     .references(() => planstand.plan_id, { onDelete: "cascade" }),
   ziel_tabelle: text("ziel_tabelle").notNull(),
   ziel_id: text("ziel_id").notNull(),
-  aktion: text("aktion").notNull(), // set | insert | delete
+  aktion: werte("aktion", W.VARIANTE_AKTIONEN).notNull(),
   payload_json: text("payload_json").notNull(),
   erstellt_am: text("erstellt_am").notNull(),
   erfasst_quelle: text("erfasst_quelle").notNull(),
@@ -557,7 +568,7 @@ export const uv_konflikt_status = sqliteTable(
       .references(() => planstand.plan_id, { onDelete: "cascade" }),
     konflikt_key: text("konflikt_key").notNull(),
     lerngruppe_id: text("lerngruppe_id").references(() => lerngruppe.lerngruppe_id, { onDelete: "cascade" }),
-    status: text("status").notNull().default("offen"), // offen | in_klaerung | geklaert_bleibt_so
+    status: werte("status", W.UV_KONFLIKT_STATUS_WERTE).notNull().default("offen"),
     notiz: text("notiz"),
     aktualisiert_am: text("aktualisiert_am").notNull(),
     benutzer_kennung: text("benutzer_kennung").notNull(),
@@ -596,7 +607,7 @@ export const besetzungsvorgang = sqliteTable("besetzungsvorgang", {
   plan_id: text("plan_id")
     .notNull()
     .references(() => planstand.plan_id, { onDelete: "cascade" }),
-  status: text("status").notNull(), // in_ausschreibung | uebergabe_laeuft
+  status: werte("status", W.BESETZUNGSVORGANG_STATUS_WERTE).notNull(),
   ausschreibung_am: text("ausschreibung_am"),
   besetzt_ab: text("besetzt_ab"),
   uebergabe_bis: text("uebergabe_bis"),
@@ -630,10 +641,10 @@ export const rueckmeldung = sqliteTable("rueckmeldung", {
   person_id: text("person_id")
     .notNull()
     .references(() => person.person_id, { onDelete: "cascade" }),
-  bezug_typ: text("bezug_typ").notNull(),
+  bezug_typ: werte("bezug_typ", W.RUECKMELDUNG_BEZUG_TYPEN).notNull(),
   bezug_id: text("bezug_id").notNull(),
   text_inhalt: text("text_inhalt").notNull(),
-  status: text("status").notNull().default("offen"),
+  status: werte("status", W.RUECKMELDUNG_STATUS_WERTE).notNull().default("offen"),
   antwort_text: text("antwort_text"),
   erstellt_am: text("erstellt_am").notNull(),
   erledigt_am: text("erledigt_am"),
@@ -659,14 +670,17 @@ export const svws_berichtigung = sqliteTable(
     code: text("code").notNull(),
     text_inhalt: text("text_inhalt").notNull(),
     bezug: text("bezug"),
-    quelle: text("quelle").notNull().default("SVWS-Import"), // SVWS-Import | Rueckmeldung | Manuell
-    status: text("status").notNull().default("offen"), // offen | erledigt
+    quelle: werte("quelle", W.BERICHTIGUNG_QUELLEN).notNull().default("SVWS-Import"),
+    status: werte("status", W.BERICHTIGUNG_STATUS_WERTE).notNull().default("offen"),
     erstellt_am: text("erstellt_am").notNull(),
     erledigt_am: text("erledigt_am"),
     erledigt_von: text("erledigt_von"),
     notiz: text("notiz"),
   },
-  (t) => [uniqueIndex("ux_svws_berichtigung_plan_schluessel").on(t.plan_id, t.schluessel)],
+  (t) => [
+    uniqueIndex("ux_svws_berichtigung_plan_schluessel").on(t.plan_id, t.schluessel),
+    uniqueIndex("ux_svws_berichtigung_null_plan_schluessel").on(t.schluessel).where(sql`"plan_id" IS NULL`),
+  ],
 );
 
 export const portal_verbindung = sqliteTable("portal_verbindung", {
@@ -698,18 +712,18 @@ export const portal_kopplungscode = sqliteTable("portal_kopplungscode", {
   gueltig_bis: text("gueltig_bis").notNull(),
   eingeloest_am: text("eingeloest_am"),
   erstellt_am: text("erstellt_am").notNull(),
-});
+}, (t) => [index("ix_portal_kopplungscode_person").on(t.person_id)]);
 
 export const portal_paket_log = sqliteTable(
   "portal_paket_log",
   {
     eintrag_id: text("eintrag_id").primaryKey(),
     kanal_id: text("kanal_id").notNull().default(""),
-    richtung: text("richtung").notNull(), // hin | rueck
+    richtung: werte("richtung", W.PORTAL_RICHTUNGEN).notNull(),
     paket_nr: integer("paket_nr").notNull(),
     paket_sha256: text("paket_sha256").notNull(),
     personen_anzahl: integer("personen_anzahl").notNull().default(0),
-    uebertragungsweg: text("uebertragungsweg").notNull(), // datei | https_sync
+    uebertragungsweg: werte("uebertragungsweg", W.PORTAL_UEBERTRAGUNGSWEGE).notNull(),
     zeitpunkt: text("zeitpunkt").notNull(),
     benutzer_kennung: text("benutzer_kennung").notNull(),
   },
@@ -726,7 +740,7 @@ export const user = sqliteTable("user", {
   email: text("email").notNull().unique(),
   emailVerified: integer("email_verified", { mode: "boolean" }).notNull().default(false),
   image: text("image"),
-  role: text("role").notNull().default("schulleitung"),
+  role: werte("role", W.BENUTZER_ROLLEN).notNull().default("schulleitung"),
   twoFactorEnabled: integer("two_factor_enabled", { mode: "boolean" }).default(false),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),

@@ -126,6 +126,9 @@ Die Schärfung vor Stufe 0 ergänzt das fachliche Kernmodell um eine kleine, kla
 - **GVP-Reihenfolge & `einsatz.detail`:** `aufgabe.gvp_sortierung` steuert die Reihenfolge innerhalb von `gvp_bereich`; `einsatz.detail` ist `NOT NULL DEFAULT ''`, damit der eindeutige Index `(person_id, aufgabe_id, plan_id, rolle, detail)` in SQLite nicht durch `NULL`-Werte ausgehebelt wird.
 - **Nachweis-Verlängerungen:** `person_qualifikation` erhält eine eigene `id` (statt reinem Verbund-PK), sodass erneuerte Pflichtnachweise (Erste Hilfe, Rettungsfähigkeit, Strahlenschutz) mit Ausstellungs- und Ablaufdatum sauber nachvollziehbar bleiben.
 
+- **Eine Quelle für Wertelisten, Prüfung in der Datenbank (Schema v7):** `packages/schema/src/wertelisten.ts` speist Drizzle-Schema, Zod-Verträge und Prüf-Trigger. Die Trigger prüfen Wertelisten und `gilt_ab <= gilt_bis` nur bei neuen oder geänderten Werten; abweichende Bestandszeilen bleiben erhalten und stehen nach der Migration im Änderungsprotokoll (`bestandspruefung_abweichung`). Wer eine Werteliste ändert, braucht eine neue Migration, die `setzeIntegritaetsTrigger` aufruft. Ein Test vergleicht die migrierte Datenbank mit dem Drizzle-Schema.
+- **Planabzug aus dem Speicher:** `ladePlanAbzugAusDb` liest nur neu, wenn sich die Datenbank geändert hat. In Transaktionen liest die Funktion immer frisch. Der gelieferte Abzug ist eingefroren und darf nicht verändert werden.
+
 ### 4.2 Externe Schlüssel und Zuordnungstabellen
 
 Damit Import, Rückkontrolle und Exporte (Übergabeliste, `GPU002.txt`) ohne Freitext-Raten funktionieren, ergänzt die Umsetzungs-DDL die fachlichen Tabellen um eine schmale Zuordnungsschicht:
@@ -150,6 +153,15 @@ Damit Import, Rückkontrolle und Exporte (Übergabeliste, `GPU002.txt`) ohne Fre
 | `gvp_fassung` | PK `fassung_id`, FK `plan_id`, `versionsnummer`, `stand`, `abzug_json`, `geprueft_am`, `benehmen_am`, `genehmigung_am`, `aktenzeichen`, `bemerkung` | Unveränderliche Archivfassung des GVP inkl. Änderungsliste zur Vorfassung sowie Nachweis von Prüfung (BASS 21-02 Nr. 7), Benehmen (Nr. 5 Ziffer 2) und Genehmigung (Nr. 5 Ziffer 4). |
 | `rueckmeldung` | PK `rueckmeldung_id`, FK `person_id`, `bezug_typ`, `bezug_id`, `text`, `status` (`offen`, `im_svws_berichtigen`, `im_werkzeug_berichtigt`, `bestaetigt`), `antwort_text`, `erstellt_am`, `erledigt_am` | Vier-Stationen-Ablauf für „Unstimmigkeit melden“ aus dem Lehrkräfte-Personenblatt (Schutzklasse 1, nach Erledigung gemäß Frist löschbar). |
 | `aenderungsprotokoll` | PK `log_id`, `zeitpunkt`, `benutzer_kennung`, `tabelle`, `datensatz_id`, `aktion`, `alt_wert_json`, `neu_wert_json` | Nachvollziehbarkeit von Entscheidungen in Schutzklasse 1. **Ausschluss:** Inhalte der Schutzklassen 2 (`wunsch`) und 3 (`vereinbarung`) werden im Änderungsprotokoll niemals im Klartext protokolliert. |
+
+Offene Verbesserungen der Datenstruktur, nach Nutzen und Risiko geordnet:
+
+1. Eindeutigkeit externer Kennungen in `person_extern` auch in der Datenbank sichern (SVWS: `extern_id`, OIDC: `extern_id` + `oidc_sub`). Vorher Bestand auf Doppelungen prüfen.
+2. Die Schreibweisen `zweckgebunden` und `zweckgebundene Zuweisung` für denselben Anrechnungstopf vereinheitlichen.
+3. Wertelisten in der Fachlogik typisieren: Drizzle-Spalten geben dann die Literaltypen statt `string` zurück, rund 35 Schreibstellen brauchen eine Prüfung ihrer Rohwerte.
+4. `uv_fassung.abzug_json` und `gvp_fassung.abzug_json` erst beim Öffnen einer Fassung laden.
+5. Ungenutztes entfernen oder fertig bauen: `import_entwurf` und `import_zuordnung` werden nirgends beschrieben, `einsatz.unterrichtsstunden_ch` und `doppelbesetzung_ch` sind immer 0. `vereinbarung.von_beiden_bestaetigt` folgt aus den beiden Bestätigungsdaten, gehört aber zum Portal-Paketformat.
+6. Überlappungsfreiheit von `zuteilung` und `kapazitaet` bleibt in der Fachlogik: Der Import schreibt neue Zeilen, bevor er entfallene löscht, und lässt geplante Teilzeiträume neben importierten stehen.
 
 ### 4.4 Vereinheitlichte Fachregeln
 
