@@ -38,41 +38,29 @@ function resolvePortalSecret(): string {
 /** Liest einen oder mehrere konfigurierte OIDC-Provider (Keycloak, Logineo NRW, IServ, Entra ID) aus Env. */
 export function getConfiguredOidcProviders(): OidcProviderInfo[] {
   const list: OidcProviderInfo[] = [];
+  const ergaenze = ({ providerId, label, issuer, clientId, clientSecret }: Partial<OidcProviderInfo>) => {
+    if (!providerId || !issuer || !clientId || !clientSecret) return;
+    list.push({ providerId, label: label || providerId, issuer: issuer.replace(/\/$/, ""), clientId, clientSecret });
+  };
 
   const multiJson = process.env.FACHWERK_PORTAL_OIDC_PROVIDERS_JSON?.trim();
   if (multiJson) {
     try {
-      const parsed = JSON.parse(multiJson) as Array<Partial<OidcProviderInfo>>;
-      for (const item of parsed) {
-        if (item.providerId && item.issuer && item.clientId && item.clientSecret) {
-          list.push({
-            providerId: item.providerId,
-            label: item.label || item.providerId,
-            issuer: item.issuer.replace(/\/$/, ""),
-            clientId: item.clientId,
-            clientSecret: item.clientSecret,
-          });
-        }
-      }
+      for (const item of JSON.parse(multiJson) as Array<Partial<OidcProviderInfo>>) ergaenze(item);
     } catch {
       // Ungültiges JSON ignorieren
     }
   }
 
-  const issuer = process.env.FACHWERK_PORTAL_OIDC_ISSUER?.trim();
-  const clientId = process.env.FACHWERK_PORTAL_OIDC_CLIENT_ID?.trim();
-  const clientSecret = process.env.FACHWERK_PORTAL_OIDC_CLIENT_SECRET?.trim();
-  if (issuer && clientId && clientSecret) {
-    const providerId = process.env.FACHWERK_PORTAL_OIDC_PROVIDER_ID?.trim() || "keycloak";
-    if (!list.some((p) => p.providerId === providerId)) {
-      list.push({
-        providerId,
-        label: process.env.FACHWERK_PORTAL_OIDC_LABEL?.trim() || "Schul-Anmeldung (OIDC / Keycloak)",
-        issuer: issuer.replace(/\/$/, ""),
-        clientId,
-        clientSecret,
-      });
-    }
+  const providerId = process.env.FACHWERK_PORTAL_OIDC_PROVIDER_ID?.trim() || "keycloak";
+  if (!list.some((p) => p.providerId === providerId)) {
+    ergaenze({
+      providerId,
+      label: process.env.FACHWERK_PORTAL_OIDC_LABEL?.trim() || "Schul-Anmeldung (OIDC / Keycloak)",
+      issuer: process.env.FACHWERK_PORTAL_OIDC_ISSUER?.trim(),
+      clientId: process.env.FACHWERK_PORTAL_OIDC_CLIENT_ID?.trim(),
+      clientSecret: process.env.FACHWERK_PORTAL_OIDC_CLIENT_SECRET?.trim(),
+    });
   }
 
   return list;

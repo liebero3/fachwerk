@@ -29,7 +29,7 @@ export async function POST(req: Request) {
   }
 
   const body = await leseJson(req, 8 * 1024, bodySchema, "person_id fehlt.");
-  if (!body.ok) return body.response;
+  if (body instanceof NextResponse) return body;
 
   const person = db
     .prepare(`SELECT person_id, kuerzel, name, vorname FROM portal_person_snapshot WHERE person_id = ?`)

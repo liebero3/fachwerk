@@ -464,6 +464,16 @@ function AppShellHeader({
   );
 }
 
+/** Hinweis, wenn der angefragte Planstand oder die Variante nicht wie gewünscht geöffnet werden konnte. */
+export function Kontexthinweis({ text }: { text: string | null }) {
+  if (!text) return null;
+  return (
+    <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+      {text}
+    </div>
+  );
+}
+
 export function AppShell({ children, ...kopf }: ShellProps & { children: React.ReactNode }) {
   return (
     <div className="min-h-screen flex flex-col">

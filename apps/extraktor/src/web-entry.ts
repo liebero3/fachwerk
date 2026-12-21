@@ -38,11 +38,9 @@ function initOfflineExtraktor() {
     statusEl.style.color = isError ? "#991b1b" : "#065f46";
   };
 
-  const getAbschnittId = (): number | undefined => {
-    const raw = abschnittInput?.value.trim() ?? "";
-    if (!raw) return undefined;
-    const n = Number.parseInt(raw, 10);
-    return Number.isFinite(n) ? n : undefined;
+  const sperreKnoepfe = (gesperrt: boolean) => {
+    btnExtract.disabled = gesperrt;
+    btnDiagnose.disabled = gesperrt;
   };
 
   async function run(mode: "extract" | "diagnose") {
@@ -51,13 +49,13 @@ function initOfflineExtraktor() {
       setStatus("Bitte zuerst eine SVWS-Sicherung (.sqlite oder .zip) auswählen.", true);
       return;
     }
-    btnExtract!.disabled = true;
-    btnDiagnose!.disabled = true;
+    sperreKnoepfe(true);
     setStatus("Verarbeite vollständig lokal im Arbeitsspeicher (ohne Netzverbindung)…");
     outputEl!.textContent = "";
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const abschnittId = getAbschnittId();
+      const eingabe = Number.parseInt(abschnittInput?.value ?? "", 10);
+      const abschnittId = Number.isNaN(eingabe) ? undefined : eingabe;
       if (mode === "diagnose") {
         const bericht = await diagnoseAusBytesWasm(bytes, { abschnittId, wasmBinary });
         outputEl!.textContent = JSON.stringify(bericht, null, 2);
@@ -86,8 +84,7 @@ function initOfflineExtraktor() {
     } catch (err) {
       setStatus(`Fehler: ${err instanceof Error ? err.message : String(err)}`, true);
     } finally {
-      btnExtract!.disabled = false;
-      btnDiagnose!.disabled = false;
+      sperreKnoepfe(false);
     }
   }
 

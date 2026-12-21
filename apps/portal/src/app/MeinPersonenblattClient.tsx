@@ -49,6 +49,11 @@ const RUECKMELDUNG_STATUS: Record<string, string> = {
   im_werkzeug_berichtigt: "Im Werkzeug berichtigt",
 };
 
+const STUNDENFELDER = [
+  ["stdVon", "Stunden von (optional)", "z. B. 12"],
+  ["stdBis", "Stunden bis (optional)", "z. B. 18"],
+] as const;
+
 const FELD = "w-full rounded border border-slate-300 bg-white px-2 py-1.5";
 
 function Feld({ label, block = "", children }: { label: string; block?: string; children: React.ReactNode }) {
@@ -249,21 +254,34 @@ export function MeinPersonenblattClient({
     </button>
   );
 
-  const kenntnisEntfernenKnopf = (id: string) => (
-    <button
-      type="button"
-      disabled={busy}
-      onClick={() => postMe({ aktion: "qual_loeschen", id }, "Selbst gemeldete Kenntnis entfernt.")}
-      className="text-red-800 hover:underline"
-    >
-      Entfernen
-    </button>
-  );
-
   const p = blatt.person;
   const kr = p.kopfrechnung;
   const formaleQuals = p.qualifikationen.filter((q) => q.erfasst_quelle !== "Selbstauskunft");
   const selbstQuals = p.qualifikationen.filter((q) => q.erfasst_quelle === "Selbstauskunft");
+
+  const kenntnisliste = (flaeche: string, mitSichtbarkeit: boolean) =>
+    selbstQuals.length > 0 && (
+      <ul className="flex flex-wrap gap-2">
+        {selbstQuals.map((q) => (
+          <li key={q.id} className={`inline-flex items-center gap-2 rounded border ${flaeche} px-2.5 py-1`}>
+            <span className="font-medium text-slate-900">{q.bezeichnung}</span>
+            {mitSichtbarkeit && q.sichtbar_fuer && (
+              <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-600 border border-indigo-200">
+                {q.sichtbar_fuer}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => postMe({ aktion: "qual_loeschen", id: q.id }, "Selbst gemeldete Kenntnis entfernt.")}
+              className="text-red-800 hover:underline"
+            >
+              Entfernen
+            </button>
+          </li>
+        ))}
+      </ul>
+    );
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -646,19 +664,7 @@ export function MeinPersonenblattClient({
                       ))}
                     </ul>
                   )}
-                  {selbstQuals.length > 0 && (
-                    <ul className="flex flex-wrap gap-2">
-                      {selbstQuals.map((q) => (
-                        <li
-                          key={q.id}
-                          className="inline-flex items-center gap-2 rounded border border-amber-200 bg-white px-2.5 py-1"
-                        >
-                          <span className="font-medium text-slate-900">{q.bezeichnung}</span>
-                          {kenntnisEntfernenKnopf(q.id)}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                  {kenntnisliste("border-amber-200 bg-white", false)}
                 </div>
               )}
             </div>
@@ -735,24 +741,17 @@ export function MeinPersonenblattClient({
                       optionen={[["", "– offen –"], ["Sek I", "Sek I"], ["Sek II", "Sek II"]]}
                     />
                   </Feld>
-                  <Feld label="Stunden von (optional)">
-                    <input
-                      type="text"
-                      value={wunsch.stdVon}
-                      onChange={(e) => setzeWunsch({ stdVon: e.target.value })}
-                      placeholder="z. B. 12"
-                      className={`${FELD} font-mono`}
-                    />
-                  </Feld>
-                  <Feld label="Stunden bis (optional)">
-                    <input
-                      type="text"
-                      value={wunsch.stdBis}
-                      onChange={(e) => setzeWunsch({ stdBis: e.target.value })}
-                      placeholder="z. B. 18"
-                      className={`${FELD} font-mono`}
-                    />
-                  </Feld>
+                  {STUNDENFELDER.map(([feld, label, beispiel]) => (
+                    <Feld key={feld} label={label}>
+                      <input
+                        type="text"
+                        value={wunsch[feld]}
+                        onChange={(e) => setzeWunsch({ [feld]: e.target.value })}
+                        placeholder={beispiel}
+                        className={`${FELD} font-mono`}
+                      />
+                    </Feld>
+                  ))}
                 </div>
 
                 <Feld label="Kurzer Hinweis (optional)" block="block ">
@@ -810,24 +809,7 @@ export function MeinPersonenblattClient({
                   Freiwillige Zusatzangaben (Schutzklasse 2). Formale Pflichtnachweise werden ausschließlich über das
                   Sekretariat/SVWS geführt.
                 </p>
-                {selbstQuals.length > 0 && (
-                  <ul className="flex flex-wrap gap-2">
-                    {selbstQuals.map((q) => (
-                      <li
-                        key={q.id}
-                        className="inline-flex items-center gap-2 rounded border border-indigo-200 bg-indigo-50/50 px-2.5 py-1"
-                      >
-                        <span className="font-medium text-slate-900">{q.bezeichnung}</span>
-                        {q.sichtbar_fuer && (
-                          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-600 border border-indigo-200">
-                            {q.sichtbar_fuer}
-                          </span>
-                        )}
-                        {kenntnisEntfernenKnopf(q.id)}
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                {kenntnisliste("border-indigo-200 bg-indigo-50/50", true)}
                 <form onSubmit={handleAddSelbstQual} className="flex flex-wrap items-center gap-2">
                   <Auswahl
                     value={qId}

@@ -7,7 +7,7 @@ import { formatHours } from "@fachwerk/schema/client";
 import type { HalbjahrDiffDaten, VarianteVergleichDaten } from "@fachwerk/fach";
 import { Meldung, Tabelle, type Statusmeldung } from "@/components/ui";
 import { sendeJson } from "@/lib/api-client";
-import { Auswahl } from "../uv/uv-bausteine";
+import { Auswahl, Knopf, rechts } from "../uv/uv-bausteine";
 
 interface VarianteOption {
   plan_id: string;
@@ -83,12 +83,7 @@ function HalbjahrDiffBox({ titel, diff }: { titel: string; diff: HalbjahrDiffDat
             ) : (
               <Tabelle
                 zelle="px-2 py-1.5"
-                kopf={[
-                  "Person",
-                  ["Soll", "text-right"],
-                  ["Ist alt → neu", "text-right"],
-                  ["Saldo alt → neu", "text-right"],
-                ]}
+                kopf={["Person", ...rechts("Soll", "Ist alt → neu", "Saldo alt → neu")]}
               >
                 {betroffene_personen.map((p) => (
                   <tr key={p.person_id}>
@@ -121,26 +116,17 @@ function HalbjahrDiffBox({ titel, diff }: { titel: string; diff: HalbjahrDiffDat
                 <h4 className={DIFF_TITEL}>Fächer ({betroffene_faecher.length})</h4>
                 <Tabelle
                   zelle="px-2 py-1.5"
-                  kopf={[
-                    "Fach / Stufe",
-                    ["Ist alt → neu", "text-right"],
-                    ["Fachfremd", "text-right"],
-                    ["Unbesetzt", "text-right"],
-                  ]}
+                  kopf={["Fach / Stufe", ...rechts("Ist alt → neu", "Fachfremd", "Unbesetzt")]}
                 >
                   {betroffene_faecher.map((f) => (
                     <tr key={f.aufgabe_id}>
-                      <td className={DIFF_NAME}>
-                        {f.fach_bezeichnung} ({f.stufe})
-                      </td>
+                      <td className={DIFF_NAME}>{f.fach_bezeichnung} ({f.stufe})</td>
                       {[
                         [f.alt_ist_ch, f.neu_ist_ch],
                         [f.alt_fachfremd_ch, f.neu_fachfremd_ch],
                         [f.alt_unbesetzt_ch, f.neu_unbesetzt_ch],
                       ].map(([alt = 0, neu = 0], i) => (
-                        <td key={i} className={DIFF_ZAHL}>
-                          {formatHours(alt)} → {formatHours(neu)}
-                        </td>
+                        <td key={i} className={DIFF_ZAHL}>{formatHours(alt)} → {formatHours(neu)}</td>
                       ))}
                     </tr>
                   ))}
@@ -382,8 +368,7 @@ export function VariantenClient({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
+              <Knopf
                 disabled={
                   busy ||
                   vergleich.deltas.length === 0 ||
@@ -394,15 +379,14 @@ export function VariantenClient({
                 className="rounded bg-emerald-800 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
               >
                 Änderungen in Hauptplan übernehmen
-              </button>
-              <button
-                type="button"
+              </Knopf>
+              <Knopf
                 disabled={busy}
                 onClick={handleDiscardVariante}
                 className="rounded border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-800 hover:bg-red-50 disabled:opacity-50"
               >
                 Variante verwerfen
-              </button>
+              </Knopf>
             </div>
           </div>
 
@@ -447,51 +431,48 @@ export function VariantenClient({
                     "Lerngruppe",
                     "Umbesetzung",
                     "Zeitraum",
-                    ["Deputat", "text-right"],
+                    ...rechts("Deputat"),
                     "Begründung / Status",
-                    ["Aktion", "text-right"],
+                    ...rechts("Aktion"),
                   ]}
                 >
-                    {vergleich.deltas.map((d) => (
-                      <tr key={d.aenderung_id} className={d.hauptplan_konflikt ? "bg-red-50" : ""}>
-                        <td className="px-2.5 py-2 font-medium text-slate-900">
-                          <span className="font-mono text-slate-500 mr-1.5">{d.fach_kuerzel}</span>
-                          {d.lerngruppe_bezeichnung}
-                        </td>
-                        <td className="px-2.5 py-2 font-mono">
-                          {d.alt_person_kuerzel ?? "unbesetzt"} → <strong>{d.neu_person_kuerzel ?? "–"}</strong>
-                        </td>
-                        <td className="px-2.5 py-2 font-mono text-slate-600">
-                          {d.gilt_ab}–{d.gilt_bis}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono">
-                          {formatHours(d.deputat_stunden_ch)} Std.
-                        </td>
-                        <td className="px-2.5 py-2 text-slate-600">
-                          {d.hauptplan_konflikt ? (
-                            <span className="font-semibold text-red-900">{d.konflikt_text}</span>
-                          ) : (
-                            (d.begruendung ?? "–")
-                          )}
-                        </td>
-                        <td className="px-2.5 py-2 text-right">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              void sende(
-                                variantePfad,
-                                { aktion: "delta_entfernen", aenderung_id: d.aenderung_id },
-                                "Entfernen fehlgeschlagen.",
-                              )
-                            }
-                            className="text-red-700 hover:underline"
-                          >
-                            Entfernen
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                  {vergleich.deltas.map((d) => (
+                    <tr key={d.aenderung_id} className={d.hauptplan_konflikt ? "bg-red-50" : ""}>
+                      <td className="px-2.5 py-2 font-medium text-slate-900">
+                        <span className="font-mono text-slate-500 mr-1.5">{d.fach_kuerzel}</span>
+                        {d.lerngruppe_bezeichnung}
+                      </td>
+                      <td className="px-2.5 py-2 font-mono">
+                        {d.alt_person_kuerzel ?? "unbesetzt"} → <strong>{d.neu_person_kuerzel ?? "–"}</strong>
+                      </td>
+                      <td className="px-2.5 py-2 font-mono text-slate-600">{d.gilt_ab}–{d.gilt_bis}</td>
+                      <td className="px-2.5 py-2 text-right font-mono">
+                        {formatHours(d.deputat_stunden_ch)} Std.
+                      </td>
+                      <td className="px-2.5 py-2 text-slate-600">
+                        {d.hauptplan_konflikt ? (
+                          <span className="font-semibold text-red-900">{d.konflikt_text}</span>
+                        ) : (
+                          (d.begruendung ?? "–")
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 text-right">
+                        <Knopf
+                          disabled={busy}
+                          onClick={() =>
+                            void sende(
+                              variantePfad,
+                              { aktion: "delta_entfernen", aenderung_id: d.aenderung_id },
+                              "Entfernen fehlgeschlagen.",
+                            )
+                          }
+                          className="text-red-700 hover:underline"
+                        >
+                          Entfernen
+                        </Knopf>
+                      </td>
+                    </tr>
+                  ))}
                 </Tabelle>
               </div>
             )}

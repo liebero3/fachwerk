@@ -1,13 +1,20 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
-import type { FachbilanzZeile, FachDetailDaten } from "@fachwerk/fach";
+import type {
+  AusschreibungsGrundlagenDaten,
+  FachbilanzZeile,
+  FachDetailDaten,
+  MehrjahresVorschauDaten,
+} from "@fachwerk/fach";
 import { PersonenSchublade } from "@/components/PersonenSchublade";
 import { Tabelle } from "@/components/ui";
 import { AMPEL, AMPEL_RANG, nachDringlichkeit } from "./ampel";
+import { AusschreibungPanel } from "./AusschreibungPanel";
+import { MehrjahresVorschauPanel } from "./MehrjahresVorschauPanel";
+import { Knopf, Marke, rechts, Umschalter } from "../uv/uv-bausteine";
 
 type Reiter = "bilanz" | "vorschau" | "ausschreibung";
 
@@ -55,7 +62,8 @@ export function FaecherWorkspace({
   selectedFachId,
   fachDetail,
   activeTab,
-  extraTabContent,
+  vorschau,
+  ausschreibung,
 }: {
   planId: string;
   varianteId?: string | null;
@@ -63,7 +71,9 @@ export function FaecherWorkspace({
   selectedFachId: string | null;
   fachDetail: FachDetailDaten | null;
   activeTab: Reiter;
-  extraTabContent?: React.ReactNode;
+  /** Nur für den jeweils geöffneten Reiter berechnet. */
+  vorschau: MehrjahresVorschauDaten | null;
+  ausschreibung: AusschreibungsGrundlagenDaten | null;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -93,12 +103,13 @@ export function FaecherWorkspace({
       .sort(nachDringlichkeit);
   }, [bilanzZeilen, ampelFilter, query]);
 
-  function oeffne(fachId: string | null, tab?: Reiter) {
+  function oeffne(fachId: string | null, tab?: Reiter, szenarioId?: string) {
     const params = new URLSearchParams(searchParams.toString());
     params.set("plan", planId);
     if (varianteId) params.set("variante", varianteId);
     if (fachId) params.set("fach", fachId);
     if (tab) params.set("tab", tab);
+    if (szenarioId) params.set("szenario", szenarioId);
     router.push(`/faecher?${params.toString()}`);
   }
 
@@ -115,28 +126,18 @@ export function FaecherWorkspace({
             aria-label="Fachliste filtern"
             className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
           />
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                ["alle", "Alle"],
-                ["kritisch", "Kritisch"],
-                ["hinweis", "Hinweis"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setAmpelFilter(id)}
-                className={`rounded px-2 py-1 text-xs font-medium ${
-                  ampelFilter === id
-                    ? "bg-slate-900 text-white"
-                    : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Umschalter
+            wert={ampelFilter}
+            onWert={setAmpelFilter}
+            optionen={[
+              ["alle", "Alle"],
+              ["kritisch", "Kritisch"],
+              ["hinweis", "Hinweis"],
+            ]}
+            className="flex flex-wrap gap-1.5"
+            knopf="px-2 py-1 text-xs"
+            sonst="border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          />
         </div>
 
         <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
@@ -145,8 +146,7 @@ export function FaecherWorkspace({
               const active = f.fach_id === selectedFachId;
               return (
                 <li key={f.fach_id}>
-                  <button
-                    type="button"
+                  <Knopf
                     onClick={() => oeffne(f.fach_id)}
                     className={`w-full px-3 py-2.5 text-left transition ${
                       active ? "bg-slate-900 text-white" : "hover:bg-slate-50 text-slate-900"
@@ -179,7 +179,7 @@ export function FaecherWorkspace({
                         {f.fachfremd_ch > 0 && `fachfremd ${formatHours(f.fachfremd_ch)} Std.`}
                       </div>
                     )}
-                  </button>
+                  </Knopf>
                 </li>
               );
             })}
@@ -240,7 +240,7 @@ export function FaecherWorkspace({
               </div>
             </div>
 
-            {activeTab === "bilanz" ? (
+            {activeTab === "bilanz" && (
               <div className="space-y-4">
                 {/* Stufenbilanz Sek I / Sek II */}
                 <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
@@ -250,14 +250,7 @@ export function FaecherWorkspace({
                     kopf={[
                       "Stufe",
                       "Status",
-                      ["Soll", "text-right"],
-                      ["Ist", "text-right"],
-                      ["Lehrbef.", "text-right"],
-                      ["Erlaubnis", "text-right"],
-                      ["Praxis", "text-right"],
-                      ["Fachfremd", "text-right"],
-                      ["Unbesetzt", "text-right"],
-                      ["Potenzial*", "text-right"],
+                      ...rechts("Soll", "Ist", "Lehrbef.", "Erlaubnis", "Praxis", "Fachfremd", "Unbesetzt", "Potenzial*"),
                     ]}
                   >
                     {fachDetail.stufen.map((s) => (
@@ -306,10 +299,10 @@ export function FaecherWorkspace({
                         kopf={[
                           "Lehrkraft",
                           "Qualifikation",
-                          ["Im Fach", "text-right"],
+                          ...rechts("Im Fach"),
                           "Lerngruppen",
                           "Zweitfach-Bindung",
-                          ["Saldo", "text-right"],
+                          ...rechts("Saldo"),
                         ]}
                       >
                         {fachDetail.eingesetzt.map((p) => (
@@ -328,9 +321,7 @@ export function FaecherWorkspace({
                             </td>
                             <td className={PERSONEN_ZELLE}>
                               {qualifikation(p) || (
-                                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-950">
-                                  fachfremd
-                                </span>
+                                <Marke farbe="gelb" form="px-1.5 py-0.5 font-semibold">fachfremd</Marke>
                               )}
                             </td>
                             <td className="px-2.5 py-2 text-right font-mono font-semibold text-slate-900">
@@ -373,8 +364,7 @@ export function FaecherWorkspace({
                           "Lehrkraft",
                           "Qualifikation",
                           "Gebunden in anderen Fächern",
-                          ["Soll / Ist", "text-right"],
-                          ["Saldo", "text-right"],
+                          ...rechts("Soll / Ist", "Saldo"),
                         ]}
                       >
                         {fachDetail.zusaetzlich_qualifiziert.map((p) => (
@@ -399,16 +389,16 @@ export function FaecherWorkspace({
                   )}
                 </div>
               </div>
-            ) : (
-              extraTabContent ?? (
-                <div className="rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-600">
-                  Dieser Reiter wird im nächsten Schritt (Stufe 1b) freigeschaltet.{" "}
-                  <Link href={`/faecher?plan=${encodeURIComponent(planId)}&fach=${encodeURIComponent(fachDetail.fach.fach_id)}&tab=bilanz`} className="underline">
-                    Zurück zur Fachbilanz
-                  </Link>
-                </div>
-              )
             )}
+            {vorschau && (
+              <MehrjahresVorschauPanel
+                daten={vorschau}
+                planId={planId}
+                onSzenario={(szenarioId) => oeffne(vorschau.fach_id, "vorschau", szenarioId)}
+                onPerson={setDrawerPersonId}
+              />
+            )}
+            {ausschreibung && <AusschreibungPanel daten={ausschreibung} onPerson={setDrawerPersonId} />}
           </>
         )}
       </div>
@@ -417,6 +407,7 @@ export function FaecherWorkspace({
         personId={drawerPersonId}
         planId={planId}
         varianteId={varianteId}
+        initialShowAbgang={activeTab !== "bilanz"}
         onClose={() => setDrawerPersonId(null)}
       />
     </div>

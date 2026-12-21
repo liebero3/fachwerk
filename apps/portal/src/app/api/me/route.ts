@@ -18,61 +18,45 @@ export const dynamic = "force-dynamic";
 
 // WICHTIG: Kein einziges Feld erlaubt die Angabe einer `person_id` durch den Client!
 // Alle Zugriffe sind strikt an `session.person_id` aus der serverseitigen Sitzung gebunden.
+const id = z.string().min(1).max(120);
 const actionSchema = z.discriminatedUnion("aktion", [
   z.object({
     aktion: z.literal("wunsch_speichern"),
-    wunsch_id: z.string().min(1).max(120).optional(),
+    wunsch_id: id.optional(),
     daten: z.unknown(),
   }),
-  z.object({
-    aktion: z.literal("wunsch_loeschen"),
-    wunsch_id: z.string().min(1).max(120),
-  }),
+  z.object({ aktion: z.literal("wunsch_loeschen"), wunsch_id: id }),
   z.object({
     aktion: z.literal("qual_speichern"),
-    qualifikation_id: z.string().min(1).max(120),
+    qualifikation_id: id,
     sichtbar_fuer: WunschSichtbarkeitSchema.optional(),
     erworben_am: isoDateSchema.nullable().optional(),
     gueltig_bis: isoDateSchema.nullable().optional(),
   }),
-  z.object({
-    aktion: z.literal("qual_loeschen"),
-    id: z.string().min(1).max(120),
-  }),
+  z.object({ aktion: z.literal("qual_loeschen"), id }),
   z.object({
     aktion: z.literal("rueckmeldung_senden"),
     bezug_typ: z.string().min(1).max(40),
     bezug_id: z.string().max(120),
     text_inhalt: z.string().min(3).max(800),
   }),
-  z.object({
-    aktion: z.literal("vereinbarung_bestaetigen"),
-    vereinbarung_id: z.string().min(1).max(120),
-  }),
+  z.object({ aktion: z.literal("vereinbarung_bestaetigen"), vereinbarung_id: id }),
 ]);
 
 /** Die `person_id` stammt ausschließlich aus der serverseitigen Sitzung. */
-async function eigenePersonId(): Promise<{ ok: true; personId: string } | { ok: false; response: NextResponse }> {
+async function eigenePersonId(): Promise<string | NextResponse> {
   const session = await getActivePortalSession();
-  if (!session) {
-    return { ok: false, response: NextResponse.json({ error: "Nicht angemeldet." }, { status: 401 }) };
-  }
+  if (!session) return NextResponse.json({ error: "Nicht angemeldet." }, { status: 401 });
   if (!session.person_id) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "Konto noch nicht gekoppelt.", code: "KOPPLUNG_OFFEN" },
-        { status: 403 },
-      ),
-    };
+    return NextResponse.json({ error: "Konto noch nicht gekoppelt.", code: "KOPPLUNG_OFFEN" }, { status: 403 });
   }
-  return { ok: true, personId: session.person_id };
+  return session.person_id;
 }
 
 export async function GET() {
-  const eigene = await eigenePersonId();
-  if (!eigene.ok) return eigene.response;
-  const blatt = ladeMeinPersonenblatt(getPortalDb(), eigene.personId);
+  const personId = await eigenePersonId();
+  if (personId instanceof NextResponse) return personId;
+  const blatt = ladeMeinPersonenblatt(getPortalDb(), personId);
   if (!blatt) {
     return NextResponse.json({ error: "Personenblatt im aktuellen Stand nicht gefunden." }, { status: 404 });
   }
@@ -83,15 +67,13 @@ export async function POST(req: Request) {
   const originErr = assertSameOrigin(req);
   if (originErr) return originErr;
 
-  const eigene = await eigenePersonId();
-  if (!eigene.ok) return eigene.response;
+  const personId = await eigenePersonId();
+  if (personId instanceof NextResponse) return personId;
 
   const body = await leseJson(req, 64 * 1024, actionSchema, "Ungültige Eingabe.");
-  if (!body.ok) return body.response;
+  if (body instanceof NextResponse) return body;
 
   const db = getPortalDb();
-  const { personId } = eigene;
-
   try {
     const a = body.data;
     if (a.aktion === "wunsch_speichern") {

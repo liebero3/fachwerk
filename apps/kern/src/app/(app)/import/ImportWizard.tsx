@@ -6,6 +6,7 @@ import { formatHours, hasSqliteMagicBytes, type ImportPaketV1 } from "@fachwerk/
 import type { PrueflisteErgebnis, RueckkontrolleBericht } from "@fachwerk/fach";
 import { Fehlermeldung, Tabelle } from "@/components/ui";
 import { sendeJson } from "@/lib/api-client";
+import { Auswahl, Knopf, umgeschaltet } from "../uv/uv-bausteine";
 
 type ImportModus = "aktualisieren" | "planung_zu_gueltig" | "rueckkontrolle";
 
@@ -70,11 +71,11 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmMuster, setConfirmMuster] = useState(false);
-  const [bestaetigteAbweichungen, setBestaetigteAbweichungen] = useState<Set<string>>(new Set());
+  const [bestaetigteAbweichungen, setBestaetigteAbweichungen] = useState<string[]>([]);
 
   const { paket, pruefliste, rueckkontrolle, planungsPlaene = [] } = vorschau ?? {};
   const abweichungenRk = rueckkontrolle?.eintraege.filter((e) => e.status !== "ok") ?? [];
-  const unbestaetigt = abweichungenRk.filter((e) => !bestaetigteAbweichungen.has(e.schluessel)).length;
+  const unbestaetigt = abweichungenRk.filter((e) => !bestaetigteAbweichungen.includes(e.schluessel)).length;
 
   /** Sendet an die Import-API; liefert die Antwort oder nach einer Fehlermeldung `null`. */
   async function sende<T>(ziel: "preview" | "commit", body: object, fallback: string): Promise<T | null> {
@@ -96,7 +97,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
     );
     if (!daten) return;
     setVorschau({ ...daten, paket: candidate });
-    setBestaetigteAbweichungen(new Set());
+    setBestaetigteAbweichungen([]);
     if (targetUvPlanId) {
       setUvPlanId(targetUvPlanId);
     } else if (daten.rueckkontrolle) {
@@ -124,9 +125,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
     }
 
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as ImportPaketV1;
-      await runPreview(parsed);
+      await runPreview(JSON.parse(await file.text()) as ImportPaketV1);
     } catch {
       setError("Datei konnte nicht als JSON-Importpaket gelesen werden.");
     } finally {
@@ -153,7 +152,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
         modus,
         uv_plan_id: uvPlanId || paket.abschnitt.halbjahr,
         uebungsdaten: false,
-        ...(modus === "planung_zu_gueltig" ? { bestaetige_abweichungen: [...bestaetigteAbweichungen] } : {}),
+        ...(modus === "planung_zu_gueltig" ? { bestaetige_abweichungen: bestaetigteAbweichungen } : {}),
       },
       "Übernahme fehlgeschlagen.",
     );
@@ -236,14 +235,13 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
               />
               <span>Bestehende Fachdaten nach Vorab-Sicherung vollständig ersetzen</span>
             </label>
-            <button
-              type="button"
+            <Knopf
               disabled={busy || !confirmMuster}
               onClick={handleLoadMusterschule}
               className="mt-3 w-full rounded border border-amber-400 bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-200 disabled:opacity-50"
             >
               {busy ? "Lädt…" : "Vorab sichern & Musterschule laden"}
-            </button>
+            </Knopf>
           </div>
         )}
       </div>
@@ -274,8 +272,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
+              <Knopf
                 disabled={
                   busy ||
                   (modus !== "rueckkontrolle" && !pruefliste.summenprobe.ok) ||
@@ -293,7 +290,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                   : modus === "planung_zu_gueltig"
                     ? "UV-Fassung sichern & Übergang Planung → gültig"
                     : "Vorab-Backup & übernehmen"}
-              </button>
+              </Knopf>
             </div>
           </div>
 
@@ -344,22 +341,16 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                 <label htmlFor="uv-plan-select" className="font-medium text-slate-700">
                   Vergleichs-Planstand (UV):
                 </label>
-                <select
+                <Auswahl
                   id="uv-plan-select"
-                  value={uvPlanId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
+                  wert={uvPlanId}
+                  onWert={(nextId) => {
                     setUvPlanId(nextId);
-                    if (nextId) void runPreview(paket, nextId);
+                    void runPreview(paket, nextId);
                   }}
+                  optionen={planungsPlaene.map((p) => [p.plan_id, `${p.halbjahr} – ${p.bezeichnung}`])}
                   className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                >
-                  {planungsPlaene.map((p) => (
-                    <option key={p.plan_id} value={p.plan_id}>
-                      {p.halbjahr} – {p.bezeichnung}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             )}
           </fieldset>
@@ -404,11 +395,10 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                         <em>Planung → gültig</em> müssen offene Abweichungen geprüft und bestätigt werden (
                         {abweichungenRk.length - unbestaetigt}/{abweichungenRk.length} bestätigt).
                       </span>
-                      <button
-                        type="button"
+                      <Knopf
                         onClick={() =>
                           setBestaetigteAbweichungen(
-                            new Set(unbestaetigt === 0 ? [] : abweichungenRk.map((e) => e.schluessel)),
+                            unbestaetigt === 0 ? [] : [...new Set(abweichungenRk.map((e) => e.schluessel))],
                           )
                         }
                         className="rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-100"
@@ -416,7 +406,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                         {unbestaetigt === 0
                           ? "Auswahl aufheben"
                           : "Alle Abweichungen geprüft & bestätigen"}
-                      </button>
+                      </Knopf>
                     </div>
                   )}
                   <div className="max-h-72 overflow-y-auto rounded border border-slate-200 bg-white">
@@ -427,36 +417,29 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                         ...["Status", "Bereich", "Klasse / Kurs", "Fach", "UV-Plan", "SVWS-Ist", "Hinweis"],
                       ]}
                     >
-                        {abweichungenRk.map((e, i) => (
-                          <tr key={`${e.schluessel}-${i}`} className="bg-amber-50/40">
-                            {modus === "planung_zu_gueltig" && (
-                              <td className="px-2.5 py-1.5">
-                                <input
-                                  type="checkbox"
-                                  aria-label={`Abweichung ${e.bezeichnung} bestätigen`}
-                                  checked={bestaetigteAbweichungen.has(e.schluessel)}
-                                  onChange={(ev) => {
-                                    setBestaetigteAbweichungen((prev) => {
-                                      const next = new Set(prev);
-                                      if (ev.target.checked) next.add(e.schluessel);
-                                      else next.delete(e.schluessel);
-                                      return next;
-                                    });
-                                  }}
-                                />
-                              </td>
-                            )}
-                            <td className="px-2.5 py-1.5 font-semibold text-red-900">
-                              {STATUS_TEXT[e.status]}
+                      {abweichungenRk.map((e, i) => (
+                        <tr key={`${e.schluessel}-${i}`} className="bg-amber-50/40">
+                          {modus === "planung_zu_gueltig" && (
+                            <td className="px-2.5 py-1.5">
+                              <input
+                                type="checkbox"
+                                aria-label={`Abweichung ${e.bezeichnung} bestätigen`}
+                                checked={bestaetigteAbweichungen.includes(e.schluessel)}
+                                onChange={() => setBestaetigteAbweichungen((prev) => umgeschaltet(prev, e.schluessel))}
+                              />
                             </td>
-                            <td className="px-2.5 py-1.5 text-slate-600">{e.bereich}</td>
-                            <td className="px-2.5 py-1.5 font-medium text-slate-900">{e.bezeichnung}</td>
-                            <td className="px-2.5 py-1.5 font-mono">{e.fach_kuerzel}</td>
-                            <td className="px-2.5 py-1.5 font-mono">{e.uv_lehrkraft ?? "–"}</td>
-                            <td className="px-2.5 py-1.5 font-mono font-semibold">{e.svws_lehrkraft ?? "–"}</td>
-                            <td className="px-2.5 py-1.5 text-slate-700">{e.detail}</td>
-                          </tr>
-                        ))}
+                          )}
+                          <td className="px-2.5 py-1.5 font-semibold text-red-900">
+                            {STATUS_TEXT[e.status]}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-slate-600">{e.bereich}</td>
+                          <td className="px-2.5 py-1.5 font-medium text-slate-900">{e.bezeichnung}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{e.fach_kuerzel}</td>
+                          <td className="px-2.5 py-1.5 font-mono">{e.uv_lehrkraft ?? "–"}</td>
+                          <td className="px-2.5 py-1.5 font-mono font-semibold">{e.svws_lehrkraft ?? "–"}</td>
+                          <td className="px-2.5 py-1.5 text-slate-700">{e.detail}</td>
+                        </tr>
+                      ))}
                     </Tabelle>
                   </div>
                 </div>

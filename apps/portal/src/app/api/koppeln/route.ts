@@ -51,7 +51,7 @@ export async function POST(req: Request) {
     "Bitte einen gültigen Kopplungscode eingeben.",
     zaehleFehlversuch,
   );
-  if (!body.ok) return body.response;
+  if (body instanceof NextResponse) return body;
 
   try {
     const res = await loeseKopplungscodeEin(getPortalDb(), {

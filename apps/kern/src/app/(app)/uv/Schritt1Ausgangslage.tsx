@@ -2,9 +2,8 @@
 
 import { useState } from "react";
 import { formatHours } from "@fachwerk/schema/client";
-import type { UvWorkspaceDaten } from "@fachwerk/fach";
 import { Fehlermeldung, Tabelle } from "@/components/ui";
-import { stundenAlsCh, useUvAktion } from "./uv-bausteine";
+import { Knopf, Marke, rechts, stundenAlsCh, umgeschaltet, useUv, useUvAktion } from "./uv-bausteine";
 
 /** Kapazität gegen Bedarf eines Halbjahrs; ohne `halbjahr` gibt es kein gekoppeltes Partner-Halbjahr. */
 function Halbjahresbilanz({
@@ -62,22 +61,13 @@ function Halbjahresbilanz({
 
 interface Veraenderung {
   person: { person_id: string; kuerzel: string; name: string };
-  marke?: { text: string; flaeche: string; schrift: string };
+  marke?: { text: string; farbe: "rot" | "gelb" };
   angabe: string | null;
   angabeFarbe: string;
 }
 
-function Veraenderungen({
-  titel,
-  leer,
-  zeilen,
-  onOpenPerson,
-}: {
-  titel: string;
-  leer: string;
-  zeilen: Veraenderung[];
-  onOpenPerson: (personId: string) => void;
-}) {
+function Veraenderungen({ titel, leer, zeilen }: { titel: string; leer: string; zeilen: Veraenderung[] }) {
+  const { oeffnePerson } = useUv();
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-4">
       <h3 className="text-sm font-semibold text-slate-900">
@@ -89,18 +79,14 @@ function Veraenderungen({
         <ul className="mt-2.5 divide-y divide-slate-100 text-xs">
           {zeilen.map(({ person, marke, angabe, angabeFarbe }, i) => (
             <li key={`${i}-${person.person_id}`} className="flex items-center justify-between py-1.5">
-              <button
-                type="button"
-                onClick={() => onOpenPerson(person.person_id)}
-                className="text-left hover:underline"
-              >
+              <Knopf onClick={() => oeffnePerson(person.person_id)} className="text-left hover:underline">
                 <span className="font-mono font-semibold text-slate-900">{person.kuerzel}</span> {person.name}
                 {marke && (
-                  <span className={`ml-1.5 rounded ${marke.flaeche} px-1.5 py-0.5 text-[10px] font-medium ${marke.schrift}`}>
+                  <Marke farbe={marke.farbe} abstand="ml-1.5 " form="px-1.5 py-0.5 text-[10px] font-medium">
                     {marke.text}
-                  </span>
+                  </Marke>
                 )}
-              </button>
+              </Knopf>
               <span className={angabeFarbe}>{angabe}</span>
             </li>
           ))}
@@ -113,29 +99,15 @@ function Veraenderungen({
 const NEUER_PLATZHALTER = { krz: "", bez: "", stdHj1: "25.5", stdHj2: "25.5", fachIds: [] as string[] };
 
 export function Schritt1Ausgangslage({
-  ws,
   alleFaecher,
-  kannSchreiben,
-  onOpenPerson,
-  onMutateDone,
 }: {
-  ws: UvWorkspaceDaten;
   alleFaecher: Array<{ fach_id: string; kuerzel: string; bezeichnung: string }>;
-  kannSchreiben: boolean;
-  onOpenPerson: (personId: string) => void;
-  onMutateDone: (msg: string) => void;
 }) {
+  const { ws, kannSchreiben, oeffnePerson } = useUv();
   const [neu, setNeu] = useState(NEUER_PLATZHALTER);
-  const { busy, err, setErr, sendeUv } = useUvAktion(ws.plan.plan_id, onMutateDone);
+  const { busy, err, setErr, sendeUv } = useUvAktion();
 
   const a = ws.ausgangslage;
-
-  function toggleFach(fid: string) {
-    setNeu((alt) => ({
-      ...alt,
-      fachIds: alt.fachIds.includes(fid) ? alt.fachIds.filter((x) => x !== fid) : [...alt.fachIds, fid],
-    }));
-  }
 
   async function handleCreatePlatzhalter(e: React.FormEvent) {
     e.preventDefault();
@@ -202,17 +174,16 @@ export function Schritt1Ausgangslage({
         <Veraenderungen
           titel="Abgänge & Befristungen im Planjahr"
           leer="Keine Abgänge oder Befristungen im Planungszeitraum."
-          onOpenPerson={onOpenPerson}
           zeilen={[
             ...a.abgaenge.map((x) => ({
               person: x,
-              marke: { text: `Abgang (${x.sicherheit ?? "geplant"})`, flaeche: "bg-red-100", schrift: "text-red-900" },
+              marke: { text: `Abgang (${x.sicherheit ?? "geplant"})`, farbe: "rot" as const },
               angabe: x.datum,
               angabeFarbe: "font-mono text-slate-600",
             })),
             ...a.befristungen.map((x) => ({
               person: x,
-              marke: { text: "Befristet", flaeche: "bg-amber-100", schrift: "text-amber-950" },
+              marke: { text: "Befristet", farbe: "gelb" as const },
               angabe: x.befristet_bis,
               angabeFarbe: "font-mono text-slate-600",
             })),
@@ -221,7 +192,6 @@ export function Schritt1Ausgangslage({
         <Veraenderungen
           titel="Abordnungen & Wechsel im Halbjahr"
           leer="Keine Abordnungen oder Halbjahreswechsel vermerkt."
-          onOpenPerson={onOpenPerson}
           zeilen={[
             ...a.abordnungen.map((x) => ({
               person: x,
@@ -260,43 +230,40 @@ export function Schritt1Ausgangslage({
                 "Kürzel",
                 "Bezeichnung",
                 "Fächer",
-                ["Soll 1. HJ", "text-right"],
-                ["Soll 2. HJ", "text-right"],
-                ["Zuteilungen", "text-right"],
-                ...(kannSchreiben ? [["Aktion", "text-right"] as [string, string]] : []),
+                ...rechts("Soll 1. HJ", "Soll 2. HJ", "Zuteilungen"),
+                ...(kannSchreiben ? rechts("Aktion") : []),
               ]}
             >
-                {a.platzhalter.map((pl) => (
-                  <tr key={pl.person_id}>
-                    <td className="px-2.5 py-2 font-mono font-semibold text-purple-900">
-                      <button type="button" onClick={() => onOpenPerson(pl.person_id)} className="hover:underline">
-                        {pl.kuerzel}
-                      </button>
+              {a.platzhalter.map((pl) => (
+                <tr key={pl.person_id}>
+                  <td className="px-2.5 py-2 font-mono font-semibold text-purple-900">
+                    <Knopf onClick={() => oeffnePerson(pl.person_id)} className="hover:underline">
+                      {pl.kuerzel}
+                    </Knopf>
+                  </td>
+                  <td className="px-2.5 py-2 text-slate-900">{pl.name}</td>
+                  <td className="px-2.5 py-2 font-mono text-slate-600">{pl.faecher.join(", ") || "–"}</td>
+                  <td className="px-2.5 py-2 text-right font-mono">{formatHours(pl.soll_hj1_ch)}</td>
+                  <td className="px-2.5 py-2 text-right font-mono">{formatHours(pl.soll_hj2_ch)}</td>
+                  <td className="px-2.5 py-2 text-right font-mono">{pl.zuteilungen_anzahl}</td>
+                  {kannSchreiben && (
+                    <td className="px-2.5 py-2 text-right">
+                      <Knopf
+                        disabled={busy || pl.zuteilungen_anzahl > 0}
+                        onClick={() => handleDeletePlatzhalter(pl.person_id, pl.kuerzel)}
+                        title={
+                          pl.zuteilungen_anzahl > 0
+                            ? "Zuerst die zugewiesenen Lerngruppen umbesetzen"
+                            : "Platzhalter entfernen"
+                        }
+                        className="text-red-700 hover:underline disabled:text-slate-300"
+                      >
+                        Entfernen
+                      </Knopf>
                     </td>
-                    <td className="px-2.5 py-2 text-slate-900">{pl.name}</td>
-                    <td className="px-2.5 py-2 font-mono text-slate-600">{pl.faecher.join(", ") || "–"}</td>
-                    <td className="px-2.5 py-2 text-right font-mono">{formatHours(pl.soll_hj1_ch)}</td>
-                    <td className="px-2.5 py-2 text-right font-mono">{formatHours(pl.soll_hj2_ch)}</td>
-                    <td className="px-2.5 py-2 text-right font-mono">{pl.zuteilungen_anzahl}</td>
-                    {kannSchreiben && (
-                      <td className="px-2.5 py-2 text-right">
-                        <button
-                          type="button"
-                          disabled={busy || pl.zuteilungen_anzahl > 0}
-                          onClick={() => handleDeletePlatzhalter(pl.person_id, pl.kuerzel)}
-                          title={
-                            pl.zuteilungen_anzahl > 0
-                              ? "Zuerst die zugewiesenen Lerngruppen umbesetzen"
-                              : "Platzhalter entfernen"
-                          }
-                          className="text-red-700 hover:underline disabled:text-slate-300"
-                        >
-                          Entfernen
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                ))}
+                  )}
+                </tr>
+              ))}
             </Tabelle>
           </div>
         )}
@@ -307,41 +274,21 @@ export function Schritt1Ausgangslage({
             <div className="grid gap-2 sm:grid-cols-4">
               {(
                 [
-                  {
-                    feld: "krz",
-                    placeholder: "Kürzel (z. B. NN-CH)",
-                    pflicht: { required: true, minLength: 2, maxLength: 12 },
-                    stil: "font-mono uppercase",
-                  },
-                  {
-                    feld: "bez",
-                    placeholder: "Bezeichnung (z. B. N. N. Chemie/Mathe)",
-                    pflicht: { required: true, minLength: 2, maxLength: 80 },
-                    stil: "sm:col-span-1",
-                  },
-                  {
-                    feld: "stdHj1",
-                    placeholder: "Std. 1. HJ (z. B. 25.5)",
-                    label: "Stunden 1. Halbjahr",
-                    stil: "font-mono",
-                  },
-                  {
-                    feld: "stdHj2",
-                    placeholder: "Std. 2. HJ (z. B. 25.5)",
-                    label: "Stunden 2. Halbjahr",
-                    stil: "font-mono",
-                  },
+                  ["krz", "Kürzel (z. B. NN-CH)", "font-mono uppercase", 12, undefined],
+                  ["bez", "Bezeichnung (z. B. N. N. Chemie/Mathe)", "sm:col-span-1", 80, undefined],
+                  ["stdHj1", "Std. 1. HJ (z. B. 25.5)", "font-mono", null, "Stunden 1. Halbjahr"],
+                  ["stdHj2", "Std. 2. HJ (z. B. 25.5)", "font-mono", null, "Stunden 2. Halbjahr"],
                 ] as const
-              ).map((f) => (
+              ).map(([feld, placeholder, stil, maxLength, label]) => (
                 <input
-                  key={f.feld}
+                  key={feld}
                   type="text"
-                  {...("pflicht" in f ? f.pflicht : {})}
-                  value={neu[f.feld]}
-                  onChange={(e) => setNeu({ ...neu, [f.feld]: e.target.value })}
-                  placeholder={f.placeholder}
-                  aria-label={"label" in f ? f.label : undefined}
-                  className={`rounded border border-slate-300 px-2.5 py-1.5 ${f.stil}`}
+                  {...(maxLength && { required: true, minLength: 2, maxLength })}
+                  value={neu[feld]}
+                  onChange={(e) => setNeu({ ...neu, [feld]: e.target.value })}
+                  placeholder={placeholder}
+                  aria-label={label}
+                  className={`rounded border border-slate-300 px-2.5 py-1.5 ${stil}`}
                 />
               ))}
             </div>
@@ -353,7 +300,7 @@ export function Schritt1Ausgangslage({
                   <button
                     key={f.fach_id}
                     type="button"
-                    onClick={() => toggleFach(f.fach_id)}
+                    onClick={() => setNeu({ ...neu, fachIds: umgeschaltet(neu.fachIds, f.fach_id) })}
                     className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
                       active
                         ? "border-purple-700 bg-purple-700 text-white"

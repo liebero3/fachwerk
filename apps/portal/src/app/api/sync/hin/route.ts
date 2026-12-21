@@ -11,7 +11,7 @@ export async function POST(req: Request) {
   if (authErr) return authErr;
 
   const body = await leseJson(req, 15 * 1024 * 1024, z.unknown(), "Ungültiger JSON-Body.");
-  if (!body.ok) return body.response;
+  if (body instanceof NextResponse) return body;
   const raw = body.data;
   const umschlag = raw && typeof raw === "object" && "umschlag" in raw ? raw.umschlag : raw;
 

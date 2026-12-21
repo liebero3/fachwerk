@@ -9,6 +9,7 @@ import {
   lokalesDatumDe,
 } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
+import { Kontexthinweis } from "@/components/AppShell";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -210,11 +211,7 @@ export default async function LagebildPage({
 
   return (
     <section className="space-y-6">
-      {ctx.kontextHinweis && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          {ctx.kontextHinweis}
-        </div>
-      )}
+      <Kontexthinweis text={ctx.kontextHinweis} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Lagebild</h1>

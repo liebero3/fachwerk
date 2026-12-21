@@ -6,26 +6,19 @@ import {
   berechneMehrjahresVorschau,
   ladePlanAbzugAusDb,
 } from "@fachwerk/fach";
+import { Kontexthinweis } from "@/components/AppShell";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
 import { nachDringlichkeit } from "./ampel";
-import { AusschreibungPanel } from "./AusschreibungPanel";
 import { FaecherWorkspace } from "./FaecherWorkspace";
-import { MehrjahresVorschauPanel } from "./MehrjahresVorschauPanel";
 
 export const dynamic = "force-dynamic";
 
 export default async function FaecherPage({
   searchParams,
 }: {
-  searchParams: Promise<{
-    plan?: string;
-    variante?: string;
-    fach?: string;
-    tab?: string;
-    szenario?: string;
-  }>;
+  searchParams: Promise<{ [name in "plan" | "variante" | "fach" | "tab" | "szenario"]?: string }>;
 }) {
   await requireSchulleitung();
   const sp = await searchParams;
@@ -62,30 +55,15 @@ export default async function FaecherPage({
 
   const activeTab = sp.tab === "vorschau" || sp.tab === "ausschreibung" ? sp.tab : "bilanz";
 
-  let extraTabContent: React.ReactNode = null;
-  if (selectedFachId && activeTab !== "bilanz") {
-    const kontext = { planId: ctx.plan.plan_id, varianteId: ctx.varianteId };
-    const vorschauOpt = {
-      zuteilungenOverride: ctx.zuteilungenOverride,
-      varianteBezeichnung: ctx.variante?.bezeichnung ?? null,
-    };
-    const eingabe = [abzug, ctx.plan.plan_id, selectedFachId, sp.szenario] as const;
-    if (activeTab === "vorschau") {
-      const daten = berechneMehrjahresVorschau(...eingabe, 7, vorschauOpt);
-      extraTabContent = daten && <MehrjahresVorschauPanel daten={daten} {...kontext} />;
-    } else {
-      const daten = berechneAusschreibungsgrundlagen(...eingabe, 3, vorschauOpt);
-      extraTabContent = daten && <AusschreibungPanel daten={daten} {...kontext} />;
-    }
-  }
+  const vorschauOpt = {
+    zuteilungenOverride: ctx.zuteilungenOverride,
+    varianteBezeichnung: ctx.variante?.bezeichnung ?? null,
+  };
+  const eingabe = [abzug, ctx.plan.plan_id, selectedFachId ?? "", sp.szenario] as const;
 
   return (
     <section className="space-y-4">
-      {ctx.kontextHinweis && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          {ctx.kontextHinweis}
-        </div>
-      )}
+      <Kontexthinweis text={ctx.kontextHinweis} />
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Fächer & Vorschau</h1>
@@ -112,7 +90,10 @@ export default async function FaecherPage({
         selectedFachId={selectedFachId}
         fachDetail={fachDetail}
         activeTab={activeTab}
-        extraTabContent={extraTabContent}
+        vorschau={activeTab === "vorschau" ? berechneMehrjahresVorschau(...eingabe, 7, vorschauOpt) : null}
+        ausschreibung={
+          activeTab === "ausschreibung" ? berechneAusschreibungsgrundlagen(...eingabe, 3, vorschauOpt) : null
+        }
       />
     </section>
   );

@@ -6,11 +6,11 @@ import { PortalFehler } from "./portal-store";
 // In-Memory-Sliding-Window-Ratenbegrenzung gegen Brute-Force auf /api/koppeln und /api/sync/* (P1-4, P1-6)
 const rateBuckets = new Map<string, number[]>();
 
+const versucheImFenster = (key: string, fensterMs: number, jetzt: number) =>
+  (rateBuckets.get(key) ?? []).filter((ts) => ts > jetzt - fensterMs);
+
 export function pruefeRateLimit(key: string, maxVersuche: number, fensterMs: number): NextResponse | null {
-  const jetzt = Date.now();
-  const cutoff = jetzt - fensterMs;
-  const arr = (rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
-  if (arr.length >= maxVersuche) {
+  if (versucheImFenster(key, fensterMs, Date.now()).length >= maxVersuche) {
     return NextResponse.json(
       { error: "Zu viele Fehlversuche. Bitte später erneut versuchen.", code: "RATE_LIMIT" },
       { status: 429 },
@@ -21,10 +21,7 @@ export function pruefeRateLimit(key: string, maxVersuche: number, fensterMs: num
 
 export function verbucheFehlversuch(key: string, fensterMs: number): void {
   const jetzt = Date.now();
-  const cutoff = jetzt - fensterMs;
-  const arr = (rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
-  arr.push(jetzt);
-  rateBuckets.set(key, arr);
+  rateBuckets.set(key, [...versucheImFenster(key, fensterMs, jetzt), jetzt]);
 }
 
 /**
@@ -79,20 +76,13 @@ export function assertSameOrigin(req: Request): NextResponse | null {
   return null;
 }
 
-async function readLimitedBody(
-  req: Request,
-  maxBytes: number,
-): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; response: NextResponse }> {
-  const zuGross = () => ({
-    ok: false as const,
-    response: NextResponse.json({ error: `Anfrage überschreitet das Limit von ${maxBytes} Bytes.` }, { status: 413 }),
-  });
+async function readLimitedBody(req: Request, maxBytes: number): Promise<Uint8Array | NextResponse> {
+  const zuGross = () =>
+    NextResponse.json({ error: `Anfrage überschreitet das Limit von ${maxBytes} Bytes.` }, { status: 413 });
   const cl = Number(req.headers.get("content-length") ?? "0");
   if (Number.isFinite(cl) && cl > maxBytes) return zuGross();
   const reader = req.body?.getReader();
-  if (!reader) {
-    return { ok: true, bytes: new Uint8Array() };
-  }
+  if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = [];
   let total = 0;
   while (true) {
@@ -105,7 +95,7 @@ async function readLimitedBody(
     }
     chunks.push(value);
   }
-  return { ok: true, bytes: Buffer.concat(chunks) };
+  return Buffer.concat(chunks);
 }
 
 /**
@@ -118,19 +108,19 @@ export async function leseJson<S extends z.ZodTypeAny>(
   schema: S,
   schemafehler: string,
   beiSchemafehler?: () => void,
-): Promise<{ ok: true; data: z.output<S> } | { ok: false; response: NextResponse }> {
+): Promise<{ data: z.output<S> } | NextResponse> {
   const body = await readLimitedBody(req, maxBytes);
-  if (!body.ok) return body;
+  if (body instanceof NextResponse) return body;
   let raw: unknown;
   try {
-    raw = JSON.parse(new TextDecoder().decode(body.bytes));
+    raw = JSON.parse(new TextDecoder().decode(body));
   } catch {
-    return { ok: false, response: NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 }) };
+    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
   }
   const parsed = schema.safeParse(raw);
-  if (parsed.success) return { ok: true, data: parsed.data };
+  if (parsed.success) return { data: parsed.data };
   beiSchemafehler?.();
-  return { ok: false, response: NextResponse.json({ error: schemafehler }, { status: 400 }) };
+  return NextResponse.json({ error: schemafehler }, { status: 400 });
 }
 
 /**

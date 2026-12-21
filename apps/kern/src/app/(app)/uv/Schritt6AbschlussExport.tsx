@@ -3,32 +3,24 @@
 import { useState } from "react";
 import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
-import type { UvFassungAenderung, UvWorkspaceDaten } from "@fachwerk/fach";
+import type { UvFassungAenderung } from "@fachwerk/fach";
 import { Fehlermeldung, Tabelle } from "@/components/ui";
-import { useUvAktion } from "./uv-bausteine";
+import { Auswahl, Knopf, Marke, rechts, useUv, useUvAktion } from "./uv-bausteine";
 
 const fassungsVorschlag = (nummer: number) => `Fassung ${nummer} (${new Date().toISOString().slice(0, 10)})`;
 
-export function Schritt6AbschlussExport({
-  ws,
-  varianteId,
-  kannSchreiben,
-  onMutateDone,
-}: {
-  ws: UvWorkspaceDaten;
-  varianteId: string | null;
-  kannSchreiben: boolean;
-  onMutateDone: (msg: string) => void;
-}) {
+interface Fassungsvergleich {
+  fassung_bezeichnung: string;
+  aenderungen: UvFassungAenderung[];
+}
+
+export function Schritt6AbschlussExport() {
+  const { ws, varianteId, kannSchreiben } = useUv();
   const [fassungName, setFassungName] = useState(fassungsVorschlag(ws.fassungen.length + 1));
   const [selectedFassungId, setSelectedFassungId] = useState<string>(ws.fassungen[0]?.fassung_id ?? "");
-  const [diffResult, setDiffResult] = useState<{
-    fassung_bezeichnung: string;
-    aenderungen: UvFassungAenderung[];
-  } | null>(null);
-  const { busy, err, sendeUv } = useUvAktion(ws.plan.plan_id, onMutateDone);
+  const [diffResult, setDiffResult] = useState<Fassungsvergleich | null>(null);
+  const { busy, err, sendeUv } = useUvAktion();
 
-  const darfSchreibenHaupt = kannSchreiben && !ws.ist_variante;
   const planQs = new URLSearchParams({ plan: ws.plan.plan_id });
   if (varianteId) planQs.set("variante", varianteId);
 
@@ -66,7 +58,7 @@ export function Schritt6AbschlussExport({
       setDiffResult(null);
       return;
     }
-    const daten = await sendeUv<{ diff: NonNullable<typeof diffResult> }>(
+    const daten = await sendeUv<{ diff: Fassungsvergleich }>(
       "fassung_diff",
       { fassung_id: fId, variante_id: varianteId },
       { fehler: "Änderungsliste konnte nicht berechnet werden." },
@@ -96,75 +88,67 @@ export function Schritt6AbschlussExport({
         <div className="overflow-x-auto">
           <Tabelle
             zelle="px-2.5 py-2"
-            kopf={[
-              "Fach",
-              ["Ist / Soll", "text-right"],
-              ["Unbesetzt", "text-right"],
-              ["Konflikte", "text-right"],
-              "Status",
-              ["Aktionen", "text-right"],
-            ]}
+            kopf={["Fach", ...rechts("Ist / Soll", "Unbesetzt", "Konflikte"), "Status", ...rechts("Aktionen")]}
           >
-              {ws.faecher.map((f) => {
-                const entschieden = f.status === "entschieden";
-                return (
-                  <tr key={f.fach_id}>
-                    <td className="px-2.5 py-2 font-medium text-slate-900">
-                      <span className="font-mono font-semibold mr-1.5">{f.kuerzel}</span>
-                      {f.bezeichnung}
-                    </td>
-                    <td className="px-2.5 py-2 text-right font-mono">
-                      {formatHours(f.ist_ch)} / {formatHours(f.soll_ch)} Std.
-                    </td>
-                    <td className="px-2.5 py-2 text-right font-mono">
-                      <span className={f.unbesetzt_anzahl > 0 ? "font-semibold text-red-800" : "text-slate-500"}>
-                        {f.unbesetzt_anzahl}
-                      </span>
-                    </td>
-                    <td className="px-2.5 py-2 text-right font-mono">
-                      <span className={f.konflikte_anzahl > 0 ? "font-semibold text-amber-900" : "text-slate-500"}>
-                        {f.konflikte_anzahl}
-                      </span>
-                    </td>
-                    <td className="px-2.5 py-2">
-                      <span
-                        className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                          entschieden
-                            ? "bg-emerald-100 text-emerald-900"
-                            : "bg-slate-100 text-slate-700"
-                        }`}
+            {ws.faecher.map((f) => {
+              const entschieden = f.status === "entschieden";
+              return (
+                <tr key={f.fach_id}>
+                  <td className="px-2.5 py-2 font-medium text-slate-900">
+                    <span className="font-mono font-semibold mr-1.5">{f.kuerzel}</span>
+                    {f.bezeichnung}
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono">
+                    {formatHours(f.ist_ch)} / {formatHours(f.soll_ch)} Std.
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono">
+                    <span className={f.unbesetzt_anzahl > 0 ? "font-semibold text-red-800" : "text-slate-500"}>
+                      {f.unbesetzt_anzahl}
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono">
+                    <span className={f.konflikte_anzahl > 0 ? "font-semibold text-amber-900" : "text-slate-500"}>
+                      {f.konflikte_anzahl}
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2">
+                    <span
+                      className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                        entschieden
+                          ? "bg-emerald-100 text-emerald-900"
+                          : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {entschieden ? "🔒 Entschieden" : f.status}
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2 text-right">
+                    <div className="inline-flex items-center gap-1.5">
+                      <Link
+                        href={`/uv/druck?typ=rueckmeldung&plan=${encodeURIComponent(ws.plan.plan_id)}&fach=${encodeURIComponent(f.fach_id)}`}
+                        target="_blank"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-50"
                       >
-                        {entschieden ? "🔒 Entschieden" : f.status}
-                      </span>
-                    </td>
-                    <td className="px-2.5 py-2 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <Link
-                          href={`/uv/druck?typ=rueckmeldung&plan=${encodeURIComponent(ws.plan.plan_id)}&fach=${encodeURIComponent(f.fach_id)}`}
-                          target="_blank"
-                          className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                        Rückmeldeblatt
+                      </Link>
+                      {kannSchreiben && (
+                        <Knopf
+                          disabled={busy}
+                          onClick={() => toggleFachAbschluss(f.fach_id, entschieden)}
+                          className={`rounded px-2.5 py-1 font-medium ${
+                            entschieden
+                              ? "border border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100"
+                              : "bg-emerald-700 text-white hover:bg-emerald-800"
+                          }`}
                         >
-                          Rückmeldeblatt
-                        </Link>
-                        {darfSchreibenHaupt && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => toggleFachAbschluss(f.fach_id, entschieden)}
-                            className={`rounded px-2.5 py-1 font-medium ${
-                              entschieden
-                                ? "border border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100"
-                                : "bg-emerald-700 text-white hover:bg-emerald-800"
-                            }`}
-                          >
-                            {entschieden ? "Wieder öffnen" : "Abschließen"}
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
+                          {entschieden ? "Wieder öffnen" : "Abschließen"}
+                        </Knopf>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
           </Tabelle>
         </div>
       </div>
@@ -182,7 +166,7 @@ export function Schritt6AbschlussExport({
               Änderungsliste seit der letzten Fassung.
             </p>
           </div>
-          {darfSchreibenHaupt && (
+          {kannSchreiben && (
             <form onSubmit={handleCreateFassung} className="flex flex-wrap items-center gap-2 text-xs">
               <input
                 type="text"
@@ -210,28 +194,25 @@ export function Schritt6AbschlussExport({
               <label htmlFor="fassung-diff-select" className="font-medium text-slate-700">
                 Vergleiche aktuellen Stand mit Fassung:
               </label>
-              <select
+              <Auswahl
                 id="fassung-diff-select"
-                value={selectedFassungId}
-                onChange={(e) => void handleLoadDiff(e.target.value)}
+                wert={selectedFassungId}
+                onWert={(fassungId) => void handleLoadDiff(fassungId)}
+                leer="— Fassung wählen —"
+                optionen={ws.fassungen.map((vf) => [
+                  vf.fassung_id,
+                  `${vf.bezeichnung} (${vf.erstellt_am.slice(0, 16).replace("T", " ")})`,
+                ])}
                 className="rounded border border-slate-300 bg-white px-2.5 py-1"
-              >
-                <option value="">— Fassung wählen —</option>
-                {ws.fassungen.map((vf) => (
-                  <option key={vf.fassung_id} value={vf.fassung_id}>
-                    {vf.bezeichnung} ({vf.erstellt_am.slice(0, 16).replace("T", " ")})
-                  </option>
-                ))}
-              </select>
+              />
               {selectedFassungId && (
-                <button
-                  type="button"
+                <Knopf
                   disabled={busy}
                   onClick={() => void handleLoadDiff(selectedFassungId)}
                   className="rounded border border-slate-300 px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
                 >
                   Änderungsliste berechnen
-                </button>
+                </Knopf>
               )}
             </div>
 
@@ -250,9 +231,9 @@ export function Schritt6AbschlussExport({
                           <span className="font-mono font-semibold text-slate-900">{a.fach_kuerzel}</span>{" "}
                           <strong>{a.bezeichnung}</strong> (Jg. {a.jahrgang}): {a.detail}
                         </div>
-                        <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-blue-900">
+                        <Marke farbe="blau" form="px-1.5 py-0.5 text-[10px] font-semibold uppercase">
                           {a.typ}
-                        </span>
+                        </Marke>
                       </li>
                     ))}
                   </ul>

@@ -12,7 +12,7 @@ import type {
 } from "@fachwerk/fach";
 import { Fehlermeldung } from "@/components/ui";
 import { sendeJson } from "@/lib/api-client";
-import { Schublade, stundenAlsCh, useUvAktion } from "./uv-bausteine";
+import { Auswahl, Knopf, Marke, Schublade, stundenAlsCh, useUv, useUvAktion } from "./uv-bausteine";
 
 /** Vorbelegte Entscheidungsfelder: wirksame Zuteilung, sonst der Zeitraum, in dem die Lerngruppe gilt. */
 function startwerte(ws: UvWorkspaceDaten, lg: UvLerngruppeZeile) {
@@ -26,53 +26,25 @@ function startwerte(ws: UvWorkspaceDaten, lg: UvLerngruppeZeile) {
   };
 }
 
-function Ebene({
-  titel,
-  eintrag,
-  hinweis,
-  rahmen,
-  farbe,
-  hinweisFarbe = "text-slate-600",
-}: {
-  titel: string;
-  eintrag: { person_kuerzel: string } | null | undefined;
-  hinweis: string | null | undefined;
-  rahmen: string;
-  farbe: string;
-  hinweisFarbe?: string;
-}) {
-  return (
-    <div className={`rounded border ${rahmen} p-2`}>
-      <div className={`text-[10px] font-semibold ${farbe}`}>{titel}</div>
-      <div className="mt-1 font-mono text-sm font-semibold text-slate-900">
-        {eintrag ? eintrag.person_kuerzel : "–"}
-      </div>
-      {hinweis && <div className={`mt-0.5 text-[10px] ${hinweisFarbe}`}>{hinweis}</div>}
-    </div>
-  );
-}
-
 function VorschauPerson({
   titel,
   person,
   rang,
-  onOpenPerson,
 }: {
   titel: string;
   person: NonNullable<UmbesetzungsVorschauDaten["abgebende_person"]>;
   rang?: string;
-  onOpenPerson: (personId: string) => void;
 }) {
+  const { oeffnePerson } = useUv();
   return (
     <div className="rounded border border-slate-200 bg-white p-2">
       <div className="text-[10px] text-slate-500">{titel}</div>
-      <button
-        type="button"
-        onClick={() => onOpenPerson(person.person_id)}
+      <Knopf
+        onClick={() => oeffnePerson(person.person_id)}
         className="font-mono font-semibold text-slate-900 hover:underline"
       >
         {person.kuerzel} ({person.name})
-      </button>
+      </Knopf>
       <div className="mt-0.5 font-mono text-[11px]">
         Saldo: {formatHours(person.saldo_vorher_ch, true)} →{" "}
         <strong>{formatHours(person.saldo_nachher_ch, true)} Std.</strong>
@@ -86,6 +58,10 @@ function VorschauPerson({
     </div>
   );
 }
+
+const tauschText = (t: UvLerngruppeZeile) =>
+  `${t.fach_kuerzel} ${t.bezeichnung} (Jg. ${t.jahrgang}, ${formatHours(t.wochenstunden_ch)} Std.) – aktuell ` +
+  t.wirksam?.person_kuerzel;
 
 function Punkteliste({ titel, punkte, farbe }: { titel: string; punkte: UvKonfliktErweitert[]; farbe: string }) {
   if (punkte.length === 0) return null;
@@ -104,26 +80,15 @@ function Punkteliste({ titel, punkte, farbe }: { titel: string; punkte: UvKonfli
 }
 
 export function LerngruppenSchublade({
-  ws,
   lg,
-  varianteId,
-  kannSchreiben,
   rueckwegPerson,
-  onBackToPerson,
-  onOpenPerson,
   onClose,
-  onMutateDone,
 }: {
-  ws: UvWorkspaceDaten;
   lg: UvLerngruppeZeile;
-  varianteId: string | null;
-  kannSchreiben: boolean;
   rueckwegPerson: UvLehrkraftZeile | null;
-  onBackToPerson: () => void;
-  onOpenPerson: (personId: string) => void;
   onClose: () => void;
-  onMutateDone: (msg: string) => void;
 }) {
+  const { ws, varianteId, kannSchreiben, oeffnePerson } = useUv();
   const [wahl, setWahl] = useState(() => startwerte(ws, lg));
   const { personId: selectedPersonId, giltAb, giltBis, bemerkung } = wahl;
   const [zeigeAlle, setZeigeAlle] = useState(false);
@@ -138,7 +103,7 @@ export function LerngruppenSchublade({
   const [tauschPartnerId, setTauschPartnerId] = useState("");
   const [tauschSuche, setTauschSuche] = useState("");
 
-  const { busy, err, setErr, sendeUv } = useUvAktion(ws.plan.plan_id, onMutateDone);
+  const { busy, err, setErr, sendeUv } = useUvAktion();
 
   useEffect(() => {
     setWahl(startwerte(ws, lg));
@@ -180,10 +145,7 @@ export function LerngruppenSchublade({
     const klName = (lg.klassen_kuerzel || (lg.ist_klassenverband ? lg.bezeichnung : "")).trim();
     return ws.lehrkraefte
       .filter((lk) => {
-        if (q) {
-          const hit = `${lk.kuerzel} ${lk.name} ${lk.vorname}`.toLowerCase().includes(q);
-          if (!hit) return false;
-        }
+        if (!`${lk.kuerzel} ${lk.name} ${lk.vorname}`.toLowerCase().includes(q)) return false;
         if (zeigeAlle) return true;
         const qual = lk.qualifikationen_je_fach[lg.fach_id];
         if (!qual) return false;
@@ -207,14 +169,8 @@ export function LerngruppenSchublade({
           x.lerngruppe_id !== lg.lerngruppe_id &&
           x.wirksam &&
           x.wirksam.person_id !== lg.wirksam?.person_id &&
-          !x.fach_gesperrt,
-      )
-      .filter((x) =>
-        q
-          ? `${x.fach_kuerzel} ${x.bezeichnung} ${x.jahrgang} ${x.wirksam?.person_kuerzel ?? ""}`
-              .toLowerCase()
-              .includes(q)
-          : true,
+          !x.fach_gesperrt &&
+          `${x.fach_kuerzel} ${x.bezeichnung} ${x.jahrgang} ${x.wirksam.person_kuerzel}`.toLowerCase().includes(q),
       )
       .slice(0, 60);
   }, [ws.lerngruppen, lg, tauschSuche]);
@@ -222,7 +178,7 @@ export function LerngruppenSchublade({
   const startJahr = ws.schuljahr.slice(0, 4);
   const novDatum = `${startJahr}-11-01`;
   const febDatum = `${Number(startJahr) + 1}-02-01`;
-  const darfBearbeiten = kannSchreiben && !lg.fach_gesperrt && !ws.ist_variante;
+  const darfBearbeiten = kannSchreiben && !lg.fach_gesperrt;
 
   /** Alle Entscheidungen der Schublade beziehen sich auf die geöffnete Lerngruppe. */
   const entscheide = (
@@ -283,13 +239,12 @@ export function LerngruppenSchublade({
       kopf={
         <>
           {rueckwegPerson && (
-            <button
-              type="button"
-              onClick={onBackToPerson}
+            <Knopf
+              onClick={() => oeffnePerson(rueckwegPerson.person_id)}
               className="mb-1 text-xs font-medium text-blue-700 hover:underline"
             >
               ← Zurück zu {rueckwegPerson.kuerzel} ({rueckwegPerson.name})
-            </button>
+            </Knopf>
           )}
           <h2 className="text-base font-semibold text-slate-900">
             {lg.fach_bezeichnung} · {lg.bezeichnung}
@@ -315,10 +270,7 @@ export function LerngruppenSchublade({
         </div>
       )}
 
-      <Fehlermeldung
-        text={err}
-        className="rounded border border-red-300 bg-red-50 px-3 py-2 text-red-900"
-      />
+      <Fehlermeldung text={err} className="rounded border border-red-300 bg-red-50 px-3 py-2 text-red-900" />
 
       {/* Die 3 Ebenen untereinander (Vorbelegung · Vorschlag · Entscheidung) */}
       <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
@@ -326,28 +278,38 @@ export function LerngruppenSchublade({
           Ebenen-Überlagerung (Entscheidung &gt; Vorbelegung &gt; Vorschlag)
         </div>
         <div className="grid grid-cols-3 gap-2">
-          <Ebene
-            titel="1. 📌 Vorbelegung"
-            eintrag={lg.vorbelegung}
-            hinweis={lg.vorbelegung?.bemerkung}
-            rahmen="border-amber-200 bg-white"
-            farbe="text-amber-900"
-            hinweisFarbe="text-slate-500"
-          />
-          <Ebene
-            titel="2. Fachschaft"
-            eintrag={lg.vorschlag}
-            hinweis={lg.vorschlag?.bemerkung && `„${lg.vorschlag.bemerkung}“`}
-            rahmen="border-blue-200 bg-white"
-            farbe="text-blue-900"
-          />
-          <Ebene
-            titel="3. SL-Entscheidung"
-            eintrag={lg.entscheidung}
-            hinweis={lg.entscheidung && `${lg.entscheidung.gilt_ab}–${lg.entscheidung.gilt_bis}`}
-            rahmen="border-emerald-300 bg-emerald-50/40"
-            farbe="text-emerald-900"
-          />
+          {[
+            {
+              titel: "1. 📌 Vorbelegung",
+              eintrag: lg.vorbelegung,
+              hinweis: lg.vorbelegung?.bemerkung,
+              rahmen: "border-amber-200 bg-white",
+              farbe: "text-amber-900",
+              hinweisFarbe: "text-slate-500",
+            },
+            {
+              titel: "2. Fachschaft",
+              eintrag: lg.vorschlag,
+              hinweis: lg.vorschlag?.bemerkung && `„${lg.vorschlag.bemerkung}“`,
+              rahmen: "border-blue-200 bg-white",
+              farbe: "text-blue-900",
+              hinweisFarbe: "text-slate-600",
+            },
+            {
+              titel: "3. SL-Entscheidung",
+              eintrag: lg.entscheidung,
+              hinweis: lg.entscheidung && `${lg.entscheidung.gilt_ab}–${lg.entscheidung.gilt_bis}`,
+              rahmen: "border-emerald-300 bg-emerald-50/40",
+              farbe: "text-emerald-900",
+              hinweisFarbe: "text-slate-600",
+            },
+          ].map((e) => (
+            <div key={e.titel} className={`rounded border ${e.rahmen} p-2`}>
+              <div className={`text-[10px] font-semibold ${e.farbe}`}>{e.titel}</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-slate-900">{e.eintrag?.person_kuerzel ?? "–"}</div>
+              {e.hinweis && <div className={`mt-0.5 text-[10px] ${e.hinweisFarbe}`}>{e.hinweis}</div>}
+            </div>
+          ))}
         </div>
         {lg.hat_zeitwechsel && (
           <div className="rounded bg-blue-50 px-2.5 py-1.5 text-[11px] text-blue-950">
@@ -373,18 +335,13 @@ export function LerngruppenSchublade({
           <div className="space-y-2">
             <div className="grid gap-2 sm:grid-cols-2">
               {vorschau.abgebende_person && (
-                <VorschauPerson
-                  titel="Abgebende Person"
-                  person={vorschau.abgebende_person}
-                  onOpenPerson={onOpenPerson}
-                />
+                <VorschauPerson titel="Abgebende Person" person={vorschau.abgebende_person} />
               )}
               {vorschau.aufnehmende_person && (
                 <VorschauPerson
                   titel="Aufnehmende Person"
                   person={vorschau.aufnehmende_person}
                   rang={vorschau.aufnehmende_person.rang}
-                  onOpenPerson={onOpenPerson}
                 />
               )}
             </div>
@@ -441,17 +398,15 @@ export function LerngruppenSchublade({
                   <span className="font-mono font-semibold text-slate-900">{lk.kuerzel}</span>{" "}
                   <span className="text-slate-700">{lk.name}</span>
                   {lk.ist_platzhalter && (
-                    <span className="ml-1 rounded bg-purple-100 px-1 text-[10px] text-purple-900">N.N.</span>
+                    <Marke farbe="lila" abstand="ml-1 " form="px-1 text-[10px]">N.N.</Marke>
                   )}
                   {unterrichtetKlasse && (
-                    <span className="ml-1 rounded bg-emerald-100 px-1 text-[10px] text-emerald-900">
+                    <Marke farbe="gruen" abstand="ml-1 " form="px-1 text-[10px]">
                       unterrichtet Klasse schon
-                    </span>
+                    </Marke>
                   )}
                   {lk.ruecksprache_hinweis && (
-                    <span className="ml-1 rounded bg-slate-200 px-1 text-[10px] text-slate-700">
-                      Rücksprache
-                    </span>
+                    <Marke farbe="matt" abstand="ml-1 " form="px-1 text-[10px]">Rücksprache</Marke>
                   )}
                   <div className="text-[10px] text-slate-500">
                     {rang ?? "fachfremd"} · im Fach {formatHours(fachStd)} Std.
@@ -538,17 +493,15 @@ export function LerngruppenSchublade({
           </label>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <button
-              type="button"
+            <Knopf
               disabled={busy || !selectedPersonId}
               onClick={handleSaveEntscheidung}
               className="rounded bg-slate-900 px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
             >
               Entscheidung speichern
-            </button>
+            </Knopf>
             {lg.entscheidung && (
-              <button
-                type="button"
+              <Knopf
                 disabled={busy}
                 onClick={() =>
                   entscheide("zurueck_auf_vorschlag", {}, {
@@ -559,16 +512,15 @@ export function LerngruppenSchublade({
                 className="rounded border border-slate-300 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
               >
                 Zurück auf Vorschlag
-              </button>
+              </Knopf>
             )}
             {lg.wirksam && (
-              <button
-                type="button"
+              <Knopf
                 onClick={() => setTauschOffen((v) => !v)}
                 className="rounded border border-blue-300 bg-blue-50 px-2.5 py-1.5 font-medium text-blue-950 hover:bg-blue-100"
               >
                 1:1-Tausch…
-              </button>
+              </Knopf>
             )}
           </div>
         </div>
@@ -587,35 +539,27 @@ export function LerngruppenSchublade({
             placeholder="Partner-Lerngruppe oder Kürzel suchen…"
             className="w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs"
           />
-          <select
-            value={tauschPartnerId}
-            onChange={(e) => setTauschPartnerId(e.target.value)}
+          <Auswahl
+            wert={tauschPartnerId}
+            onWert={setTauschPartnerId}
+            leer="— Tausch-Lerngruppe wählen —"
+            optionen={tauschKandidaten.map((t) => [t.lerngruppe_id, tauschText(t)])}
             className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs"
-          >
-            <option value="">— Tausch-Lerngruppe wählen —</option>
-            {tauschKandidaten.map((t) => (
-              <option key={t.lerngruppe_id} value={t.lerngruppe_id}>
-                {t.fach_kuerzel} {t.bezeichnung} (Jg. {t.jahrgang}, {formatHours(t.wochenstunden_ch)} Std.) – aktuell{" "}
-                {t.wirksam?.person_kuerzel}
-              </option>
-            ))}
-          </select>
+          />
           <div className="flex gap-2">
-            <button
-              type="button"
+            <Knopf
               disabled={busy || !tauschPartnerId}
               onClick={handleTausch}
               className="rounded bg-blue-800 px-3 py-1 font-semibold text-white hover:bg-blue-900 disabled:opacity-40"
             >
               Atomar tauschen
-            </button>
-            <button
-              type="button"
+            </Knopf>
+            <Knopf
               onClick={() => setTauschOffen(false)}
               className="rounded border border-slate-300 bg-white px-2.5 py-1 text-slate-700"
             >
               Abbrechen
-            </button>
+            </Knopf>
           </div>
         </div>
       )}
@@ -634,8 +578,7 @@ export function LerngruppenSchublade({
                   {formatHours(d.deputat_stunden_ch)} Std.
                 </span>
                 {darfBearbeiten && (
-                  <button
-                    type="button"
+                  <Knopf
                     onClick={() =>
                       entscheide("doppelbesetzung_entfernen", { person_id: d.person_id }, {
                         erfolg: "Doppelbesetzung entfernt.",
@@ -644,7 +587,7 @@ export function LerngruppenSchublade({
                     className="text-red-700 hover:underline"
                   >
                     Entfernen
-                  </button>
+                  </Knopf>
                 )}
               </li>
             ))}
@@ -652,18 +595,16 @@ export function LerngruppenSchublade({
         )}
         {darfBearbeiten && (
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <select
-              value={doppelPersonId}
-              onChange={(e) => setDoppelPersonId(e.target.value)}
+            <Auswahl
+              wert={doppelPersonId}
+              onWert={setDoppelPersonId}
+              leer="+ Zusatzkraft wählen…"
+              optionen={ws.lehrkraefte.map((lk) => [
+                lk.person_id,
+                `${lk.kuerzel} – ${lk.name} (${formatHours(lk.saldo_aktiv_ch, true)} Std.)`,
+              ])}
               className="flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-            >
-              <option value="">+ Zusatzkraft wählen…</option>
-              {ws.lehrkraefte.map((lk) => (
-                <option key={lk.person_id} value={lk.person_id}>
-                  {lk.kuerzel} – {lk.name} ({formatHours(lk.saldo_aktiv_ch, true)} Std.)
-                </option>
-              ))}
-            </select>
+            />
             <input
               type="text"
               value={doppelStd}
@@ -671,14 +612,13 @@ export function LerngruppenSchublade({
               aria-label="Deputatsstunden Doppelbesetzung"
               className="w-16 rounded border border-slate-300 px-2 py-1 font-mono text-xs"
             />
-            <button
-              type="button"
+            <Knopf
               disabled={busy || !doppelPersonId}
               onClick={handleAddDoppelbesetzung}
               className="rounded border border-slate-300 bg-slate-50 px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-40"
             >
               Hinzufügen
-            </button>
+            </Knopf>
           </div>
         )}
       </div>
@@ -687,18 +627,15 @@ export function LerngruppenSchublade({
 }
 
 export function UvPersonenSchublade({
-  ws,
   person,
-  varianteId,
   onOpenLerngruppe,
   onClose,
 }: {
-  ws: UvWorkspaceDaten;
   person: UvLehrkraftZeile;
-  varianteId: string | null;
   onOpenLerngruppe: (lgId: string) => void;
   onClose: () => void;
 }) {
+  const { ws, varianteId } = useUv();
   const eigeneLgs = useMemo(
     () =>
       ws.lerngruppen.filter(
@@ -767,21 +704,15 @@ export function UvPersonenSchublade({
 
       {/* Stundenplan-Eckdaten */}
       <div className="flex flex-wrap gap-1.5 text-[11px]">
-        <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
+        <Marke farbe="grau" form="px-2 py-0.5">
           Korrekturgruppen: <strong>{person.korrekturgruppen}</strong> (Sek II: {person.oberstufen_kurse})
-        </span>
-        {person.teilzeit && (
-          <span className="rounded bg-blue-100 px-2 py-0.5 text-blue-900">Teilzeit</span>
-        )}
+        </Marke>
+        {person.teilzeit && <Marke farbe="blau" form="px-2 py-0.5">Teilzeit</Marke>}
         {person.ruecksprache_hinweis && (
-          <span className="rounded bg-slate-200 px-2 py-0.5 font-medium text-slate-800">
-            Rücksprache (neutraler Hinweis)
-          </span>
+          <Marke farbe="dunkel" form="px-2 py-0.5 font-medium">Rücksprache (neutraler Hinweis)</Marke>
         )}
         {person.abgang_voraussichtlich && (
-          <span className="rounded bg-red-100 px-2 py-0.5 text-red-900">
-            Abgang: {person.abgang_voraussichtlich}
-          </span>
+          <Marke farbe="rot" form="px-2 py-0.5">Abgang: {person.abgang_voraussichtlich}</Marke>
         )}
       </div>
 
@@ -798,8 +729,7 @@ export function UvPersonenSchublade({
               const istDoppel = l.wirksam?.person_id !== person.person_id;
               return (
                 <li key={l.lerngruppe_id}>
-                  <button
-                    type="button"
+                  <Knopf
                     onClick={() => onOpenLerngruppe(l.lerngruppe_id)}
                     className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-slate-50"
                   >
@@ -814,7 +744,7 @@ export function UvPersonenSchublade({
                     <span className="font-mono font-semibold text-slate-900">
                       {formatHours(l.wochenstunden_ch)} Std. →
                     </span>
-                  </button>
+                  </Knopf>
                 </li>
               );
             })}

@@ -6,12 +6,14 @@ import type {
   KonfliktBearbeitungsStatus,
   UvKonfliktErweitert,
   UvLerngruppeZeile,
-  UvWorkspaceDaten,
 } from "@fachwerk/fach";
 
 import { Fehlermeldung, Tabelle } from "@/components/ui";
-import { Auswahl, lehrkraefteNachKuerzel, Umschalter, useUvAktion } from "./uv-bausteine";
+import { Auswahl, Knopf, lehrkraefteNachKuerzel, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 
+/** Bearbeitungsstand eines offenen Punktes, solange die Eingabezeile geöffnet ist. */
+type Klaerung = { key: string; status: KonfliktBearbeitungsStatus; notiz: string };
+type KursStatus = "alle" | "unbesetzt" | "konflikt" | "besetzt";
 type StatusFilter = "offen_und_klaerung" | "alle" | KonfliktBearbeitungsStatus;
 
 const STUFEN_MARKE = {
@@ -20,31 +22,31 @@ const STUFEN_MARKE = {
   hinweis: { cls: "bg-yellow-100 text-yellow-900", label: "🟡 Hinweis" },
 };
 
+const EBENE_KURZ: Record<string, string> = {
+  "Entscheidung der Schulleitung": "SL",
+  "Vorbelegung der Schulleitung": "📌 Vorbel.",
+};
+
+/** Wert nach dem dringendsten offenen Punkt einer Lerngruppe. */
+const jeStufe = (lg: UvLerngruppeZeile, blocker: string, entscheiden: string, sonst: string) =>
+  lg.konflikt_stufe === "blocker" ? blocker : lg.konflikt_stufe === "entscheiden" ? entscheiden : sonst;
+
 export type AbgleichSicht = "konflikte" | "tafel" | "kurse" | "lehrkraefte";
 
 export function Schritt5Abgleich({
-  ws,
   activeSicht,
   onChangeSicht,
-  kannSchreiben,
-  onOpenLerngruppe,
-  onOpenPerson,
-  onMutateDone,
 }: {
-  ws: UvWorkspaceDaten;
   activeSicht: AbgleichSicht;
   onChangeSicht: (s: AbgleichSicht) => void;
-  kannSchreiben: boolean;
-  onOpenLerngruppe: (lgId: string) => void;
-  onOpenPerson: (personId: string) => void;
-  onMutateDone: (msg: string) => void;
 }) {
-  const { busyKey, err, setErr, sendeUv } = useUvAktion(ws.plan.plan_id, onMutateDone);
+  const { ws, kannSchreiben, oeffneLerngruppe, oeffnePerson } = useUv();
+  const { busyKey, err, setErr, sendeUv } = useUvAktion();
 
   // Sicht 1 Filter & inline Notiz-Editor
   const [kStufeFilter, setKStufeFilter] = useState<"alle" | "blocker" | "entscheiden" | "hinweis">("alle");
   const [kStatusFilter, setKStatusFilter] = useState<StatusFilter>("offen_und_klaerung");
-  const [editKonflikt, setEditKonflikt] = useState<{ key: string; status: KonfliktBearbeitungsStatus; notiz: string } | null>(null);
+  const [editKonflikt, setEditKonflikt] = useState<Klaerung | null>(null);
 
   // Sichten 2 und 3: noch nicht gespeicherte Kürzel je Lerngruppe (`null` = Eingabe verworfen)
   const [entwuerfe, setEntwuerfe] = useState<Record<string, string | null>>({});
@@ -52,10 +54,8 @@ export function Schritt5Abgleich({
   const tafelRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   // Sicht 3 Kursliste Filter
-  const [kursJg, setKursJg] = useState("");
-  const [kursFach, setKursFach] = useState("");
-  const [kursStatus, setKursStatus] = useState<"alle" | "unbesetzt" | "konflikt" | "besetzt">("alle");
-  const [kursSchiene, setKursSchiene] = useState("");
+  const [kursFilter, setKursFilter] = useState({ jahrgang: "", fach: "", schiene: "", status: "alle" as KursStatus });
+  const setzeKursFilter = (teil: Partial<typeof kursFilter>) => setKursFilter((alt) => ({ ...alt, ...teil }));
 
   // Sicht 4 Lehrkräfte Suche & Sortierung
   const [lkSuche, setLkSuche] = useState("");
@@ -64,14 +64,12 @@ export function Schritt5Abgleich({
 
   const personByKrz = useMemo(() => lehrkraefteNachKuerzel(ws), [ws]);
 
-  const gefilterteKonflikte = useMemo(() => {
-    return ws.konflikte.filter((k) => {
-      if (kStufeFilter !== "alle" && k.stufe !== kStufeFilter) return false;
-      if (kStatusFilter === "offen_und_klaerung") return k.status !== "geklaert_bleibt_so";
-      if (kStatusFilter !== "alle") return k.status === kStatusFilter;
-      return true;
-    });
-  }, [ws.konflikte, kStufeFilter, kStatusFilter]);
+  const gefilterteKonflikte = ws.konflikte.filter((k) => {
+    if (kStufeFilter !== "alle" && k.stufe !== kStufeFilter) return false;
+    if (kStatusFilter === "offen_und_klaerung") return k.status !== "geklaert_bleibt_so";
+    return kStatusFilter === "alle" || k.status === kStatusFilter;
+  });
+  const anzahlStufe = (stufe: keyof typeof STUFEN_MARKE) => ws.konflikte.filter((k) => k.stufe === stufe).length;
 
   const kursJahrgaenge = useMemo(
     () => [...new Set(ws.kurse.map((k) => k.jahrgang))].sort((a, b) => a.localeCompare(b, "de", { numeric: true })),
@@ -81,17 +79,18 @@ export function Schritt5Abgleich({
     () => [...new Set(ws.kurse.map((k) => k.schiene).filter((s): s is string => Boolean(s)))].sort(),
     [ws.kurse],
   );
-  const gefilterteKurse = useMemo(() => {
-    return ws.kurse.filter((k) => {
-      if (kursJg && k.jahrgang !== kursJg) return false;
-      if (kursFach && k.fach_id !== kursFach) return false;
-      if (kursSchiene && k.schiene !== kursSchiene) return false;
-      if (kursStatus === "unbesetzt") return !k.wirksam;
-      if (kursStatus === "konflikt") return k.konflikte_anzahl > 0;
-      if (kursStatus === "besetzt") return Boolean(k.wirksam);
-      return true;
-    });
-  }, [ws.kurse, kursJg, kursFach, kursSchiene, kursStatus]);
+  const gefilterteKurse = ws.kurse.filter(
+    (k) =>
+      (!kursFilter.jahrgang || k.jahrgang === kursFilter.jahrgang) &&
+      (!kursFilter.fach || k.fach_id === kursFilter.fach) &&
+      (!kursFilter.schiene || k.schiene === kursFilter.schiene) &&
+      {
+        alle: true,
+        unbesetzt: !k.wirksam,
+        konflikt: k.konflikte_anzahl > 0,
+        besetzt: Boolean(k.wirksam),
+      }[kursFilter.status],
+  );
 
   const gefilterteLehrkraefte = useMemo(() => {
     const q = lkSuche.trim().toLowerCase();
@@ -165,40 +164,28 @@ export function Schritt5Abgleich({
 
   const kuerzelWert = (lg: UvLerngruppeZeile) =>
     entwuerfe[lg.lerngruppe_id] ?? lg.wirksam?.person_kuerzel ?? "";
-  const darfSchreibenHaupt = kannSchreiben && !ws.ist_variante;
 
   return (
     <div className="space-y-4">
       {/* 4 Sichten Tabs (ersetzen die leere 80×20-Kreuztabelle) */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2">
-        <div role="tablist" aria-label="Abgleich-Sichten" className="flex flex-wrap gap-1 text-xs">
-          {(
+        <Umschalter
+          tabs="Abgleich-Sichten"
+          wert={activeSicht}
+          onWert={onChangeSicht}
+          optionen={[
             [
-              [
-                "konflikte",
-                `1. Offene Punkte (🔴 ${ws.konflikt_zaehler.blocker_offen} · 🟠 ${ws.konflikt_zaehler.entscheiden_offen})`,
-              ],
-              ["tafel", `2. Tafel Klassen × Fächer (${ws.tafel.klassen.length} × ${ws.tafel.faecher.length})`],
-              ["kurse", `3. Kursliste (${ws.kurse.length})`],
-              ["lehrkraefte", `4. Lehrkräfte mit Saldo (${ws.lehrkraefte.length})`],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={activeSicht === id}
-              onClick={() => onChangeSicht(id)}
-              className={`rounded px-3 py-1.5 font-medium ${
-                activeSicht === id
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+              "konflikte",
+              `1. Offene Punkte (🔴 ${ws.konflikt_zaehler.blocker_offen} · 🟠 ${ws.konflikt_zaehler.entscheiden_offen})`,
+            ],
+            ["tafel", `2. Tafel Klassen × Fächer (${ws.tafel.klassen.length} × ${ws.tafel.faecher.length})`],
+            ["kurse", `3. Kursliste (${ws.kurse.length})`],
+            ["lehrkraefte", `4. Lehrkräfte mit Saldo (${ws.lehrkraefte.length})`],
+          ]}
+          className="flex flex-wrap gap-1 text-xs"
+          knopf="px-3 py-1.5"
+          sonst="text-slate-700 hover:bg-slate-100"
+        />
         <span className="px-2 text-[11px] text-slate-500">
           Klick auf jede Lerngruppe oder Person öffnet die Schublade
         </span>
@@ -210,29 +197,20 @@ export function Schritt5Abgleich({
       {activeSicht === "konflikte" && (
         <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  ["alle", `Alle (${ws.konflikte.length})`],
-                  ["blocker", `🔴 Blocker (${ws.konflikte.filter((k) => k.stufe === "blocker").length})`],
-                  ["entscheiden", `🟠 Zu entscheiden (${ws.konflikte.filter((k) => k.stufe === "entscheiden").length})`],
-                  ["hinweis", `🟡 Hinweise (${ws.konflikte.filter((k) => k.stufe === "hinweis").length})`],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setKStufeFilter(id)}
-                  className={`rounded border px-2.5 py-1 font-medium ${
-                    kStufeFilter === id
-                      ? "border-slate-900 bg-slate-900 text-white"
-                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <Umschalter
+              wert={kStufeFilter}
+              onWert={setKStufeFilter}
+              optionen={[
+                ["alle", `Alle (${ws.konflikte.length})`],
+                ["blocker", `🔴 Blocker (${anzahlStufe("blocker")})`],
+                ["entscheiden", `🟠 Zu entscheiden (${anzahlStufe("entscheiden")})`],
+                ["hinweis", `🟡 Hinweise (${anzahlStufe("hinweis")})`],
+              ]}
+              className="flex flex-wrap items-center gap-1.5"
+              knopf="border px-2.5 py-1"
+              aktiv="border-slate-900 bg-slate-900 text-white"
+              sonst="border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            />
 
             <Auswahl
               label="Statusfilter offene Punkte"
@@ -268,14 +246,14 @@ export function Schritt5Abgleich({
                             {badge.label}
                           </span>
                           {k.status === "in_klaerung" && (
-                            <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-900">
+                            <Marke farbe="blau" form="px-1.5 py-0.5 text-[10px] font-semibold">
                               In Klärung
-                            </span>
+                            </Marke>
                           )}
                           {k.status === "geklaert_bleibt_so" && (
-                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
+                            <Marke farbe="gruen" form="px-1.5 py-0.5 text-[10px] font-semibold">
                               ✓ Geklärt, bleibt so
-                            </span>
+                            </Marke>
                           )}
                           <span className="text-slate-900">{k.text}</span>
                         </div>
@@ -288,26 +266,23 @@ export function Schritt5Abgleich({
 
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         {k.lerngruppe_id && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenLerngruppe(k.lerngruppe_id!)}
+                          <Knopf
+                            onClick={() => oeffneLerngruppe(k.lerngruppe_id!)}
                             className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-800 hover:bg-slate-50"
                           >
                             Lerngruppe öffnen
-                          </button>
+                          </Knopf>
                         )}
                         {k.person_id && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenPerson(k.person_id!)}
+                          <Knopf
+                            onClick={() => oeffnePerson(k.person_id!)}
                             className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-800 hover:bg-slate-50"
                           >
                             {k.person_kuerzel ?? "Person"} öffnen
-                          </button>
+                          </Knopf>
                         )}
-                        {darfSchreibenHaupt && (
-                          <button
-                            type="button"
+                        {kannSchreiben && (
+                          <Knopf
                             onClick={() =>
                               setEditKonflikt(
                                 isEditing
@@ -322,7 +297,7 @@ export function Schritt5Abgleich({
                             className="rounded border border-blue-200 bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
                           >
                             Status / Notiz
-                          </button>
+                          </Knopf>
                         )}
                       </div>
                     </div>
@@ -346,14 +321,13 @@ export function Schritt5Abgleich({
                           placeholder="Sachliche Kurzbegründung (z. B. Ausgleich im 2. HJ; wird nach Planjahr gelöscht)"
                           className="flex-1 min-w-52 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                         />
-                        <button
-                          type="button"
+                        <Knopf
                           disabled={busyKey === k.konflikt_key}
                           onClick={() => saveKonfliktStatusNow(k, editKonflikt.status, editKonflikt.notiz)}
                           className="rounded bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-800"
                         >
                           Speichern
-                        </button>
+                        </Knopf>
                       </div>
                     )}
                   </li>
@@ -421,21 +395,15 @@ export function Schritt5Abgleich({
                         }
                         const lg = lgs[0]!;
                         const displayVal = kuerzelWert(lg);
-                        const cellBg =
-                          lg.konflikt_stufe === "blocker"
-                            ? "bg-red-50"
-                            : lg.konflikt_stufe === "entscheiden"
-                              ? "bg-amber-50"
-                              : lg.wirksam_ebene === "Vorbelegung der Schulleitung"
-                                ? "bg-amber-50/40"
-                                : "bg-white";
+                        const vorbelegt = lg.wirksam_ebene === "Vorbelegung der Schulleitung";
+                        const ruhig = vorbelegt ? "bg-amber-50/40" : "bg-white";
                         return (
                           <td
                             key={f.fach_id}
-                            className={`border border-slate-200 px-1 py-1 ${cellBg}`}
+                            className={`border border-slate-200 px-1 py-1 ${jeStufe(lg, "bg-red-50", "bg-amber-50", ruhig)}`}
                           >
                             <div className="flex items-center gap-0.5">
-                              {darfSchreibenHaupt && !lg.fach_gesperrt ? (
+                              {kannSchreiben && !lg.fach_gesperrt ? (
                                 <input
                                   ref={(el) => {
                                     tafelRefs.current[`${rIdx}:${cIdx}`] = el;
@@ -449,28 +417,20 @@ export function Schritt5Abgleich({
                                   className="w-12 rounded border border-transparent bg-transparent px-1 py-0.5 text-center font-mono text-xs font-semibold uppercase focus:border-blue-500 focus:bg-white focus:outline-none"
                                 />
                               ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenLerngruppe(lg.lerngruppe_id)}
+                                <Knopf
+                                  onClick={() => oeffneLerngruppe(lg.lerngruppe_id)}
                                   className="w-12 text-center font-mono font-semibold text-slate-900 hover:underline"
                                 >
                                   {lg.wirksam?.person_kuerzel ?? "—"}
-                                </button>
+                                </Knopf>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => onOpenLerngruppe(lg.lerngruppe_id)}
+                              <Knopf
+                                onClick={() => oeffneLerngruppe(lg.lerngruppe_id)}
                                 title={`${kl} ${f.bezeichnung} (${formatHours(lg.wochenstunden_ch)} Std.) – Schublade öffnen`}
                                 className="rounded px-1 text-[10px] text-slate-500 hover:bg-slate-200 hover:text-slate-900"
                               >
-                                {lg.konflikt_stufe === "blocker"
-                                  ? "🔴"
-                                  : lg.konflikt_stufe === "entscheiden"
-                                    ? "🟠"
-                                    : lg.vorbelegung && !lg.entscheidung
-                                      ? "📌"
-                                      : "⋯"}
-                              </button>
+                                {jeStufe(lg, "🔴", "🟠", lg.vorbelegung && !lg.entscheidung ? "📌" : "⋯")}
+                              </Knopf>
                             </div>
                           </td>
                         );
@@ -490,23 +450,22 @@ export function Schritt5Abgleich({
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <Auswahl
               label="Jahrgang filtern"
-              wert={kursJg}
-              onWert={setKursJg}
-              optionen={[["", "Alle Jahrgänge"], ...kursJahrgaenge.map((jg) => [jg, `Jg. ${jg}`] as const)]}
+              wert={kursFilter.jahrgang}
+              onWert={(jahrgang) => setzeKursFilter({ jahrgang })}
+              leer="Alle Jahrgänge"
+              optionen={kursJahrgaenge.map((jg) => [jg, `Jg. ${jg}`])}
             />
             <Auswahl
               label="Fach filtern"
-              wert={kursFach}
-              onWert={setKursFach}
-              optionen={[
-                ["", "Alle Fächer"],
-                ...ws.faecher.map((f) => [f.fach_id, `${f.kuerzel} – ${f.bezeichnung}`] as const),
-              ]}
+              wert={kursFilter.fach}
+              onWert={(fach) => setzeKursFilter({ fach })}
+              leer="Alle Fächer"
+              optionen={ws.faecher.map((f) => [f.fach_id, `${f.kuerzel} – ${f.bezeichnung}`])}
             />
             <Auswahl
               label="Status filtern"
-              wert={kursStatus}
-              onWert={setKursStatus}
+              wert={kursFilter.status}
+              onWert={(status) => setzeKursFilter({ status })}
               optionen={[
                 ["alle", `Alle Status (${ws.kurse.length})`],
                 ["unbesetzt", "Unbesetzt"],
@@ -517,9 +476,10 @@ export function Schritt5Abgleich({
             {kursSchienen.length > 0 && (
               <Auswahl
                 label="Schiene filtern"
-                wert={kursSchiene}
-                onWert={setKursSchiene}
-                optionen={[["", "Alle Schienen"], ...kursSchienen.map((s) => [s, `Schiene ${s}`] as const)]}
+                wert={kursFilter.schiene}
+                onWert={(schiene) => setzeKursFilter({ schiene })}
+                leer="Alle Schienen"
+                optionen={kursSchienen.map((s) => [s, `Schiene ${s}`])}
               />
             )}
             <span className="ml-auto text-slate-500">{gefilterteKurse.length} Kurse angezeigt</span>
@@ -533,85 +493,72 @@ export function Schritt5Abgleich({
                 "Fach",
                 "Kurs",
                 "Kursart",
-                ["Std.", "text-right"],
+                ...rechts("Std."),
                 "Schiene",
                 "Vorjahr",
                 "Lehrkraft (Tastatur)",
                 "Ebene / Status",
               ]}
             >
-                {gefilterteKurse.map((k) => {
-                  const val = kuerzelWert(k);
-                  return (
-                    <tr
-                      key={k.lerngruppe_id}
-                      className={
-                        k.konflikt_stufe === "blocker"
-                          ? "bg-red-50/50"
-                          : k.konflikt_stufe === "entscheiden"
-                            ? "bg-amber-50/40"
-                            : "hover:bg-slate-50/60"
-                      }
-                    >
-                      <td className="px-2.5 py-1.5 font-mono">{k.jahrgang}</td>
-                      <td className="px-2.5 py-1.5 font-mono font-semibold">{k.fach_kuerzel}</td>
-                      <td className="px-2.5 py-1.5 font-medium text-slate-900">
-                        <button
-                          type="button"
-                          onClick={() => onOpenLerngruppe(k.lerngruppe_id)}
-                          className="hover:underline text-left"
-                        >
-                          {k.bezeichnung}
-                        </button>
-                      </td>
-                      <td className="px-2.5 py-1.5 text-slate-600">{k.kursart}</td>
-                      <td className="px-2.5 py-1.5 text-right font-mono">{formatHours(k.wochenstunden_ch)}</td>
-                      <td className="px-2.5 py-1.5 font-mono text-slate-600">{k.schiene ?? "–"}</td>
-                      <td className="px-2.5 py-1.5 font-mono text-slate-500">{k.vorgaenger_kuerzel ?? "–"}</td>
-                      <td className="px-2.5 py-1.5">
-                        {darfSchreibenHaupt && !k.fach_gesperrt ? (
-                          <input
-                            type="text"
-                            value={val}
-                            disabled={busyKey === k.lerngruppe_id}
-                            aria-label={`Lehrkraft für Kurs ${k.bezeichnung}`}
-                            onChange={(e) => setzeEntwurf(k.lerngruppe_id, e.target.value.toUpperCase())}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                void saveQuickKuerzel(k.lerngruppe_id, val);
-                              }
-                            }}
-                            placeholder="Kürzel + ↵"
-                            className="w-24 rounded border border-slate-300 bg-white px-2 py-0.5 font-mono uppercase"
-                          />
-                        ) : (
-                          <span className="font-mono font-semibold">{k.wirksam?.person_kuerzel ?? "unbesetzt"}</span>
-                        )}
-                      </td>
-                      <td className="px-2.5 py-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onOpenLerngruppe(k.lerngruppe_id)}
-                          className="text-blue-700 hover:underline"
-                        >
-                          {k.konflikt_stufe === "blocker"
-                            ? "🔴 Blocker"
-                            : k.konflikt_stufe === "entscheiden"
-                              ? "🟠 Prüfen"
-                              : k.wirksam_ebene === "Entscheidung der Schulleitung"
-                                ? "SL"
-                                : k.wirksam_ebene === "Vorbelegung der Schulleitung"
-                                  ? "📌 Vorbel."
-                                  : k.wirksam_ebene
-                                    ? "FS"
-                                    : "Offen"}{" "}
-                          →
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
+              {gefilterteKurse.map((k) => {
+                const val = kuerzelWert(k);
+                return (
+                  <tr
+                    key={k.lerngruppe_id}
+                    className={jeStufe(k, "bg-red-50/50", "bg-amber-50/40", "hover:bg-slate-50/60")}
+                  >
+                    <td className="px-2.5 py-1.5 font-mono">{k.jahrgang}</td>
+                    <td className="px-2.5 py-1.5 font-mono font-semibold">{k.fach_kuerzel}</td>
+                    <td className="px-2.5 py-1.5 font-medium text-slate-900">
+                      <Knopf
+                        onClick={() => oeffneLerngruppe(k.lerngruppe_id)}
+                        className="hover:underline text-left"
+                      >
+                        {k.bezeichnung}
+                      </Knopf>
+                    </td>
+                    <td className="px-2.5 py-1.5 text-slate-600">{k.kursart}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">{formatHours(k.wochenstunden_ch)}</td>
+                    <td className="px-2.5 py-1.5 font-mono text-slate-600">{k.schiene ?? "–"}</td>
+                    <td className="px-2.5 py-1.5 font-mono text-slate-500">{k.vorgaenger_kuerzel ?? "–"}</td>
+                    <td className="px-2.5 py-1.5">
+                      {kannSchreiben && !k.fach_gesperrt ? (
+                        <input
+                          type="text"
+                          value={val}
+                          disabled={busyKey === k.lerngruppe_id}
+                          aria-label={`Lehrkraft für Kurs ${k.bezeichnung}`}
+                          onChange={(e) => setzeEntwurf(k.lerngruppe_id, e.target.value.toUpperCase())}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void saveQuickKuerzel(k.lerngruppe_id, val);
+                            }
+                          }}
+                          placeholder="Kürzel + ↵"
+                          className="w-24 rounded border border-slate-300 bg-white px-2 py-0.5 font-mono uppercase"
+                        />
+                      ) : (
+                        <span className="font-mono font-semibold">{k.wirksam?.person_kuerzel ?? "unbesetzt"}</span>
+                      )}
+                    </td>
+                    <td className="px-2.5 py-1.5">
+                      <Knopf
+                        onClick={() => oeffneLerngruppe(k.lerngruppe_id)}
+                        className="text-blue-700 hover:underline"
+                      >
+                        {jeStufe(
+                          k,
+                          "🔴 Blocker",
+                          "🟠 Prüfen",
+                          k.wirksam_ebene ? (EBENE_KURZ[k.wirksam_ebene] ?? "FS") : "Offen",
+                        )}{" "}
+                        →
+                      </Knopf>
+                    </td>
+                  </tr>
+                );
+              })}
             </Tabelle>
           </div>
         </div>
@@ -632,12 +579,11 @@ export function Schritt5Abgleich({
               label="Nach Fach filtern"
               wert={lkFachFilter}
               onWert={setLkFachFilter}
-              optionen={[
-                ["", "Alle Fächer"],
-                ...ws.faecher.map(
-                  (f) => [f.fach_id, `Qualifiziert / eingesetzt in ${f.kuerzel} (${f.bezeichnung})`] as const,
-                ),
-              ]}
+              leer="Alle Fächer"
+              optionen={ws.faecher.map((f) => [
+                f.fach_id,
+                `Qualifiziert / eingesetzt in ${f.kuerzel} (${f.bezeichnung})`,
+              ])}
             />
             <Umschalter
               wert={lkSort}
@@ -659,76 +605,58 @@ export function Schritt5Abgleich({
               kopf={[
                 "Lehrkraft",
                 "Fächeraufteilung",
-                ["Soll", "text-right"],
-                ["Ist 1. HJ", "text-right"],
-                ["Ist 2. HJ", "text-right"],
-                ["Saldo (aktiv)", "text-right"],
-                ["Ø Jahr", "text-right"],
+                ...rechts("Soll", "Ist 1. HJ", "Ist 2. HJ", "Saldo (aktiv)", "Ø Jahr"),
                 "Eckdaten",
               ]}
             >
-                {gefilterteLehrkraefte.map((lk) => {
-                  const saldoCls =
-                    Math.abs(lk.saldo_aktiv_ch) > ws.saldo_blocker_ch
-                      ? "font-bold text-red-800"
-                      : lk.saldo_aktiv_ch < -ws.saldo_toleranz_ch
-                        ? "font-semibold text-blue-800"
-                        : lk.saldo_aktiv_ch > ws.saldo_toleranz_ch
-                          ? "font-semibold text-amber-900"
-                          : "text-emerald-800";
-                  return (
-                    <tr key={lk.person_id} className="hover:bg-slate-50/70">
-                      <td className="px-2.5 py-2">
-                        <button
-                          type="button"
-                          onClick={() => onOpenPerson(lk.person_id)}
-                          className="text-left hover:underline"
-                        >
-                          <span className="font-mono font-semibold text-slate-900">{lk.kuerzel}</span>{" "}
-                          <span className="text-slate-700">{lk.name}</span>
-                          {lk.ist_platzhalter && (
-                            <span className="ml-1 rounded bg-purple-100 px-1 text-[10px] text-purple-900">
-                              N.N.
-                            </span>
-                          )}
-                        </button>
-                      </td>
-                      <td className="px-2.5 py-2 font-mono text-slate-700">
-                        {lk.einsatz_je_fach.length > 0
-                          ? lk.einsatz_je_fach
-                              .map((e) => `${e.kuerzel} ${(e.stunden_ch / 100).toFixed(e.stunden_ch % 100 === 0 ? 0 : 1)}`)
-                              .join(" · ")
-                          : "–"}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono">{formatHours(lk.soll_ch)}</td>
-                      <td className="px-2.5 py-2 text-right font-mono">{formatHours(lk.ist_hj1_ch)}</td>
-                      <td className="px-2.5 py-2 text-right font-mono">{formatHours(lk.ist_hj2_ch)}</td>
-                      <td className={`px-2.5 py-2 text-right font-mono ${saldoCls}`}>
-                        {formatHours(lk.saldo_aktiv_ch, true)}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono text-slate-600">
-                        {formatHours(lk.saldo_jahresdurchschnitt_ch, true)}
-                      </td>
-                      <td className="px-2.5 py-2">
-                        <div className="flex flex-wrap gap-1 text-[10px]">
-                          {lk.teilzeit && (
-                            <span className="rounded bg-blue-100 px-1.5 py-0.5 text-blue-900">TZ</span>
-                          )}
-                          {lk.korrekturgruppen > 0 && (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">
-                              {lk.korrekturgruppen} Korr.
-                            </span>
-                          )}
-                          {lk.ruecksprache_hinweis && (
-                            <span className="rounded bg-slate-200 px-1.5 py-0.5 font-medium text-slate-800">
-                              Rücksprache
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+              {gefilterteLehrkraefte.map((lk) => {
+                const saldoCls =
+                  Math.abs(lk.saldo_aktiv_ch) > ws.saldo_blocker_ch
+                    ? "font-bold text-red-800"
+                    : lk.saldo_aktiv_ch < -ws.saldo_toleranz_ch
+                      ? "font-semibold text-blue-800"
+                      : lk.saldo_aktiv_ch > ws.saldo_toleranz_ch
+                        ? "font-semibold text-amber-900"
+                        : "text-emerald-800";
+                return (
+                  <tr key={lk.person_id} className="hover:bg-slate-50/70">
+                    <td className="px-2.5 py-2">
+                      <Knopf onClick={() => oeffnePerson(lk.person_id)} className="text-left hover:underline">
+                        <span className="font-mono font-semibold text-slate-900">{lk.kuerzel}</span>{" "}
+                        <span className="text-slate-700">{lk.name}</span>
+                        {lk.ist_platzhalter && (
+                          <Marke farbe="lila" abstand="ml-1 " form="px-1 text-[10px]">N.N.</Marke>
+                        )}
+                      </Knopf>
+                    </td>
+                    <td className="px-2.5 py-2 font-mono text-slate-700">
+                      {lk.einsatz_je_fach.length > 0
+                        ? lk.einsatz_je_fach
+                            .map((e) => `${e.kuerzel} ${(e.stunden_ch / 100).toFixed(e.stunden_ch % 100 === 0 ? 0 : 1)}`)
+                            .join(" · ")
+                        : "–"}
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-mono">{formatHours(lk.soll_ch)}</td>
+                    <td className="px-2.5 py-2 text-right font-mono">{formatHours(lk.ist_hj1_ch)}</td>
+                    <td className="px-2.5 py-2 text-right font-mono">{formatHours(lk.ist_hj2_ch)}</td>
+                    <td className={`px-2.5 py-2 text-right font-mono ${saldoCls}`}>
+                      {formatHours(lk.saldo_aktiv_ch, true)}
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-mono text-slate-600">
+                      {formatHours(lk.saldo_jahresdurchschnitt_ch, true)}
+                    </td>
+                    <td className="px-2.5 py-2">
+                      <div className="flex flex-wrap gap-1 text-[10px]">
+                        {lk.teilzeit && <Marke farbe="blau">TZ</Marke>}
+                        {lk.korrekturgruppen > 0 && <Marke farbe="grau">{lk.korrekturgruppen} Korr.</Marke>}
+                        {lk.ruecksprache_hinweis && (
+                          <Marke farbe="dunkel" form="px-1.5 py-0.5 font-medium">Rücksprache</Marke>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </Tabelle>
           </div>
         </div>

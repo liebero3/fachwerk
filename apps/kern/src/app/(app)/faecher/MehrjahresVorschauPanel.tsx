@@ -2,12 +2,10 @@
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type { MehrjahresVorschauDaten } from "@fachwerk/fach";
-import { PersonenSchublade } from "@/components/PersonenSchublade";
 import { Tabelle } from "@/components/ui";
-import { Auswahl } from "../uv/uv-bausteine";
+import { Auswahl, rechts } from "../uv/uv-bausteine";
 
 const ZAHL = "px-3 py-2 text-right font-mono";
 
@@ -37,27 +35,16 @@ function Legende({ strich, children }: { strich: string; children: ReactNode }) 
 export function MehrjahresVorschauPanel({
   daten,
   planId,
-  varianteId,
+  onSzenario,
+  onPerson,
 }: {
   daten: MehrjahresVorschauDaten;
   planId: string;
-  varianteId?: string | null;
+  onSzenario: (szenarioId: string) => void;
+  onPerson: (personId: string) => void;
 }) {
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const [inklRechnerisch, setInklRechnerisch] = useState(false);
   const [konservativLk, setKonservativLk] = useState(false);
-  const [drawerPersonId, setDrawerPersonId] = useState<string | null>(null);
-
-  function handleSzenarioChange(nextSz: string) {
-    const params = new URLSearchParams(searchParams.toString());
-    params.set("plan", planId);
-    if (varianteId) params.set("variante", varianteId);
-    params.set("fach", daten.fach_id);
-    params.set("tab", "vorschau");
-    params.set("szenario", nextSz);
-    router.push(`/faecher?${params.toString()}`);
-  }
 
   type Jahr = MehrjahresVorschauDaten["jahre"][number];
   const gesamtMax = (j: Jahr) => (konservativLk ? j.gesamt_max_konservativ_ch : j.gesamt_max_standard_ch);
@@ -100,7 +87,7 @@ export function MehrjahresVorschauPanel({
             <span className="font-semibold text-slate-700">Prognoseszenario:</span>
             <Auswahl
               wert={daten.szenario.szenario_id}
-              onWert={handleSzenarioChange}
+              onWert={onSzenario}
               optionen={(daten.verfuegbare_szenarien.length > 0
                 ? daten.verfuegbare_szenarien
                 : [{ ...daten.szenario, ist_standard: false }]
@@ -117,9 +104,7 @@ export function MehrjahresVorschauPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-4">
-          <Schalter an={inklRechnerisch} onAn={setInklRechnerisch}>
-            Rechnerische Abgänge abziehen
-          </Schalter>
+          <Schalter an={inklRechnerisch} onAn={setInklRechnerisch}>Rechnerische Abgänge abziehen</Schalter>
           <Schalter an={konservativLk} onAn={setKonservativLk}>
             Konservativer LK-Korridor (LK nach Ø-Größe teilen)
           </Schalter>
@@ -219,64 +204,60 @@ export function MehrjahresVorschauPanel({
           kopfClassName="bg-slate-50 font-semibold uppercase tracking-wide text-slate-600"
           kopf={[
             "Schuljahr",
-            ["Sek I exakt", "text-right"],
-            ["Sek II Korridor (prop.)", "text-right"],
-            ["Bedarf gesamt", "text-right"],
-            ["Kapazität", "text-right"],
-            ["Wegfall (f / a / r)", "text-right"],
-            ["Lücke (Korridor)", "text-right"],
+            ...rechts("Sek I exakt", "Sek II Korridor (prop.)", "Bedarf gesamt", "Kapazität"),
+            ...rechts("Wegfall (f / a / r)", "Lücke (Korridor)"),
           ]}
         >
-            {daten.jahre.map((j) => {
-              const sek2Hi = konservativLk ? j.sek2_max_konservativ_ch : j.sek2_max_standard_ch;
-              const gesamtHi = gesamtMax(j);
-              const kap = inklRechnerisch ? j.kap_ohne_alle_abgaenge_ch : j.kap_ohne_sichere_abgaenge_ch;
-              const lueckeMin = Math.max(0, j.gesamt_min_ch - kap);
-              const lueckeMax = Math.max(0, gesamtHi - kap);
-              return (
-                <tr key={j.schuljahr} className={lueckeMin > 0 ? "bg-red-50/40" : "hover:bg-slate-50"}>
-                  <td className="px-3 py-2 font-mono font-semibold text-slate-900">
-                    {j.schuljahr}
-                    {j.jahr_offset === 0 && <span className="ml-1 font-sans text-[10px] text-slate-500">(Basis)</span>}
-                  </td>
-                  <td className={ZAHL}>{formatHours(j.sek1_bedarf_ch)}</td>
-                  <td className={ZAHL}>
-                    {formatHours(j.sek2_min_ch)}–{formatHours(sek2Hi)}{" "}
-                    <span className="text-slate-500">({formatHours(j.sek2_proportional_ch)})</span>
-                  </td>
-                  <td className={`${ZAHL} font-semibold text-slate-900`}>
-                    {formatHours(j.gesamt_min_ch)}–{formatHours(gesamtHi)}
-                  </td>
-                  <td className={`${ZAHL} text-emerald-900 font-semibold`}>{formatHours(kap)}</td>
-                  <td className={`${ZAHL} text-slate-600`}>
-                    <div>
-                      {formatHours(j.wegfall_feststehend_ch)} / {formatHours(j.wegfall_angekuendigt_ch)} /{" "}
-                      {formatHours(j.wegfall_rechnerisch_ch)}
+          {daten.jahre.map((j) => {
+            const sek2Hi = konservativLk ? j.sek2_max_konservativ_ch : j.sek2_max_standard_ch;
+            const gesamtHi = gesamtMax(j);
+            const kap = inklRechnerisch ? j.kap_ohne_alle_abgaenge_ch : j.kap_ohne_sichere_abgaenge_ch;
+            const lueckeMin = Math.max(0, j.gesamt_min_ch - kap);
+            const lueckeMax = Math.max(0, gesamtHi - kap);
+            return (
+              <tr key={j.schuljahr} className={lueckeMin > 0 ? "bg-red-50/40" : "hover:bg-slate-50"}>
+                <td className="px-3 py-2 font-mono font-semibold text-slate-900">
+                  {j.schuljahr}
+                  {j.jahr_offset === 0 && <span className="ml-1 font-sans text-[10px] text-slate-500">(Basis)</span>}
+                </td>
+                <td className={ZAHL}>{formatHours(j.sek1_bedarf_ch)}</td>
+                <td className={ZAHL}>
+                  {formatHours(j.sek2_min_ch)}–{formatHours(sek2Hi)}{" "}
+                  <span className="text-slate-500">({formatHours(j.sek2_proportional_ch)})</span>
+                </td>
+                <td className={`${ZAHL} font-semibold text-slate-900`}>
+                  {formatHours(j.gesamt_min_ch)}–{formatHours(gesamtHi)}
+                </td>
+                <td className={`${ZAHL} text-emerald-900 font-semibold`}>{formatHours(kap)}</td>
+                <td className={`${ZAHL} text-slate-600`}>
+                  <div>
+                    {formatHours(j.wegfall_feststehend_ch)} / {formatHours(j.wegfall_angekuendigt_ch)} /{" "}
+                    {formatHours(j.wegfall_rechnerisch_ch)}
+                  </div>
+                  {(j.unterjaehriger_wegfall_hj2_ch ?? 0) > 0 && (
+                    <div
+                      className="mt-0.5 text-[10px] font-semibold text-amber-900"
+                      title={(j.unterjaehrige_abgaenge_hj2 ?? [])
+                        .map((u) => `${u.kuerzel} (${u.datum}, ${u.sicherheit}): −${formatHours(u.stunden_ch)} Std.`)
+                        .join(" | ")}
+                    >
+                      ab 2. HJ: −{formatHours(j.unterjaehriger_wegfall_hj2_ch ?? 0)} Std. (
+                      {(j.unterjaehrige_abgaenge_hj2 ?? []).map((u) => u.kuerzel).join(", ")})
                     </div>
-                    {(j.unterjaehriger_wegfall_hj2_ch ?? 0) > 0 && (
-                      <div
-                        className="mt-0.5 text-[10px] font-semibold text-amber-900"
-                        title={(j.unterjaehrige_abgaenge_hj2 ?? [])
-                          .map((u) => `${u.kuerzel} (${u.datum}, ${u.sicherheit}): −${formatHours(u.stunden_ch)} Std.`)
-                          .join(" | ")}
-                      >
-                        ab 2. HJ: −{formatHours(j.unterjaehriger_wegfall_hj2_ch ?? 0)} Std. (
-                        {(j.unterjaehrige_abgaenge_hj2 ?? []).map((u) => u.kuerzel).join(", ")})
-                      </div>
-                    )}
-                  </td>
-                  <td className={ZAHL}>
-                    {lueckeMax > 0 ? (
-                      <span className={lueckeMin > 0 ? "font-bold text-red-800" : "font-semibold text-amber-900"}>
-                        {formatHours(lueckeMin)}–{formatHours(lueckeMax)} Std.
-                      </span>
-                    ) : (
-                      <span className="text-emerald-800">0,0</span>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
+                  )}
+                </td>
+                <td className={ZAHL}>
+                  {lueckeMax > 0 ? (
+                    <span className={lueckeMin > 0 ? "font-bold text-red-800" : "font-semibold text-amber-900"}>
+                      {formatHours(lueckeMin)}–{formatHours(lueckeMax)} Std.
+                    </span>
+                  ) : (
+                    <span className="text-emerald-800">0,0</span>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
         </Tabelle>
       </div>
 
@@ -316,7 +297,7 @@ export function MehrjahresVorschauPanel({
             {daten.abgaenge.map((a) => (
               <li
                 key={a.person_id}
-                onClick={() => setDrawerPersonId(a.person_id)}
+                onClick={() => onPerson(a.person_id)}
                 className="flex flex-wrap items-center justify-between gap-2 py-2 cursor-pointer rounded px-2 -mx-2 hover:bg-slate-50"
               >
                 <div>
@@ -346,14 +327,6 @@ export function MehrjahresVorschauPanel({
           </ul>
         )}
       </div>
-
-      <PersonenSchublade
-        personId={drawerPersonId}
-        planId={planId}
-        varianteId={varianteId}
-        initialShowAbgang={true}
-        onClose={() => setDrawerPersonId(null)}
-      />
     </div>
   );
 }

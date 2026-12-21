@@ -17,7 +17,7 @@ export async function POST(req: Request) {
     PublicKeyBundleSchema,
     "Ungültiges Kern-Schlüsselbündel (erwartet sign_pub_jwk & enc_pub_jwk).",
   );
-  if (!body.ok) return body.response;
+  if (body instanceof NextResponse) return body;
 
   try {
     // P1-6: Nur Erstkopplung erlaubt (`allowOverwrite: false`); spätere Schlüsselrotation ausschließlich per Env + Neustart

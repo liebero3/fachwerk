@@ -49,12 +49,7 @@ function Drucktabelle({
 export default async function UvDruckPage({
   searchParams,
 }: {
-  searchParams: Promise<{
-    typ?: string;
-    plan?: string;
-    variante?: string;
-    fach?: string;
-  }>;
+  searchParams: Promise<{ [name in "typ" | "plan" | "variante" | "fach"]?: string }>;
 }) {
   await requireSchulleitung();
   const sp = await searchParams;
@@ -137,21 +132,21 @@ export default async function UvDruckPage({
             "Bemerkung",
           ]}
         >
-            {daten.lerngruppen.map((lg) => (
-              <tr key={lg.lerngruppe_id}>
-                <td className={`${Z} font-mono`}>{lg.jahrgang}</td>
-                <td className={`${Z} font-medium`}>{lg.bezeichnung}</td>
-                <td className={Z}>{lg.kursart}</td>
-                <td className={`${Z} text-right font-mono`}>{formatHours(lg.wochenstunden_ch)}</td>
-                <td className={Z}>{lg.gilt_in}</td>
-                <td className={`${Z} font-mono`}>{lg.vorgaenger_kuerzel ?? "–"}</td>
-                <td className={`${Z} font-mono font-semibold`}>
-                  {lg.vorbelegung_kuerzel ? `📌 ${lg.vorbelegung_kuerzel}` : ""}
-                </td>
-                <td className={`${Z} font-mono min-w-24`}>{lg.vorschlag_kuerzel ?? ""}</td>
-                <td className={`${Z} min-w-36`}>{lg.vorschlag_bemerkung ?? ""}</td>
-              </tr>
-            ))}
+          {daten.lerngruppen.map((lg) => (
+            <tr key={lg.lerngruppe_id}>
+              <td className={`${Z} font-mono`}>{lg.jahrgang}</td>
+              <td className={`${Z} font-medium`}>{lg.bezeichnung}</td>
+              <td className={Z}>{lg.kursart}</td>
+              <td className={`${Z} text-right font-mono`}>{formatHours(lg.wochenstunden_ch)}</td>
+              <td className={Z}>{lg.gilt_in}</td>
+              <td className={`${Z} font-mono`}>{lg.vorgaenger_kuerzel ?? "–"}</td>
+              <td className={`${Z} font-mono font-semibold`}>
+                {lg.vorbelegung_kuerzel ? `📌 ${lg.vorbelegung_kuerzel}` : ""}
+              </td>
+              <td className={`${Z} font-mono min-w-24`}>{lg.vorschlag_kuerzel ?? ""}</td>
+              <td className={`${Z} min-w-36`}>{lg.vorschlag_bemerkung ?? ""}</td>
+            </tr>
+          ))}
         </Drucktabelle>
 
         <div className="pt-2">
@@ -201,23 +196,23 @@ export default async function UvDruckPage({
             "Kurzbegründung bei Abweichung",
           ]}
         >
-            {lgs.map((l) => {
-              const abweichung =
-                l.vorschlag && l.wirksam && l.vorschlag.person_id !== l.wirksam.person_id;
-              return (
-                <tr key={l.lerngruppe_id} className={abweichung ? "bg-amber-50/50" : ""}>
-                  <td className={`${Z} font-mono`}>{l.jahrgang}</td>
-                  <td className={`${Z} font-medium`}>{l.bezeichnung}</td>
-                  <td className={`${Z} text-right font-mono`}>{formatHours(l.wochenstunden_ch)}</td>
-                  <td className={Z}>{l.gilt_in}</td>
-                  <td className={`${Z} font-mono`}>{l.vorschlag?.person_kuerzel ?? "–"}</td>
-                  <td className={`${Z} font-mono font-semibold`}>{l.wirksam?.person_kuerzel ?? "unbesetzt"}</td>
-                  <td className={Z}>
-                    {l.entscheidung?.bemerkung ?? (abweichung ? "Abweichung im fächerübergreifenden Abgleich" : "–")}
-                  </td>
-                </tr>
-              );
-            })}
+          {lgs.map((l) => {
+            const abweichung =
+              l.vorschlag && l.wirksam && l.vorschlag.person_id !== l.wirksam.person_id;
+            return (
+              <tr key={l.lerngruppe_id} className={abweichung ? "bg-amber-50/50" : ""}>
+                <td className={`${Z} font-mono`}>{l.jahrgang}</td>
+                <td className={`${Z} font-medium`}>{l.bezeichnung}</td>
+                <td className={`${Z} text-right font-mono`}>{formatHours(l.wochenstunden_ch)}</td>
+                <td className={Z}>{l.gilt_in}</td>
+                <td className={`${Z} font-mono`}>{l.vorschlag?.person_kuerzel ?? "–"}</td>
+                <td className={`${Z} font-mono font-semibold`}>{l.wirksam?.person_kuerzel ?? "unbesetzt"}</td>
+                <td className={Z}>
+                  {l.entscheidung?.bemerkung ?? (abweichung ? "Abweichung im fächerübergreifenden Abgleich" : "–")}
+                </td>
+              </tr>
+            );
+          })}
         </Drucktabelle>
       </section>
     );
@@ -364,25 +359,25 @@ export default async function UvDruckPage({
                   kopfzeile="bg-slate-50 text-slate-600"
                   kopf={["Fach", "Klasse / Kurs", "Jg.", "Zeitraum", "Deputat"]}
                 >
-                    {einsatzZeilen.map((z) => (
-                      <tr key={z.key}>
-                        <td className={`${ZE} font-mono font-semibold`}>{z.l.fach_kuerzel}</td>
-                        <td className={ZE}>
-                          {z.l.bezeichnung}
-                          {z.istDoppel ? " (Doppelbesetzung)" : ""}
-                        </td>
-                        <td className={`${ZE} font-mono`}>{z.l.jahrgang}</td>
-                        <td className={ZE}>
-                          {z.l.gilt_in}
-                          {z.zeitraumHinweis ? (
-                            <span className="ml-1.5 font-mono text-[11px] text-slate-600">
-                              ({z.zeitraumHinweis})
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className={`${ZE} text-right font-mono`}>{formatHours(z.deputat_stunden_ch)} Std.</td>
-                      </tr>
-                    ))}
+                  {einsatzZeilen.map((z) => (
+                    <tr key={z.key}>
+                      <td className={`${ZE} font-mono font-semibold`}>{z.l.fach_kuerzel}</td>
+                      <td className={ZE}>
+                        {z.l.bezeichnung}
+                        {z.istDoppel ? " (Doppelbesetzung)" : ""}
+                      </td>
+                      <td className={`${ZE} font-mono`}>{z.l.jahrgang}</td>
+                      <td className={ZE}>
+                        {z.l.gilt_in}
+                        {z.zeitraumHinweis ? (
+                          <span className="ml-1.5 font-mono text-[11px] text-slate-600">
+                            ({z.zeitraumHinweis})
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className={`${ZE} text-right font-mono`}>{formatHours(z.deputat_stunden_ch)} Std.</td>
+                    </tr>
+                  ))}
                 </Drucktabelle>
               )}
             </div>

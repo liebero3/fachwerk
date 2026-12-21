@@ -37,9 +37,11 @@ export function AdminExchangeClient({
 
   const portalKeysJson = JSON.stringify(portalPublicKeys, null, 2);
 
-  function authHeaders(): Record<string, string> {
-    return syncToken.trim() ? { Authorization: `Bearer ${syncToken.trim()}` } : {};
-  }
+  const sendeMitToken = <T,>(url: string, body: unknown, fallback: string) =>
+    sendeJson<T>(url, body, {
+      fallback,
+      headers: syncToken.trim() ? { Authorization: `Bearer ${syncToken.trim()}` } : {},
+    });
 
   /** Liest eine JSON-Eingabe; der Text des Lesefehlers wird wie eine Servermeldung angezeigt. */
   async function liesJson(quelle: () => string | Promise<string>, fallback: string) {
@@ -54,10 +56,7 @@ export function AdminExchangeClient({
     await starte(async () => {
       const eingabe = await liesJson(() => kernKeysText, "Ungültiges JSON.");
       if (eingabe.fehler) return eingabe.fehler;
-      const { fehler } = await sendeJson("/api/admin/keys", eingabe.wert, {
-        fallback: "Speichern fehlgeschlagen.",
-        headers: authHeaders(),
-      });
+      const { fehler } = await sendeMitToken("/api/admin/keys", eingabe.wert, "Speichern fehlgeschlagen.");
       if (fehler) return fehler;
       setHatKernKeys(true);
       return { type: "ok", text: "Öffentliche Kern-Schlüssel gespeichert." };
@@ -69,10 +68,10 @@ export function AdminExchangeClient({
     await starte(async () => {
       const eingabe = await liesJson(() => file.text(), "Datei konnte nicht gelesen werden.");
       if (eingabe.fehler) return eingabe.fehler;
-      const { data, fehler } = await sendeJson<{ paket_nr: number; personen_anzahl: number }>(
+      const { data, fehler } = await sendeMitToken<{ paket_nr: number; personen_anzahl: number }>(
         "/api/sync/hin",
         { umschlag: eingabe.wert },
-        { fallback: "Hin-Paket abgelehnt.", headers: authHeaders() },
+        "Hin-Paket abgelehnt.",
       );
       if (fehler) return fehler;
       return {
@@ -84,7 +83,7 @@ export function AdminExchangeClient({
 
   async function handleDownloadRueck() {
     await starte(async () => {
-      const { data, fehler } = await sendeJson<{
+      const { data, fehler } = await sendeMitToken<{
         leer: boolean;
         paket_nr?: number;
         offene_mutationen: number;
@@ -92,10 +91,7 @@ export function AdminExchangeClient({
         weitere_offen: boolean;
         verbleibende_mutationen: number;
         umschlag?: unknown;
-      }>("/api/sync/rueck", {}, {
-        fallback: "Rück-Paket konnte nicht erzeugt werden.",
-        headers: authHeaders(),
-      });
+      }>("/api/sync/rueck", {}, "Rück-Paket konnte nicht erzeugt werden.");
       if (fehler) return fehler;
       const quarantaene = data.quarantaene_anzahl;
       setQuarantaeneAnzahl(quarantaene);

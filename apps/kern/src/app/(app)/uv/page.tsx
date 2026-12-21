@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { berechneUvWorkspace, hatRueckgaengigeUvAktion, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { Kontexthinweis } from "@/components/AppShell";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -11,14 +12,7 @@ export const dynamic = "force-dynamic";
 export default async function UvPage({
   searchParams,
 }: {
-  searchParams: Promise<{
-    plan?: string;
-    variante?: string;
-    schritt?: string;
-    sicht?: string;
-    fach?: string;
-    lg?: string;
-  }>;
+  searchParams: Promise<{ [name in "plan" | "variante" | "schritt" | "sicht" | "fach" | "lg"]?: string }>;
 }) {
   await requireSchulleitung();
   const sp = await searchParams;
@@ -82,11 +76,7 @@ export default async function UvPage({
 
   return (
     <section className="space-y-4">
-      {ctx.kontextHinweis && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          {ctx.kontextHinweis}
-        </div>
-      )}
+      <Kontexthinweis text={ctx.kontextHinweis} />
       <UvWorkspaceClient
         ws={ws}
         alleFaecher={alleFaecher}

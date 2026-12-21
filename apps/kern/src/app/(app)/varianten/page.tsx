@@ -6,6 +6,7 @@ import {
   ladePlanAbzugAusDb,
   vergleicheVarianteMitHauptplan,
 } from "@fachwerk/fach";
+import { Kontexthinweis } from "@/components/AppShell";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -120,11 +121,7 @@ export default async function VariantenPage({
 
   return (
     <section className="space-y-4">
-      {ctx.kontextHinweis && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          {ctx.kontextHinweis}
-        </div>
-      )}
+      <Kontexthinweis text={ctx.kontextHinweis} />
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">Delta-Variantenvergleich</h1>
         <p className="mt-1 text-sm text-slate-600">
