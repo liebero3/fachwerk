@@ -1,6 +1,8 @@
 /**
  * Gemeinsame Hilfen der Unterrichtsverteilung und der Planstand-Auswertungen (nur paketintern, daher nicht in index.ts).
  */
+import path from "node:path";
+import { createVerifiedBackup, type FachwerkConnection } from "@fachwerk/schema";
 import { addDaysIso } from "./validierung.ts";
 import type { KapazitaetRec, PlanAbzug, QualifikationsRang, ZuteilungRec } from "./types.ts";
 
@@ -71,4 +73,17 @@ export function rangAusQualifikationsart(art: string): QualifikationsRang | null
 
 export function rangPrio(rang: QualifikationsRang | null): number {
   return rang === "Lehrbefähigung" ? 3 : rang === "Unterrichtserlaubnis" ? 2 : rang === "Unterrichtspraxis" ? 1 : 0;
+}
+
+/** Legt ein verifiziertes Vorab-Backup an und liefert dessen Pfad (null ohne Datei-Datenbank oder Zielordner). */
+export function legeVorabBackupAn(
+  conn: FachwerkConnection,
+  backupDir: string | undefined,
+  name: string,
+  maxBackups?: number,
+): string | null {
+  if (conn.dbPath === ":memory:" || !backupDir) return null;
+  const zeitstempel = new Date().toISOString().replace(/[:.]/g, "-");
+  const rotation = maxBackups === undefined ? undefined : { maxBackups, prefix: `${name}-` };
+  return createVerifiedBackup(conn.sqlite, path.join(backupDir, `${name}-${zeitstempel}.sqlite`), rotation).backupPath;
 }
