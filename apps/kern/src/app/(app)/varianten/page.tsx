@@ -69,20 +69,12 @@ export default async function VariantenPage({
     );
   }
 
-  const basisRow = db.select().from(planstand).where(eq(planstand.plan_id, ctx.plan.plan_id)).all()[0];
-  const partnerPlan = ctx.plan.partner_plan_id
-    ? (abzug.planstaende.find((p) => p.plan_id === ctx.plan!.partner_plan_id) ?? null)
-    : null;
-  const hj1Plan = ctx.plan.halbjahr.endsWith("-1")
-    ? ctx.plan
-    : partnerPlan?.halbjahr.endsWith("-1")
-      ? partnerPlan
-      : ctx.plan;
-  const hj2Plan = ctx.plan.halbjahr.endsWith("-2")
-    ? ctx.plan
-    : partnerPlan?.halbjahr.endsWith("-2")
-      ? partnerPlan
-      : null;
+  const { plan } = ctx;
+  const basisVersion =
+    db.select().from(planstand).where(eq(planstand.plan_id, plan.plan_id)).all()[0]?.version ?? 1;
+  const jahrespaar = abzug.planstaende.filter((p) => [plan.plan_id, plan.partner_plan_id].includes(p.plan_id));
+  const hj1Plan = jahrespaar.find((p) => p.halbjahr.endsWith("-1")) ?? plan;
+  const hj2Plan = jahrespaar.find((p) => p.halbjahr.endsWith("-2")) ?? null;
 
   const varianten = ctx.variantenFuerPlan.map((v) => ({
     plan_id: v.plan_id,
@@ -93,31 +85,18 @@ export default async function VariantenPage({
   // P2-2: Keine implizite Varianten-Auswahl ohne ?variante-Parameter in der URL
   const vergleich = ctx.varianteId ? vergleicheVarianteMitHauptplan(abzug, ctx.varianteId) : null;
 
-  const wirksam = ermittleWirksameZuteilungen(abzug, ctx.plan.plan_id);
   const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
   const fachById = new Map(abzug.faecher.map((f) => [f.fach_id, f]));
   const aufgById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const hauptBesetzung = new Map<string, { person_id: string; gilt_ab: string; gilt_bis: string }>();
-  for (const w of wirksam) {
-    if (!w.zuteilung.doppelbesetzung && !hauptBesetzung.has(w.lerngruppe.lerngruppe_id)) {
-      hauptBesetzung.set(w.lerngruppe.lerngruppe_id, {
-        person_id: w.zuteilung.person_id,
-        gilt_ab: w.zuteilung.gilt_ab,
-        gilt_bis: w.zuteilung.gilt_bis,
-      });
+  for (const { zuteilung, lerngruppe } of ermittleWirksameZuteilungen(abzug, plan.plan_id)) {
+    if (!zuteilung.doppelbesetzung && !hauptBesetzung.has(lerngruppe.lerngruppe_id)) {
+      hauptBesetzung.set(lerngruppe.lerngruppe_id, zuteilung);
     }
   }
 
-  const paarAb = hj1Plan.gilt_ab;
-  const paarBis = hj2Plan ? hj2Plan.gilt_bis : hj1Plan.gilt_bis;
-
   const lerngruppen = abzug.lerngruppen
-    .filter(
-      (l) =>
-        (l.plan_id === ctx.plan!.plan_id ||
-          (ctx.plan!.partner_plan_id !== null && l.plan_id === ctx.plan!.partner_plan_id)) &&
-        l.wochenstunden_ch > 0,
-    )
+    .filter((l) => [plan.plan_id, plan.partner_plan_id].includes(l.plan_id) && l.wochenstunden_ch > 0)
     .map((l) => {
       const aufg = aufgById.get(l.aufgabe_id);
       const f = aufg?.fach_id ? fachById.get(aufg.fach_id) : undefined;
@@ -126,11 +105,10 @@ export default async function VariantenPage({
         lerngruppe_id: l.lerngruppe_id,
         label: `${f?.kuerzel ?? "?"} · ${l.jahrgang} ${l.bezeichnung} (${l.kursart}, ${l.gilt_in})`,
         wochenstunden_ch: l.wochenstunden_ch,
-        gilt_in: l.gilt_in,
         aktuell_person_id: cur?.person_id ?? null,
         aktuell_person_kuerzel: cur ? (personById.get(cur.person_id)?.kuerzel ?? cur.person_id) : null,
-        aktuell_gilt_ab: cur?.gilt_ab ?? (l.gilt_in === "nur 2. HJ" && hj2Plan ? hj2Plan.gilt_ab : paarAb),
-        aktuell_gilt_bis: cur?.gilt_bis ?? (l.gilt_in === "nur 1. HJ" ? hj1Plan.gilt_bis : paarBis),
+        aktuell_gilt_ab: cur?.gilt_ab ?? (l.gilt_in === "nur 2. HJ" && hj2Plan ? hj2Plan.gilt_ab : hj1Plan.gilt_ab),
+        aktuell_gilt_bis: cur?.gilt_bis ?? (l.gilt_in === "nur 1. HJ" ? hj1Plan : (hj2Plan ?? hj1Plan)).gilt_bis,
       };
     })
     .sort((a, b) => a.label.localeCompare(b.label, "de"));
@@ -150,15 +128,15 @@ export default async function VariantenPage({
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">Delta-Variantenvergleich</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Planungsstand <strong>{ctx.plan.halbjahr}</strong> (Version {basisRow?.version ?? 1}) · Änderungen
+          Planungsstand <strong>{plan.halbjahr}</strong> (Version {basisVersion}) · Änderungen
           werden als leichtgewichtige Deltas geführt und über das gesamte Jahrespaar verglichen.
         </p>
       </div>
 
       <VariantenClient
-        planId={ctx.plan.plan_id}
-        planHalbjahr={ctx.plan.halbjahr}
-        basisVersion={basisRow?.version ?? 1}
+        planId={plan.plan_id}
+        planHalbjahr={plan.halbjahr}
+        basisVersion={basisVersion}
         hj1Range={{ ab: hj1Plan.gilt_ab, bis: hj1Plan.gilt_bis }}
         hj2Range={hj2Plan ? { ab: hj2Plan.gilt_ab, bis: hj2Plan.gilt_bis } : null}
         varianten={varianten}

@@ -1,11 +1,38 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type { MehrjahresVorschauDaten } from "@fachwerk/fach";
 import { PersonenSchublade } from "@/components/PersonenSchublade";
+import { Tabelle } from "@/components/ui";
+import { Auswahl } from "../uv/uv-bausteine";
+
+const ZAHL = "px-3 py-2 text-right font-mono";
+
+const SICHERHEIT_FARBE: Record<string, string> = {
+  feststehend: "bg-red-100 text-red-900",
+  angekündigt: "bg-amber-100 text-amber-950",
+};
+
+function Schalter({ an, onAn, children }: { an: boolean; onAn: (an: boolean) => void; children: ReactNode }) {
+  return (
+    <label className="flex items-center gap-1.5 text-slate-700">
+      <input type="checkbox" checked={an} onChange={(e) => onAn(e.target.checked)} />
+      {children}
+    </label>
+  );
+}
+
+function Legende({ strich, children }: { strich: string; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span className={`inline-block ${strich}`} />
+      {children}
+    </span>
+  );
+}
 
 export function MehrjahresVorschauPanel({
   daten,
@@ -32,12 +59,16 @@ export function MehrjahresVorschauPanel({
     router.push(`/faecher?${params.toString()}`);
   }
 
+  type Jahr = MehrjahresVorschauDaten["jahre"][number];
+  const gesamtMax = (j: Jahr) => (konservativLk ? j.gesamt_max_konservativ_ch : j.gesamt_max_standard_ch);
+  const unterjaehrig = daten.jahre.filter((j) => (j.unterjaehriger_wegfall_hj2_ch ?? 0) > 0);
+
   // Offline-SVG-Skalierung (keine externen Chart-Bibliotheken)
   const maxVal = Math.max(
     100,
     ...daten.jahre.map((j) =>
       Math.max(
-        konservativLk ? j.gesamt_max_konservativ_ch : j.gesamt_max_standard_ch,
+        gesamtMax(j),
         j.kap_bleibend_ch + j.wegfall_feststehend_ch + j.wegfall_angekuendigt_ch + j.wegfall_rechnerisch_ch,
       ),
     ),
@@ -54,24 +85,11 @@ export function MehrjahresVorschauPanel({
   const xAt = (idx: number) => padL + idx * xStep;
   const yAt = (ch: number) => padT + plotH - (ch / maxVal) * plotH;
 
-  const korridorUpper = daten.jahre.map((j, i) => {
-    const hi = konservativLk ? j.gesamt_max_konservativ_ch : j.gesamt_max_standard_ch;
-    return `${xAt(i)},${yAt(hi)}`;
-  });
-  const korridorLower = [...daten.jahre]
-    .reverse()
-    .map((j, revI) => {
-      const i = daten.jahre.length - 1 - revI;
-      return `${xAt(i)},${yAt(j.gesamt_min_ch)}`;
-    });
-  const korridorPolygon = [...korridorUpper, ...korridorLower].join(" ");
-  const propLine = daten.jahre.map((j, i) => `${xAt(i)},${yAt(j.gesamt_proportional_ch)}`).join(" ");
-  const kapSicherLine = daten.jahre
-    .map((j, i) => `${xAt(i)},${yAt(j.kap_ohne_sichere_abgaenge_ch)}`)
-    .join(" ");
-  const kapAlleLine = daten.jahre
-    .map((j, i) => `${xAt(i)},${yAt(j.kap_ohne_alle_abgaenge_ch)}`)
-    .join(" ");
+  const linie = (wert: (j: Jahr) => number) => daten.jahre.map((j, i) => `${xAt(i)},${yAt(wert(j))}`);
+  const korridorPolygon = [...linie(gesamtMax), ...linie((j) => j.gesamt_min_ch).reverse()].join(" ");
+  const propLine = linie((j) => j.gesamt_proportional_ch).join(" ");
+  const kapSicherLine = linie((j) => j.kap_ohne_sichere_abgaenge_ch).join(" ");
+  const kapAlleLine = linie((j) => j.kap_ohne_alle_abgaenge_ch).join(" ");
 
   return (
     <div className="space-y-4">
@@ -80,22 +98,15 @@ export function MehrjahresVorschauPanel({
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2">
             <span className="font-semibold text-slate-700">Prognoseszenario:</span>
-            <select
-              value={daten.szenario.szenario_id}
-              onChange={(e) => handleSzenarioChange(e.target.value)}
+            <Auswahl
+              wert={daten.szenario.szenario_id}
+              onWert={handleSzenarioChange}
+              optionen={(daten.verfuegbare_szenarien.length > 0
+                ? daten.verfuegbare_szenarien
+                : [{ ...daten.szenario, ist_standard: false }]
+              ).map((s) => [s.szenario_id, `${s.bezeichnung}${s.ist_standard ? " (Standard)" : ""}`])}
               className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-900"
-            >
-              {daten.verfuegbare_szenarien.length > 0 ? (
-                daten.verfuegbare_szenarien.map((s) => (
-                  <option key={s.szenario_id} value={s.szenario_id}>
-                    {s.bezeichnung}
-                    {s.ist_standard ? " (Standard)" : ""}
-                  </option>
-                ))
-              ) : (
-                <option value={daten.szenario.szenario_id}>{daten.szenario.bezeichnung}</option>
-              )}
-            </select>
+            />
           </label>
           <Link
             href={`/system/szenarien?plan=${encodeURIComponent(planId)}`}
@@ -106,22 +117,12 @@ export function MehrjahresVorschauPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-4">
-          <label className="flex items-center gap-1.5 text-slate-700">
-            <input
-              type="checkbox"
-              checked={inklRechnerisch}
-              onChange={(e) => setInklRechnerisch(e.target.checked)}
-            />
+          <Schalter an={inklRechnerisch} onAn={setInklRechnerisch}>
             Rechnerische Abgänge abziehen
-          </label>
-          <label className="flex items-center gap-1.5 text-slate-700">
-            <input
-              type="checkbox"
-              checked={konservativLk}
-              onChange={(e) => setKonservativLk(e.target.checked)}
-            />
+          </Schalter>
+          <Schalter an={konservativLk} onAn={setKonservativLk}>
             Konservativer LK-Korridor (LK nach Ø-Größe teilen)
-          </label>
+          </Schalter>
         </div>
       </div>
 
@@ -154,23 +155,13 @@ export function MehrjahresVorschauPanel({
             {daten.jahre[daten.jahre.length - 1]?.schuljahr})
           </h3>
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
-            <span className="inline-flex items-center gap-1">
-              <span className="inline-block h-2.5 w-3 rounded bg-blue-200 border border-blue-500" />
-              Ganzkurs-Korridor
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="inline-block h-0.5 w-3 bg-blue-700" />
-              Proportional
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="inline-block h-0.5 w-3 bg-emerald-700" />
-              Kapazität (ohne festst./angek.)
-            </span>
+            <Legende strich="h-2.5 w-3 rounded bg-blue-200 border border-blue-500">Ganzkurs-Korridor</Legende>
+            <Legende strich="h-0.5 w-3 bg-blue-700">Proportional</Legende>
+            <Legende strich="h-0.5 w-3 bg-emerald-700">Kapazität (ohne festst./angek.)</Legende>
             {inklRechnerisch && (
-              <span className="inline-flex items-center gap-1">
-                <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-amber-700" />
+              <Legende strich="h-0.5 w-3 border-t-2 border-dashed border-amber-700">
                 Kapazität (inkl. rechn. Abgänge)
-              </span>
+              </Legende>
             )}
           </div>
         </div>
@@ -223,22 +214,22 @@ export function MehrjahresVorschauPanel({
 
       {/* Detaillierte Jahrestabelle */}
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-        <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-          <thead className="bg-slate-50 font-semibold uppercase tracking-wide text-slate-600">
-            <tr>
-              <th className="px-3 py-2.5">Schuljahr</th>
-              <th className="px-3 py-2.5 text-right">Sek I exakt</th>
-              <th className="px-3 py-2.5 text-right">Sek II Korridor (prop.)</th>
-              <th className="px-3 py-2.5 text-right">Bedarf gesamt</th>
-              <th className="px-3 py-2.5 text-right">Kapazität</th>
-              <th className="px-3 py-2.5 text-right">Wegfall (f / a / r)</th>
-              <th className="px-3 py-2.5 text-right">Lücke (Korridor)</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
+        <Tabelle
+          zelle="px-3 py-2.5"
+          kopfClassName="bg-slate-50 font-semibold uppercase tracking-wide text-slate-600"
+          kopf={[
+            "Schuljahr",
+            ["Sek I exakt", "text-right"],
+            ["Sek II Korridor (prop.)", "text-right"],
+            ["Bedarf gesamt", "text-right"],
+            ["Kapazität", "text-right"],
+            ["Wegfall (f / a / r)", "text-right"],
+            ["Lücke (Korridor)", "text-right"],
+          ]}
+        >
             {daten.jahre.map((j) => {
               const sek2Hi = konservativLk ? j.sek2_max_konservativ_ch : j.sek2_max_standard_ch;
-              const gesamtHi = konservativLk ? j.gesamt_max_konservativ_ch : j.gesamt_max_standard_ch;
+              const gesamtHi = gesamtMax(j);
               const kap = inklRechnerisch ? j.kap_ohne_alle_abgaenge_ch : j.kap_ohne_sichere_abgaenge_ch;
               const lueckeMin = Math.max(0, j.gesamt_min_ch - kap);
               const lueckeMax = Math.max(0, gesamtHi - kap);
@@ -248,18 +239,16 @@ export function MehrjahresVorschauPanel({
                     {j.schuljahr}
                     {j.jahr_offset === 0 && <span className="ml-1 font-sans text-[10px] text-slate-500">(Basis)</span>}
                   </td>
-                  <td className="px-3 py-2 text-right font-mono">{formatHours(j.sek1_bedarf_ch)}</td>
-                  <td className="px-3 py-2 text-right font-mono">
+                  <td className={ZAHL}>{formatHours(j.sek1_bedarf_ch)}</td>
+                  <td className={ZAHL}>
                     {formatHours(j.sek2_min_ch)}–{formatHours(sek2Hi)}{" "}
                     <span className="text-slate-500">({formatHours(j.sek2_proportional_ch)})</span>
                   </td>
-                  <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900">
+                  <td className={`${ZAHL} font-semibold text-slate-900`}>
                     {formatHours(j.gesamt_min_ch)}–{formatHours(gesamtHi)}
                   </td>
-                  <td className="px-3 py-2 text-right font-mono text-emerald-900 font-semibold">
-                    {formatHours(kap)}
-                  </td>
-                  <td className="px-3 py-2 text-right font-mono text-slate-600">
+                  <td className={`${ZAHL} text-emerald-900 font-semibold`}>{formatHours(kap)}</td>
+                  <td className={`${ZAHL} text-slate-600`}>
                     <div>
                       {formatHours(j.wegfall_feststehend_ch)} / {formatHours(j.wegfall_angekuendigt_ch)} /{" "}
                       {formatHours(j.wegfall_rechnerisch_ch)}
@@ -276,7 +265,7 @@ export function MehrjahresVorschauPanel({
                       </div>
                     )}
                   </td>
-                  <td className="px-3 py-2 text-right font-mono">
+                  <td className={ZAHL}>
                     {lueckeMax > 0 ? (
                       <span className={lueckeMin > 0 ? "font-bold text-red-800" : "font-semibold text-amber-900"}>
                         {formatHours(lueckeMin)}–{formatHours(lueckeMax)} Std.
@@ -288,20 +277,15 @@ export function MehrjahresVorschauPanel({
                 </tr>
               );
             })}
-          </tbody>
-        </table>
+        </Tabelle>
       </div>
 
       {/* P2-33: Unterjährige Abgänge zum Halbjahreswechsel (z. B. 31.01.) sichtbar ausweisen */}
-      {daten.jahre.some((j) => (j.unterjaehriger_wegfall_hj2_ch ?? 0) > 0) && (
+      {unterjaehrig.length > 0 && (
         <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-950 space-y-1.5">
-          <div className="font-semibold">
-            Unterjährige Abgänge ab 2. Halbjahr (z. B. zum 31.01.)
-          </div>
+          <div className="font-semibold">Unterjährige Abgänge ab 2. Halbjahr (z. B. zum 31.01.)</div>
           <ul className="space-y-0.5 font-mono text-[11px]">
-            {daten.jahre
-              .filter((j) => (j.unterjaehriger_wegfall_hj2_ch ?? 0) > 0)
-              .map((j) => (
+            {unterjaehrig.map((j) => (
                 <li key={`hj2-${j.schuljahr}`}>
                   <strong>{j.schuljahr} (ab 2. HJ):</strong> −{formatHours(j.unterjaehriger_wegfall_hj2_ch ?? 0)} Std.
                   {" – "}
@@ -343,11 +327,7 @@ export function MehrjahresVorschauPanel({
                   </span>
                   <span
                     className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                      a.abgang_sicherheit === "feststehend"
-                        ? "bg-red-100 text-red-900"
-                        : a.abgang_sicherheit === "angekündigt"
-                          ? "bg-amber-100 text-amber-950"
-                          : "bg-slate-100 text-slate-700"
+                      SICHERHEIT_FARBE[a.abgang_sicherheit ?? ""] ?? "bg-slate-100 text-slate-700"
                     }`}
                   >
                     {a.abgang_sicherheit}

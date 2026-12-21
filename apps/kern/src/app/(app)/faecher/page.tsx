@@ -9,6 +9,7 @@ import {
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
+import { nachDringlichkeit } from "./ampel";
 import { AusschreibungPanel } from "./AusschreibungPanel";
 import { FaecherWorkspace } from "./FaecherWorkspace";
 import { MehrjahresVorschauPanel } from "./MehrjahresVorschauPanel";
@@ -50,58 +51,31 @@ export default async function FaecherPage({
   }
 
   const bilanzZeilen = berechneFachbilanz(abzug, ctx.plan.plan_id, ctx.zuteilungenOverride);
-  const prio = { kritisch: 0, hinweis: 1, ok: 2 };
-  const sortedForDefault = [...bilanzZeilen].sort(
-    (a, b) =>
-      prio[a.ampel] - prio[b.ampel] ||
-      b.unbesetzt_ch - a.unbesetzt_ch ||
-      b.fachfremd_ch - a.fachfremd_ch ||
-      a.fach_bezeichnung.localeCompare(b.fach_bezeichnung, "de"),
-  );
   const selectedFachId =
-    (sp.fach && abzug.faecher.some((f) => f.fach_id === sp.fach) ? sp.fach : null) ??
-    sortedForDefault[0]?.fach_id ??
+    abzug.faecher.find((f) => f.fach_id === sp.fach)?.fach_id ??
+    [...bilanzZeilen].sort(nachDringlichkeit)[0]?.fach_id ??
     null;
 
   const fachDetail = selectedFachId
     ? berechneFachDetail(abzug, ctx.plan.plan_id, selectedFachId, ctx.zuteilungenOverride)
     : null;
 
-  const activeTab =
-    sp.tab === "vorschau" || sp.tab === "ausschreibung" ? sp.tab : "bilanz";
+  const activeTab = sp.tab === "vorschau" || sp.tab === "ausschreibung" ? sp.tab : "bilanz";
 
   let extraTabContent: React.ReactNode = null;
-  const vorschauOpt = {
-    zuteilungenOverride: ctx.zuteilungenOverride,
-    varianteBezeichnung: ctx.variante?.bezeichnung ?? null,
-  };
-  if (selectedFachId && activeTab === "vorschau") {
-    const vorschau = berechneMehrjahresVorschau(
-      abzug,
-      ctx.plan.plan_id,
-      selectedFachId,
-      sp.szenario,
-      7,
-      vorschauOpt,
-    );
-    if (vorschau) {
-      extraTabContent = (
-        <MehrjahresVorschauPanel daten={vorschau} planId={ctx.plan.plan_id} varianteId={ctx.varianteId} />
-      );
-    }
-  } else if (selectedFachId && activeTab === "ausschreibung") {
-    const grundlagen = berechneAusschreibungsgrundlagen(
-      abzug,
-      ctx.plan.plan_id,
-      selectedFachId,
-      sp.szenario,
-      3,
-      vorschauOpt,
-    );
-    if (grundlagen) {
-      extraTabContent = (
-        <AusschreibungPanel daten={grundlagen} planId={ctx.plan.plan_id} varianteId={ctx.varianteId} />
-      );
+  if (selectedFachId && activeTab !== "bilanz") {
+    const kontext = { planId: ctx.plan.plan_id, varianteId: ctx.varianteId };
+    const vorschauOpt = {
+      zuteilungenOverride: ctx.zuteilungenOverride,
+      varianteBezeichnung: ctx.variante?.bezeichnung ?? null,
+    };
+    const eingabe = [abzug, ctx.plan.plan_id, selectedFachId, sp.szenario] as const;
+    if (activeTab === "vorschau") {
+      const daten = berechneMehrjahresVorschau(...eingabe, 7, vorschauOpt);
+      extraTabContent = daten && <MehrjahresVorschauPanel daten={daten} {...kontext} />;
+    } else {
+      const daten = berechneAusschreibungsgrundlagen(...eingabe, 3, vorschauOpt);
+      extraTabContent = daten && <AusschreibungPanel daten={daten} {...kontext} />;
     }
   }
 
