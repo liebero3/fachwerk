@@ -4,7 +4,7 @@ import { betterAuth } from "better-auth";
 import { nextCookies } from "better-auth/next-js";
 import { genericOAuth } from "better-auth/plugins";
 import { getPortalDb, withPortalTransaction } from "./db";
-import { istDemoLoginErlaubt } from "./portal-store";
+import { istDemoLoginErlaubt, type DemoPerson } from "./portal-store";
 
 export const PORTAL_SESSION_COOKIE = "fachwerk_portal_session";
 
@@ -138,12 +138,7 @@ export interface AktivePortalSession {
   anzeigename: string;
 }
 
-export function createDemoSessionCookieValue(person: {
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
-}): string {
+export function createDemoSessionCookieValue(person: DemoPerson): string {
   const db = getPortalDb();
   const sid = `PS_${crypto.randomBytes(24).toString("hex")}`;
   const jetzt = new Date();
@@ -214,31 +209,13 @@ export async function getActivePortalSession(): Promise<AktivePortalSession | nu
       `SELECT modus, person_id, oidc_sub, provider_id, anzeigename, gueltig_bis
        FROM portal_session WHERE session_id = ?`,
     )
-    .get(sid) as
-    | {
-        modus: "oidc" | "demo";
-        person_id: string | null;
-        oidc_sub: string | null;
-        provider_id: string | null;
-        anzeigename: string;
-        gueltig_bis: string;
-      }
-    | undefined;
+    .get(sid) as (AktivePortalSession & { gueltig_bis: string }) | undefined;
   if (!row) return null;
-  if (row.gueltig_bis < new Date().toISOString()) {
-    db.prepare(`DELETE FROM portal_session WHERE session_id = ?`).run(sid);
-    return null;
-  }
-  if (row.modus === "demo" && !istDemoLoginErlaubt(db)) {
+  if (row.gueltig_bis < new Date().toISOString() || (row.modus === "demo" && !istDemoLoginErlaubt(db))) {
     db.prepare(`DELETE FROM portal_session WHERE session_id = ?`).run(sid);
     return null;
   }
 
-  return {
-    modus: row.modus,
-    person_id: row.person_id,
-    oidc_sub: row.oidc_sub,
-    provider_id: row.provider_id,
-    anzeigename: row.anzeigename,
-  };
+  const { gueltig_bis: _ablauf, ...sitzung } = row;
+  return sitzung;
 }

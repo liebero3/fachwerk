@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { WunschRichtung, WunschSichtbarkeit } from "@fachwerk/portal-paket";
-import type { MeinPersonenblattAnsicht } from "@/lib/portal-store";
+import type { DemoPerson, MeinPersonenblattAnsicht } from "@/lib/portal-store";
+import { Meldung, PersonenOptionen, sendeJson, useAktion, vollerName } from "./portal-bausteine";
 
 function formatStd(ch: number, signed = false): string {
   const val = ch / 100;
@@ -19,6 +20,85 @@ function addTwoYears(iso: string): string {
   return d.toISOString().slice(0, 10);
 }
 
+type ZielTyp = "fach" | "aufgabe" | "lerngruppe" | "qualifikation";
+type Option = [wert: string, text: string];
+
+const BEZUG_OPTIONEN: Option[] = [
+  ["kapazitaet", "Stundenumfang / Kapazität"],
+  ["unterricht", "Unterrichtseinsatz / Lerngruppe"],
+  ["aufgabe", "Aufgabe / Anrechnung"],
+  ["qualifikation", "Qualifikation / Nachweis"],
+  ["stammdaten", "Stammdaten"],
+  ["sonstiges", "Sonstiges"],
+];
+const ZIELTYP_OPTIONEN: Option[] = [
+  ["fach", "Unterrichtsfach"],
+  ["aufgabe", "Sonderaufgabe / GVP"],
+  ["lerngruppe", "Bestimmte Lerngruppe"],
+  ["qualifikation", "Fortbildung / Qualifikation"],
+];
+const RICHTUNGEN: WunschRichtung[] = ["übernehmen", "weiterführen", "abgeben", "fortbilden"];
+const SICHTBARKEIT_OPTIONEN: Array<[WunschSichtbarkeit, string]> = [
+  ["nur Schulleitung", "🔒 Nur Schulleitung (Standard)"],
+  ["auch Aufgabenplanung", "👥 Auch Aufgabenplanung"],
+  ["auch die eigene Fachschaft", "📘 Auch die eigene Fachschaft"],
+];
+const RUECKMELDUNG_STATUS: Record<string, string> = {
+  offen: "Offen (bei der Schulleitung)",
+  im_svws_berichtigen: "Wird im SVWS berichtigt",
+  im_werkzeug_berichtigt: "Im Werkzeug berichtigt",
+};
+
+const FELD = "w-full rounded border border-slate-300 bg-white px-2 py-1.5";
+
+function Feld({ label, block = "", children }: { label: string; block?: string; children: React.ReactNode }) {
+  return (
+    <label className={`${block}space-y-1`}>
+      <span className="block font-medium text-slate-700">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function Auswahl({
+  optionen,
+  onWert,
+  className = FELD,
+  ...rest
+}: { optionen: Option[]; onWert: (wert: string) => void } & Omit<React.ComponentProps<"select">, "onChange">) {
+  return (
+    <select {...rest} onChange={(e) => onWert(e.target.value)} className={className}>
+      {optionen.map(([wert, text]) => (
+        <option key={wert} value={wert}>
+          {text}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/** Überschrift mit Liste oder Leerhinweis (Unterricht, Aufgaben). */
+function Einsatzliste({ titel, leer, children }: { titel: string; leer: string; children: React.ReactNode[] }) {
+  return (
+    <div>
+      <h3 className="font-semibold uppercase tracking-wide text-slate-500">{titel}</h3>
+      {children.length === 0 ? (
+        <p className="mt-2 text-slate-500">{leer}</p>
+      ) : (
+        <ul className="mt-2 divide-y divide-slate-100 rounded border border-slate-200">{children}</ul>
+      )}
+    </div>
+  );
+}
+
+/** Wunschfelder nach dem Speichern bzw. beim Öffnen (Privacy by Default: "nur Schulleitung"). */
+const WUNSCH_LEER = { text: "", stdVon: "", stdBis: "", sichtbar: "nur Schulleitung" as WunschSichtbarkeit };
+
+function stundenZuCh(eingabe: string): number | null {
+  const ch = Math.round(Number(eingabe.replace(",", ".")) * 100);
+  return eingabe.trim() && Number.isFinite(ch) ? ch : null;
+}
+
 export function MeinPersonenblattClient({
   initialBlatt,
   demoAktiv,
@@ -26,87 +106,77 @@ export function MeinPersonenblattClient({
 }: {
   initialBlatt: MeinPersonenblattAnsicht;
   demoAktiv: boolean;
-  demoPersonen: Array<{ person_id: string; kuerzel: string; name: string; vorname: string }>;
+  demoPersonen: DemoPerson[];
 }) {
   const router = useRouter();
   const [blatt, setBlatt] = useState<MeinPersonenblattAnsicht>(initialBlatt);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const { busy, msg, starte } = useAktion();
 
   // Karte 1: Unstimmigkeit melden
   const [rmOpen, setRmOpen] = useState(false);
-  const [rmTyp, setRmTyp] = useState("kapazitaet");
-  const [rmBezug, setRmBezug] = useState("Unterrichtssoll");
-  const [rmText, setRmText] = useState("");
+  const [rm, setRm] = useState({ typ: "kapazitaet", bezug: "Unterrichtssoll", text: "" });
 
-  // Karte 3: Wunsch anlegen (Privacy by Default: "nur Schulleitung")
-  const [wZielTyp, setWZielTyp] = useState<"fach" | "aufgabe" | "lerngruppe" | "qualifikation">("fach");
-  const [wZielId, setWZielId] = useState(initialBlatt.kataloge.faecher[0]?.fach_id ?? "");
-  const [wRichtung, setWRichtung] = useState<WunschRichtung>("übernehmen");
-  const [wStufe, setWStufe] = useState<"" | "Sek I" | "Sek II">("");
-  const [wStdVon, setWStdVon] = useState("");
-  const [wStdBis, setWStdBis] = useState("");
-  const [wText, setWText] = useState("");
-  const [wSichtbar, setWSichtbar] = useState<WunschSichtbarkeit>("nur Schulleitung");
+  // Karte 3: Wunsch anlegen
+  const [wunsch, setWunsch] = useState({
+    ...WUNSCH_LEER,
+    zielTyp: "fach" as ZielTyp,
+    zielId: initialBlatt.kataloge.faecher[0]?.fach_id ?? "",
+    richtung: "übernehmen" as WunschRichtung,
+    stufe: "",
+  });
+  const setzeWunsch = (teil: Partial<typeof wunsch>) => setWunsch((alt) => ({ ...alt, ...teil }));
 
   // Karte 3: Selbst gemeldete Kenntnis (Privacy by Default: "nur Schulleitung")
   const [qId, setQId] = useState(initialBlatt.kataloge.qualifikationen[0]?.qualifikation_id ?? "");
   const [qSichtbar, setQSichtbar] = useState<WunschSichtbarkeit>("nur Schulleitung");
 
-  async function postMe(body: Record<string, unknown>, okText: string) {
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await fetch("/api/me", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+  const kat = blatt.kataloge;
+  const ziele: Record<ZielTyp, Option[]> = {
+    fach: kat.faecher.map((f) => [f.fach_id, `${f.bezeichnung} (${f.kuerzel})`]),
+    aufgabe: kat.aufgaben.map((a) => [a.aufgabe_id, a.bezeichnung]),
+    lerngruppe: kat.lerngruppen.map((l) => [
+      l.lerngruppe_id,
+      `${l.bezeichnung} (${l.fach_kuerzel}, Jg. ${l.jahrgang})`,
+    ]),
+    qualifikation: kat.qualifikationen.map((q) => [q.qualifikation_id, q.bezeichnung]),
+  };
+
+  function postMe(body: Record<string, unknown>, okText: string) {
+    return starte(async () => {
+      const { data, fehler } = await sendeJson<{ blatt: MeinPersonenblattAnsicht }>("/api/me", body, {
+        fallback: "Speichern fehlgeschlagen.",
       });
-      const json = (await res.json()) as { ok?: boolean; blatt?: MeinPersonenblattAnsicht; error?: string };
-      if (!res.ok || !json.ok || !json.blatt) {
-        setMsg({ type: "err", text: json.error || "Speichern fehlgeschlagen." });
-        return false;
-      }
-      setBlatt(json.blatt);
-      setMsg({ type: "ok", text: okText });
-      return true;
-    } finally {
-      setBusy(false);
-    }
+      if (fehler) return fehler;
+      setBlatt(data.blatt);
+      return { type: "ok", text: okText };
+    });
   }
 
   async function handleLogout() {
-    setBusy(true);
-    await fetch("/api/logout", { method: "POST" });
-    await fetch("/api/auth/sign-out", { method: "POST" }).catch(() => {});
-    router.push("/login");
-    router.refresh();
+    await starte(async () => {
+      await fetch("/api/logout", { method: "POST" });
+      await fetch("/api/auth/sign-out", { method: "POST" }).catch(() => {});
+      router.push("/login");
+      router.refresh();
+      return null;
+    });
   }
 
   async function handleSwitchDemoPerson(nextPersonId: string) {
     if (!nextPersonId || nextPersonId === blatt.person.person_id) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await fetch("/api/demo-login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ person_id: nextPersonId }),
+    await starte(async () => {
+      const { fehler } = await sendeJson("/api/demo-login", { person_id: nextPersonId }, {
+        fallback: "Demo-Anmeldung fehlgeschlagen.",
       });
-      if (!res.ok) return;
+      if (fehler) return null;
       const meRes = await fetch("/api/me");
       const meJson = (await meRes.json()) as { ok?: boolean; blatt?: MeinPersonenblattAnsicht };
-      if (meJson.ok && meJson.blatt) {
-        setBlatt(meJson.blatt);
-        setMsg({
-          type: "ok",
-          text: `Demo-Ansicht gewechselt zu ${meJson.blatt.person.kuerzel} (${meJson.blatt.person.name}).`,
-        });
-      }
       router.refresh();
-    } finally {
-      setBusy(false);
-    }
+      if (!meJson.ok || !meJson.blatt) return null;
+      setBlatt(meJson.blatt);
+      const { kuerzel, name } = meJson.blatt.person;
+      return { type: "ok", text: `Demo-Ansicht gewechselt zu ${kuerzel} (${name}).` };
+    });
   }
 
   async function handleSendRueckmeldung(e: React.FormEvent) {
@@ -114,14 +184,14 @@ export function MeinPersonenblattClient({
     const ok = await postMe(
       {
         aktion: "rueckmeldung_senden",
-        bezug_typ: rmTyp,
-        bezug_id: rmBezug.trim() || rmTyp,
-        text_inhalt: rmText,
+        bezug_typ: rm.typ,
+        bezug_id: rm.bezug.trim() || rm.typ,
+        text_inhalt: rm.text,
       },
       "Rückmeldung gespeichert – wird beim nächsten Abgleich an die Schulleitung übertragen.",
     );
     if (ok) {
-      setRmText("");
+      setRm({ ...rm, text: "" });
       setRmOpen(false);
     }
   }
@@ -129,41 +199,28 @@ export function MeinPersonenblattClient({
   async function handleSaveWunsch(e: React.FormEvent) {
     e.preventDefault();
     const heute = new Date().toISOString().slice(0, 10);
-    const stdVonCh = wStdVon.trim() ? Math.round(Number(wStdVon.replace(",", ".")) * 100) : null;
-    const stdBisCh = wStdBis.trim() ? Math.round(Number(wStdBis.replace(",", ".")) * 100) : null;
+    const zielId = (typ: ZielTyp) => (wunsch.zielTyp === typ ? wunsch.zielId : null);
     const ok = await postMe(
       {
         aktion: "wunsch_speichern",
         daten: {
-          fach_id: wZielTyp === "fach" ? wZielId : null,
-          aufgabe_id: wZielTyp === "aufgabe" ? wZielId : null,
-          lerngruppe_id: wZielTyp === "lerngruppe" ? wZielId : null,
-          qualifikation_id: wZielTyp === "qualifikation" ? wZielId : null,
-          richtung: wRichtung,
-          stufe: wStufe || null,
-          stunden_von_ch: Number.isFinite(stdVonCh) ? stdVonCh : null,
-          stunden_bis_ch: Number.isFinite(stdBisCh) ? stdBisCh : null,
-          text_inhalt: wText.trim() || null,
+          fach_id: zielId("fach"),
+          aufgabe_id: zielId("aufgabe"),
+          lerngruppe_id: zielId("lerngruppe"),
+          qualifikation_id: zielId("qualifikation"),
+          richtung: wunsch.richtung,
+          stufe: wunsch.stufe || null,
+          stunden_von_ch: stundenZuCh(wunsch.stdVon),
+          stunden_bis_ch: stundenZuCh(wunsch.stdBis),
+          text_inhalt: wunsch.text.trim() || null,
           erfasst_am: heute,
           verfaellt_am: addTwoYears(heute),
-          sichtbar_fuer: wSichtbar,
+          sichtbar_fuer: wunsch.sichtbar,
         },
       },
       "Wunsch gespeichert – wird beim nächsten Abgleich übertragen.",
     );
-    if (ok) {
-      setWText("");
-      setWStdVon("");
-      setWStdBis("");
-      setWSichtbar("nur Schulleitung");
-    }
-  }
-
-  async function handleDeleteWunsch(wunschId: string) {
-    await postMe(
-      { aktion: "wunsch_loeschen", wunsch_id: wunschId },
-      "Wunsch zur endgültigen Löschung vorgemerkt (wird beim nächsten Abgleich im Kern vollständig gelöscht).",
-    );
+    if (ok) setzeWunsch(WUNSCH_LEER);
   }
 
   async function handleAddSelbstQual(e: React.FormEvent) {
@@ -173,24 +230,35 @@ export function MeinPersonenblattClient({
       { aktion: "qual_speichern", qualifikation_id: qId, sichtbar_fuer: qSichtbar },
       "Selbst gemeldete Kenntnis gespeichert – wird beim nächsten Abgleich übertragen.",
     );
-    if (ok) {
-      setQSichtbar("nur Schulleitung");
-    }
+    if (ok) setQSichtbar("nur Schulleitung");
   }
 
-  async function handleDeleteSelbstQual(id: string) {
-    await postMe(
-      { aktion: "qual_loeschen", id },
-      "Selbst gemeldete Kenntnis entfernt.",
-    );
-  }
+  const wunschLoeschenKnopf = (wunschId: string) => (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() =>
+        postMe(
+          { aktion: "wunsch_loeschen", wunsch_id: wunschId },
+          "Wunsch zur endgültigen Löschung vorgemerkt (wird beim nächsten Abgleich im Kern vollständig gelöscht).",
+        )
+      }
+      className="rounded border border-red-200 bg-white px-2.5 py-1 text-[11px] font-medium text-red-800 hover:bg-red-50"
+    >
+      Endgültig löschen
+    </button>
+  );
 
-  async function handleConfirmVereinbarung(vereinbarungId: string) {
-    await postMe(
-      { aktion: "vereinbarung_bestaetigen", vereinbarung_id: vereinbarungId },
-      "Bestätigung gespeichert – wird beim nächsten Abgleich an den Kern übertragen.",
-    );
-  }
+  const kenntnisEntfernenKnopf = (id: string) => (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() => postMe({ aktion: "qual_loeschen", id }, "Selbst gemeldete Kenntnis entfernt.")}
+      className="text-red-800 hover:underline"
+    >
+      Entfernen
+    </button>
+  );
 
   const p = blatt.person;
   const kr = p.kopfrechnung;
@@ -218,12 +286,7 @@ export function MeinPersonenblattClient({
                 onChange={(e) => handleSwitchDemoPerson(e.target.value)}
                 className="rounded border border-amber-400 bg-white px-2 py-1 text-xs font-medium text-slate-900"
               >
-                {demoPersonen.map((dp) => (
-                  <option key={dp.person_id} value={dp.person_id}>
-                    {dp.kuerzel} – {dp.name}
-                    {dp.vorname ? `, ${dp.vorname}` : ""}
-                  </option>
-                ))}
+                <PersonenOptionen personen={demoPersonen} />
               </select>
             </div>
           </div>
@@ -239,8 +302,7 @@ export function MeinPersonenblattClient({
             </div>
             <h1 className="text-lg font-semibold text-slate-900">
               <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-sm">{p.kuerzel}</span>
-              {p.name}
-              {p.vorname ? `, ${p.vorname}` : ""}
+              {vollerName(p)}
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -282,18 +344,7 @@ export function MeinPersonenblattClient({
           </div>
         )}
 
-        {msg && (
-          <div
-            role={msg.type === "err" ? "alert" : "status"}
-            className={`rounded-lg border px-4 py-3 text-sm ${
-              msg.type === "err"
-                ? "border-red-300 bg-red-50 text-red-900"
-                : "border-emerald-300 bg-emerald-50 text-emerald-900"
-            }`}
-          >
-            {msg.text}
-          </div>
-        )}
+        <Meldung msg={msg} />
 
         {/* KARTE 1: Daten prüfen & Unstimmigkeit melden */}
         <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
@@ -360,47 +411,38 @@ export function MeinPersonenblattClient({
                 <strong>Bitte tragen Sie hier keine Gründe für Ermäßigungen oder Abwesenheiten ein.</strong>
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1">
-                  <span className="block font-medium text-slate-700">Betroffener Bereich</span>
-                  <select
-                    value={rmTyp}
-                    onChange={(e) => setRmTyp(e.target.value)}
+                <Feld label="Betroffener Bereich">
+                  <Auswahl
+                    value={rm.typ}
+                    onWert={(typ) => setRm({ ...rm, typ })}
+                    optionen={BEZUG_OPTIONEN}
                     className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-                  >
-                    <option value="kapazitaet">Stundenumfang / Kapazität</option>
-                    <option value="unterricht">Unterrichtseinsatz / Lerngruppe</option>
-                    <option value="aufgabe">Aufgabe / Anrechnung</option>
-                    <option value="qualifikation">Qualifikation / Nachweis</option>
-                    <option value="stammdaten">Stammdaten</option>
-                    <option value="sonstiges">Sonstiges</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="block font-medium text-slate-700">Stichwort / Bezug</span>
+                  />
+                </Feld>
+                <Feld label="Stichwort / Bezug">
                   <input
                     type="text"
                     required
                     maxLength={120}
-                    value={rmBezug}
-                    onChange={(e) => setRmBezug(e.target.value)}
+                    value={rm.bezug}
+                    onChange={(e) => setRm({ ...rm, bezug: e.target.value })}
                     placeholder="z. B. Kurs 7a Chemie oder Pflichtstundenzahl"
                     className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
                   />
-                </label>
+                </Feld>
               </div>
-              <label className="block space-y-1">
-                <span className="block font-medium text-slate-700">Sachlicher Hinweis</span>
+              <Feld label="Sachlicher Hinweis" block="block ">
                 <textarea
                   required
                   minLength={3}
                   maxLength={800}
                   rows={2}
-                  value={rmText}
-                  onChange={(e) => setRmText(e.target.value)}
+                  value={rm.text}
+                  onChange={(e) => setRm({ ...rm, text: e.target.value })}
                   placeholder="z. B. Meine Anrechnung für die Sammlungsleitung beträgt 2,0 statt 1,0 Stunden."
                   className="w-full rounded border border-slate-300 bg-white p-2"
                 />
-              </label>
+              </Feld>
               <button
                 type="submit"
                 disabled={busy}
@@ -417,34 +459,24 @@ export function MeinPersonenblattClient({
                 Status Ihrer Meldungen ({p.rueckmeldungen.length})
               </div>
               <ul className="space-y-1.5 text-xs">
-                {p.rueckmeldungen.map((r) => {
-                  const statusLabel =
-                    r.status === "offen"
-                      ? "Offen (bei der Schulleitung)"
-                      : r.status === "im_svws_berichtigen"
-                        ? "Wird im SVWS berichtigt"
-                        : r.status === "im_werkzeug_berichtigt"
-                          ? "Im Werkzeug berichtigt"
-                          : "Angabe stimmt";
-                  return (
-                    <li key={r.rueckmeldung_id} className="rounded border border-slate-200 bg-slate-50 px-3 py-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-900">
-                          {r.bezug_typ} ({r.bezug_id})
-                        </span>
-                        <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 border border-slate-200">
-                          {statusLabel}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-slate-700">{r.text_inhalt}</p>
-                      {r.antwort_text && (
-                        <p className="mt-1 text-emerald-900">
-                          <strong>Antwort:</strong> {r.antwort_text}
-                        </p>
-                      )}
-                    </li>
-                  );
-                })}
+                {p.rueckmeldungen.map((r) => (
+                  <li key={r.rueckmeldung_id} className="rounded border border-slate-200 bg-slate-50 px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">
+                        {r.bezug_typ} ({r.bezug_id})
+                      </span>
+                      <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 border border-slate-200">
+                        {RUECKMELDUNG_STATUS[r.status] ?? "Angabe stimmt"}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-slate-700">{r.text_inhalt}</p>
+                    {r.antwort_text && (
+                      <p className="mt-1 text-emerald-900">
+                        <strong>Antwort:</strong> {r.antwort_text}
+                      </p>
+                    )}
+                  </li>
+                ))}
               </ul>
             </div>
           )}
@@ -455,56 +487,44 @@ export function MeinPersonenblattClient({
           <h2 className="text-base font-semibold text-slate-900">2. Meine Einsätze, Aufgaben &amp; Vereinbarungen</h2>
 
           <div className="grid gap-4 md:grid-cols-2 text-xs">
-            <div>
-              <h3 className="font-semibold uppercase tracking-wide text-slate-500">
-                Unterricht ({p.unterricht.length} Lerngruppen)
-              </h3>
-              {p.unterricht.length === 0 ? (
-                <p className="mt-2 text-slate-500">Kein Unterrichtseinsatz im aktuellen Stand.</p>
-              ) : (
-                <ul className="mt-2 divide-y divide-slate-100 rounded border border-slate-200">
-                  {p.unterricht.map((u, idx) => (
-                    <li key={`${u.lerngruppe_id}-${idx}`} className="flex items-center justify-between px-3 py-2">
-                      <div>
-                        <span className="font-semibold text-slate-900">{u.bezeichnung}</span>{" "}
-                        <span className="text-slate-500">
-                          ({u.fach_kuerzel} · {u.stufe || u.jahrgang})
-                        </span>
-                      </div>
-                      <span className="font-mono font-semibold text-slate-800">
-                        {formatStd(u.deputat_stunden_ch)} Std.
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            <Einsatzliste
+              titel={`Unterricht (${p.unterricht.length} Lerngruppen)`}
+              leer="Kein Unterrichtseinsatz im aktuellen Stand."
+            >
+              {p.unterricht.map((u, idx) => (
+                <li key={`${u.lerngruppe_id}-${idx}`} className="flex items-center justify-between px-3 py-2">
+                  <div>
+                    <span className="font-semibold text-slate-900">{u.bezeichnung}</span>{" "}
+                    <span className="text-slate-500">
+                      ({u.fach_kuerzel} · {u.stufe || u.jahrgang})
+                    </span>
+                  </div>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {formatStd(u.deputat_stunden_ch)} Std.
+                  </span>
+                </li>
+              ))}
+            </Einsatzliste>
 
-            <div>
-              <h3 className="font-semibold uppercase tracking-wide text-slate-500">
-                Aufgaben außerhalb des Unterrichts ({p.aufgaben.length})
-              </h3>
-              {p.aufgaben.length === 0 ? (
-                <p className="mt-2 text-slate-500">Keine Sonderaufgaben eingetragen.</p>
-              ) : (
-                <ul className="mt-2 divide-y divide-slate-100 rounded border border-slate-200">
-                  {p.aufgaben.map((a) => (
-                    <li key={a.einsatz_id} className="flex items-center justify-between px-3 py-2">
-                      <div>
-                        <div className="font-semibold text-slate-900">{a.bezeichnung}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {a.rolle}
-                          {a.endet_am ? ` · endet ${a.endet_am}` : ""}
-                        </div>
-                      </div>
-                      <span className="font-mono font-semibold text-slate-800">
-                        {a.anrechnungsstunden_ch > 0 ? `${formatStd(a.anrechnungsstunden_ch)} Std.` : "–"}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            <Einsatzliste
+              titel={`Aufgaben außerhalb des Unterrichts (${p.aufgaben.length})`}
+              leer="Keine Sonderaufgaben eingetragen."
+            >
+              {p.aufgaben.map((a) => (
+                <li key={a.einsatz_id} className="flex items-center justify-between px-3 py-2">
+                  <div>
+                    <div className="font-semibold text-slate-900">{a.bezeichnung}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {a.rolle}
+                      {a.endet_am ? ` · endet ${a.endet_am}` : ""}
+                    </div>
+                  </div>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {a.anrechnungsstunden_ch > 0 ? `${formatStd(a.anrechnungsstunden_ch)} Std.` : "–"}
+                  </span>
+                </li>
+              ))}
+            </Einsatzliste>
           </div>
 
           {/* Formale Qualifikationen (SVWS / Schule, nur lesend) */}
@@ -556,7 +576,12 @@ export function MeinPersonenblattClient({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => handleConfirmVereinbarung(v.vereinbarung_id)}
+                          onClick={() =>
+                            postMe(
+                              { aktion: "vereinbarung_bestaetigen", vereinbarung_id: v.vereinbarung_id },
+                              "Bestätigung gespeichert – wird beim nächsten Abgleich an den Kern übertragen.",
+                            )
+                          }
                           className="rounded bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                         >
                           Vereinbarung bestätigen
@@ -616,14 +641,7 @@ export function MeinPersonenblattClient({
                             </span>
                             {w.text_inhalt && <span className="ml-2 text-slate-600">– {w.text_inhalt}</span>}
                           </div>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleDeleteWunsch(w.wunsch_id)}
-                            className="rounded border border-red-200 bg-white px-2.5 py-1 text-[11px] font-medium text-red-800 hover:bg-red-50"
-                          >
-                            Endgültig löschen
-                          </button>
+                          {wunschLoeschenKnopf(w.wunsch_id)}
                         </li>
                       ))}
                     </ul>
@@ -636,14 +654,7 @@ export function MeinPersonenblattClient({
                           className="inline-flex items-center gap-2 rounded border border-amber-200 bg-white px-2.5 py-1"
                         >
                           <span className="font-medium text-slate-900">{q.bezeichnung}</span>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleDeleteSelbstQual(q.id)}
-                            className="text-red-800 hover:underline"
-                          >
-                            Entfernen
-                          </button>
+                          {kenntnisEntfernenKnopf(q.id)}
                         </li>
                       ))}
                     </ul>
@@ -675,14 +686,7 @@ export function MeinPersonenblattClient({
                             <span className="font-mono">{w.verfaellt_am}</span>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleDeleteWunsch(w.wunsch_id)}
-                          className="rounded border border-red-200 bg-white px-2.5 py-1 text-[11px] font-medium text-red-800 hover:bg-red-50"
-                        >
-                          Endgültig löschen
-                        </button>
+                        {wunschLoeschenKnopf(w.wunsch_id)}
                       </li>
                     ))}
                   </ul>
@@ -696,137 +700,81 @@ export function MeinPersonenblattClient({
               >
                 <div className="font-semibold text-indigo-950">Neuen Wunsch eintragen</div>
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <label className="space-y-1">
-                    <span className="block font-medium text-slate-700">Art des Ziels</span>
-                    <select
-                      value={wZielTyp}
-                      onChange={(e) => {
-                        const next = e.target.value as "fach" | "aufgabe" | "lerngruppe" | "qualifikation";
-                        setWZielTyp(next);
-                        if (next === "fach") setWZielId(blatt.kataloge.faecher[0]?.fach_id ?? "");
-                        else if (next === "aufgabe") setWZielId(blatt.kataloge.aufgaben[0]?.aufgabe_id ?? "");
-                        else if (next === "lerngruppe") setWZielId(blatt.kataloge.lerngruppen[0]?.lerngruppe_id ?? "");
-                        else setWZielId(blatt.kataloge.qualifikationen[0]?.qualifikation_id ?? "");
+                  <Feld label="Art des Ziels">
+                    <Auswahl
+                      value={wunsch.zielTyp}
+                      onWert={(wert) => {
+                        const zielTyp = wert as ZielTyp;
+                        setzeWunsch({ zielTyp, zielId: ziele[zielTyp][0]?.[0] ?? "" });
                       }}
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                    >
-                      <option value="fach">Unterrichtsfach</option>
-                      <option value="aufgabe">Sonderaufgabe / GVP</option>
-                      <option value="lerngruppe">Bestimmte Lerngruppe</option>
-                      <option value="qualifikation">Fortbildung / Qualifikation</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block font-medium text-slate-700">Ziel</span>
-                    <select
+                      optionen={ZIELTYP_OPTIONEN}
+                    />
+                  </Feld>
+                  <Feld label="Ziel">
+                    <Auswahl
                       required
-                      value={wZielId}
-                      onChange={(e) => setWZielId(e.target.value)}
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                    >
-                      {wZielTyp === "fach" &&
-                        blatt.kataloge.faecher.map((f) => (
-                          <option key={f.fach_id} value={f.fach_id}>
-                            {f.bezeichnung} ({f.kuerzel})
-                          </option>
-                        ))}
-                      {wZielTyp === "aufgabe" &&
-                        blatt.kataloge.aufgaben.map((a) => (
-                          <option key={a.aufgabe_id} value={a.aufgabe_id}>
-                            {a.bezeichnung}
-                          </option>
-                        ))}
-                      {wZielTyp === "lerngruppe" &&
-                        blatt.kataloge.lerngruppen.map((l) => (
-                          <option key={l.lerngruppe_id} value={l.lerngruppe_id}>
-                            {l.bezeichnung} ({l.fach_kuerzel}, Jg. {l.jahrgang})
-                          </option>
-                        ))}
-                      {wZielTyp === "qualifikation" &&
-                        blatt.kataloge.qualifikationen.map((q) => (
-                          <option key={q.qualifikation_id} value={q.qualifikation_id}>
-                            {q.bezeichnung}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block font-medium text-slate-700">Richtung</span>
-                    <select
-                      value={wRichtung}
-                      onChange={(e) => setWRichtung(e.target.value as WunschRichtung)}
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                    >
-                      <option value="übernehmen">übernehmen</option>
-                      <option value="weiterführen">weiterführen</option>
-                      <option value="abgeben">abgeben</option>
-                      <option value="fortbilden">fortbilden</option>
-                    </select>
-                  </label>
+                      value={wunsch.zielId}
+                      onWert={(zielId) => setzeWunsch({ zielId })}
+                      optionen={ziele[wunsch.zielTyp]}
+                    />
+                  </Feld>
+                  <Feld label="Richtung">
+                    <Auswahl
+                      value={wunsch.richtung}
+                      onWert={(wert) => setzeWunsch({ richtung: wert as WunschRichtung })}
+                      optionen={RICHTUNGEN.map((r) => [r, r])}
+                    />
+                  </Feld>
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <label className="space-y-1">
-                    <span className="block font-medium text-slate-700">Stufe (optional)</span>
-                    <select
-                      value={wStufe}
-                      onChange={(e) => setWStufe(e.target.value as "" | "Sek I" | "Sek II")}
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                    >
-                      <option value="">– offen –</option>
-                      <option value="Sek I">Sek I</option>
-                      <option value="Sek II">Sek II</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block font-medium text-slate-700">Stunden von (optional)</span>
+                  <Feld label="Stufe (optional)">
+                    <Auswahl
+                      value={wunsch.stufe}
+                      onWert={(stufe) => setzeWunsch({ stufe })}
+                      optionen={[["", "– offen –"], ["Sek I", "Sek I"], ["Sek II", "Sek II"]]}
+                    />
+                  </Feld>
+                  <Feld label="Stunden von (optional)">
                     <input
                       type="text"
-                      value={wStdVon}
-                      onChange={(e) => setWStdVon(e.target.value)}
+                      value={wunsch.stdVon}
+                      onChange={(e) => setzeWunsch({ stdVon: e.target.value })}
                       placeholder="z. B. 12"
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                      className={`${FELD} font-mono`}
                     />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block font-medium text-slate-700">Stunden bis (optional)</span>
+                  </Feld>
+                  <Feld label="Stunden bis (optional)">
                     <input
                       type="text"
-                      value={wStdBis}
-                      onChange={(e) => setWStdBis(e.target.value)}
+                      value={wunsch.stdBis}
+                      onChange={(e) => setzeWunsch({ stdBis: e.target.value })}
                       placeholder="z. B. 18"
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+                      className={`${FELD} font-mono`}
                     />
-                  </label>
+                  </Feld>
                 </div>
 
-                <label className="block space-y-1">
-                  <span className="block font-medium text-slate-700">Kurzer Hinweis (optional)</span>
+                <Feld label="Kurzer Hinweis (optional)" block="block ">
                   <input
                     type="text"
                     maxLength={500}
-                    value={wText}
-                    onChange={(e) => setWText(e.target.value)}
+                    value={wunsch.text}
+                    onChange={(e) => setzeWunsch({ text: e.target.value })}
                     placeholder="z. B. Gerne wieder einen Grundkurs in der EF."
                     className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
                   />
-                </label>
+                </Feld>
 
                 {/* Explizite Radio-Auswahl für Sichtbarkeit (Privacy by Default!) */}
                 <fieldset className="space-y-1.5">
                   <legend className="font-medium text-slate-700">Wer darf diesen Wunsch sehen?</legend>
                   <div className="flex flex-wrap gap-3">
-                    {(
-                      [
-                        { value: "nur Schulleitung", label: "🔒 Nur Schulleitung (Standard)" },
-                        { value: "auch Aufgabenplanung", label: "👥 Auch Aufgabenplanung" },
-                        { value: "auch die eigene Fachschaft", label: "📘 Auch die eigene Fachschaft" },
-                      ] as const
-                    ).map((opt) => (
+                    {SICHTBARKEIT_OPTIONEN.map(([wert, text]) => (
                       <label
-                        key={opt.value}
+                        key={wert}
                         className={`inline-flex cursor-pointer items-center gap-1.5 rounded border px-2.5 py-1.5 ${
-                          wSichtbar === opt.value
+                          wunsch.sichtbar === wert
                             ? "border-indigo-500 bg-white font-semibold text-indigo-950"
                             : "border-slate-300 bg-white/70 text-slate-700"
                         }`}
@@ -834,11 +782,11 @@ export function MeinPersonenblattClient({
                         <input
                           type="radio"
                           name="sichtbar_fuer"
-                          value={opt.value}
-                          checked={wSichtbar === opt.value}
-                          onChange={() => setWSichtbar(opt.value)}
+                          value={wert}
+                          checked={wunsch.sichtbar === wert}
+                          onChange={() => setzeWunsch({ sichtbar: wert })}
                         />
-                        <span>{opt.label}</span>
+                        <span>{text}</span>
                       </label>
                     ))}
                   </div>
@@ -846,7 +794,7 @@ export function MeinPersonenblattClient({
 
                 <button
                   type="submit"
-                  disabled={busy || !wZielId}
+                  disabled={busy || !wunsch.zielId}
                   className="rounded bg-indigo-800 px-4 py-1.5 font-semibold text-white hover:bg-indigo-900 disabled:opacity-50"
                 >
                   Wunsch speichern
@@ -875,40 +823,25 @@ export function MeinPersonenblattClient({
                             {q.sichtbar_fuer}
                           </span>
                         )}
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleDeleteSelbstQual(q.id)}
-                          className="text-red-800 hover:underline"
-                        >
-                          Entfernen
-                        </button>
+                        {kenntnisEntfernenKnopf(q.id)}
                       </li>
                     ))}
                   </ul>
                 )}
                 <form onSubmit={handleAddSelbstQual} className="flex flex-wrap items-center gap-2">
-                  <select
+                  <Auswahl
                     value={qId}
-                    onChange={(e) => setQId(e.target.value)}
+                    onWert={setQId}
+                    optionen={kat.qualifikationen.map((q) => [q.qualifikation_id, `${q.bezeichnung} (${q.art})`])}
                     className="rounded border border-slate-300 bg-white px-2.5 py-1.5"
-                  >
-                    {blatt.kataloge.qualifikationen.map((q) => (
-                      <option key={q.qualifikation_id} value={q.qualifikation_id}>
-                        {q.bezeichnung} ({q.art})
-                      </option>
-                    ))}
-                  </select>
-                  <select
+                  />
+                  <Auswahl
                     aria-label="Sichtbarkeit der Kenntnis"
                     value={qSichtbar}
-                    onChange={(e) => setQSichtbar(e.target.value as WunschSichtbarkeit)}
+                    onWert={(wert) => setQSichtbar(wert as WunschSichtbarkeit)}
+                    optionen={SICHTBARKEIT_OPTIONEN}
                     className="rounded border border-slate-300 bg-white px-2.5 py-1.5"
-                  >
-                    <option value="nur Schulleitung">🔒 Nur Schulleitung (Standard)</option>
-                    <option value="auch Aufgabenplanung">👥 Auch Aufgabenplanung</option>
-                    <option value="auch die eigene Fachschaft">📘 Auch die eigene Fachschaft</option>
-                  </select>
+                  />
                   <button
                     type="submit"
                     disabled={busy || !qId}

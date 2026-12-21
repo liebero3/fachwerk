@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Meldung, sendeJson, useAktion } from "../portal-bausteine";
 
 interface FingerabdruckPaar {
   sign: string;
@@ -32,133 +33,97 @@ export function AdminExchangeClient({
   const [kernKeysText, setKernKeysText] = useState("");
   const [hatKernKeys, setHatKernKeys] = useState(initialHatKernKeys);
   const [quarantaeneAnzahl, setQuarantaeneAnzahl] = useState(initialQuarantaene);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const { busy, msg, starte } = useAktion();
 
   const portalKeysJson = JSON.stringify(portalPublicKeys, null, 2);
 
   function authHeaders(): Record<string, string> {
-    const h: Record<string, string> = { "Content-Type": "application/json" };
-    if (syncToken.trim()) h.Authorization = `Bearer ${syncToken.trim()}`;
-    return h;
+    return syncToken.trim() ? { Authorization: `Bearer ${syncToken.trim()}` } : {};
+  }
+
+  /** Liest eine JSON-Eingabe; der Text des Lesefehlers wird wie eine Servermeldung angezeigt. */
+  async function liesJson(quelle: () => string | Promise<string>, fallback: string) {
+    try {
+      return { wert: JSON.parse(await quelle()) as unknown, fehler: null };
+    } catch (err) {
+      return { fehler: { type: "err" as const, text: err instanceof Error ? err.message : fallback } };
+    }
   }
 
   async function handleSaveKernKeys() {
-    setBusy(true);
-    setMsg(null);
-    try {
-      const parsed = JSON.parse(kernKeysText) as unknown;
-      const res = await fetch("/api/admin/keys", {
-        method: "POST",
+    await starte(async () => {
+      const eingabe = await liesJson(() => kernKeysText, "Ungültiges JSON.");
+      if (eingabe.fehler) return eingabe.fehler;
+      const { fehler } = await sendeJson("/api/admin/keys", eingabe.wert, {
+        fallback: "Speichern fehlgeschlagen.",
         headers: authHeaders(),
-        body: JSON.stringify(parsed),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setMsg({ type: "err", text: json.error || "Speichern fehlgeschlagen." });
-        return;
-      }
+      if (fehler) return fehler;
       setHatKernKeys(true);
-      setMsg({ type: "ok", text: "Öffentliche Kern-Schlüssel gespeichert." });
-    } catch (err) {
-      setMsg({ type: "err", text: err instanceof Error ? err.message : "Ungültiges JSON." });
-    } finally {
-      setBusy(false);
-    }
+      return { type: "ok", text: "Öffentliche Kern-Schlüssel gespeichert." };
+    });
   }
 
   async function handleUploadHin(file: File | null) {
     if (!file) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      const parsed = JSON.parse(await file.text()) as unknown;
-      const res = await fetch("/api/sync/hin", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ umschlag: parsed }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        paket_nr?: number;
-        personen_anzahl?: number;
-        error?: string;
-      };
-      if (!res.ok || !json.ok) {
-        setMsg({ type: "err", text: json.error || "Hin-Paket abgelehnt." });
-        return;
-      }
-      setMsg({
+    await starte(async () => {
+      const eingabe = await liesJson(() => file.text(), "Datei konnte nicht gelesen werden.");
+      if (eingabe.fehler) return eingabe.fehler;
+      const { data, fehler } = await sendeJson<{ paket_nr: number; personen_anzahl: number }>(
+        "/api/sync/hin",
+        { umschlag: eingabe.wert },
+        { fallback: "Hin-Paket abgelehnt.", headers: authHeaders() },
+      );
+      if (fehler) return fehler;
+      return {
         type: "ok",
-        text: `Hin-Paket Nr. ${json.paket_nr} verifiziert und übernommen (${json.personen_anzahl} Personen).`,
-      });
-    } catch (err) {
-      setMsg({ type: "err", text: err instanceof Error ? err.message : "Datei konnte nicht gelesen werden." });
-    } finally {
-      setBusy(false);
-    }
+        text: `Hin-Paket Nr. ${data.paket_nr} verifiziert und übernommen (${data.personen_anzahl} Personen).`,
+      };
+    });
   }
 
   async function handleDownloadRueck() {
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await fetch("/api/sync/rueck", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({}),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        leer?: boolean;
+    await starte(async () => {
+      const { data, fehler } = await sendeJson<{
+        leer: boolean;
         paket_nr?: number;
-        offene_mutationen?: number;
-        quarantaene_anzahl?: number;
-        weitere_offen?: boolean;
-        verbleibende_mutationen?: number;
+        offene_mutationen: number;
+        quarantaene_anzahl: number;
+        weitere_offen: boolean;
+        verbleibende_mutationen: number;
         umschlag?: unknown;
-        error?: string;
-      };
-      if (typeof json.quarantaene_anzahl === "number") {
-        setQuarantaeneAnzahl(json.quarantaene_anzahl);
-      }
-      if (!res.ok || !json.ok) {
-        setMsg({ type: "err", text: json.error || "Rück-Paket konnte nicht erzeugt werden." });
-        return;
-      }
-      if (json.leer) {
-        setMsg({
+      }>("/api/sync/rueck", {}, {
+        fallback: "Rück-Paket konnte nicht erzeugt werden.",
+        headers: authHeaders(),
+      });
+      if (fehler) return fehler;
+      const quarantaene = data.quarantaene_anzahl;
+      setQuarantaeneAnzahl(quarantaene);
+      if (data.leer) {
+        return {
           type: "ok",
           text:
-            (json.quarantaene_anzahl ?? 0) > 0
-              ? `Keine übertragbaren Änderungen vorhanden (${json.quarantaene_anzahl} defekte Einträge in Quarantäne).`
+            quarantaene > 0
+              ? `Keine übertragbaren Änderungen vorhanden (${quarantaene} defekte Einträge in Quarantäne).`
               : "Keine neuen Änderungen zum Export vorhanden.",
-        });
-        return;
+        };
       }
-      const blob = new Blob([JSON.stringify(json.umschlag, null, 2)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify(data.umschlag, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `fachwerk-rueck-paket-nr${json.paket_nr}.json`;
+      a.download = `fachwerk-rueck-paket-nr${data.paket_nr}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      const extraHinweise: string[] = [];
-      if (json.weitere_offen) {
-        extraHinweise.push(`weitere ${json.verbleibende_mutationen ?? "?"} Änderungen folgen nach Quittung im nächsten Paket`);
+      const hinweise = [
+        `Verschlüsseltes Rück-Paket Nr. ${data.paket_nr} (${data.offene_mutationen} Änderungen) heruntergeladen`,
+      ];
+      if (data.weitere_offen) {
+        hinweise.push(`weitere ${data.verbleibende_mutationen} Änderungen folgen nach Quittung im nächsten Paket`);
       }
-      if ((json.quarantaene_anzahl ?? 0) > 0) {
-        extraHinweise.push(`${json.quarantaene_anzahl} defekte Einträge in Quarantäne`);
-      }
-      setMsg({
-        type: "ok",
-        text: `Verschlüsseltes Rück-Paket Nr. ${json.paket_nr} (${json.offene_mutationen} Änderungen) heruntergeladen${
-          extraHinweise.length > 0 ? ` · ${extraHinweise.join(" · ")}` : ""
-        }.`,
-      });
-    } finally {
-      setBusy(false);
-    }
+      if (quarantaene > 0) hinweise.push(`${quarantaene} defekte Einträge in Quarantäne`);
+      return { type: "ok", text: `${hinweise.join(" · ")}.` };
+    });
   }
 
   return (
@@ -178,18 +143,7 @@ export function AdminExchangeClient({
         </div>
       </div>
 
-      {msg && (
-        <div
-          role={msg.type === "err" ? "alert" : "status"}
-          className={`rounded-lg border px-4 py-3 text-sm ${
-            msg.type === "err"
-              ? "border-red-300 bg-red-50 text-red-900"
-              : "border-emerald-300 bg-emerald-50 text-emerald-900"
-          }`}
-        >
-          {msg.text}
-        </div>
-      )}
+      <Meldung msg={msg} />
 
       <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2">
         <label className="block font-semibold text-slate-900">Sync-Token (Bearer)</label>

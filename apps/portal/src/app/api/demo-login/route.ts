@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createDemoSessionCookieValue, PORTAL_SESSION_COOKIE } from "@/lib/auth";
 import { getPortalDb } from "@/lib/db";
-import { assertSameOrigin, readLimitedBody } from "@/lib/http";
-import { istDemoLoginErlaubt } from "@/lib/portal-store";
+import { assertSameOrigin, leseJson } from "@/lib/http";
+import { istDemoLoginErlaubt, type DemoPerson } from "@/lib/portal-store";
 
 export const dynamic = "force-dynamic";
 
@@ -28,34 +28,18 @@ export async function POST(req: Request) {
     );
   }
 
-  const bodyRes = await readLimitedBody(req, 8 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
-  }
-  const parsed = bodySchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "person_id fehlt." }, { status: 400 });
-  }
+  const body = await leseJson(req, 8 * 1024, bodySchema, "person_id fehlt.");
+  if (!body.ok) return body.response;
 
   const person = db
     .prepare(`SELECT person_id, kuerzel, name, vorname FROM portal_person_snapshot WHERE person_id = ?`)
-    .get(parsed.data.person_id) as
-    | { person_id: string; kuerzel: string; name: string; vorname: string }
-    | undefined;
+    .get(body.data.person_id) as DemoPerson | undefined;
   if (!person) {
     return NextResponse.json({ error: "Fiktive Demo-Person nicht gefunden." }, { status: 404 });
   }
 
   const cookieVal = createDemoSessionCookieValue(person);
-  const res = NextResponse.json({
-    ok: true,
-    person: { person_id: person.person_id, kuerzel: person.kuerzel, name: person.name, vorname: person.vorname },
-  });
+  const res = NextResponse.json({ ok: true, person });
   res.cookies.set(PORTAL_SESSION_COOKIE, cookieVal, {
     httpOnly: true,
     sameSite: "lax",

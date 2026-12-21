@@ -1,7 +1,7 @@
-import type { JWK } from "jose";
-import { berechneJwkFingerabdruck, formatiereFingerabdruckKurz } from "@fachwerk/portal-paket";
+import { formatiereFingerabdruckKurz } from "@fachwerk/portal-paket";
 import { getPortalDb } from "@/lib/db";
 import {
+  fingerabdruckAusJson,
   holePortalPublicKeys,
   holeQuarantaeneGesamtAnzahl,
   ladeOderInitialisierePortalConfig,
@@ -16,12 +16,8 @@ export default async function PortalAdminPage() {
   const pubKeys = await holePortalPublicKeys(db);
   const quarantaeneAnzahl = holeQuarantaeneGesamtAnzahl(db);
 
-  const kernSignFp = cfg.kern_sign_pub_jwk_json
-    ? berechneJwkFingerabdruck(JSON.parse(cfg.kern_sign_pub_jwk_json) as JWK)
-    : null;
-  const kernEncFp = cfg.kern_enc_pub_jwk_json
-    ? berechneJwkFingerabdruck(JSON.parse(cfg.kern_enc_pub_jwk_json) as JWK)
-    : null;
+  const kernSignFp = fingerabdruckAusJson(cfg.kern_sign_pub_jwk_json);
+  const kernEncFp = fingerabdruckAusJson(cfg.kern_enc_pub_jwk_json);
 
   return (
     <main className="mx-auto max-w-3xl px-4 py-8 space-y-6">

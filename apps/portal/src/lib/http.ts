@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
+import type { z } from "zod";
 import { PortalFehler } from "./portal-store";
 
 // In-Memory-Sliding-Window-Ratenbegrenzung gegen Brute-Force auf /api/koppeln und /api/sync/* (P1-4, P1-6)
@@ -78,17 +79,16 @@ export function assertSameOrigin(req: Request): NextResponse | null {
   return null;
 }
 
-export async function readLimitedBody(
+async function readLimitedBody(
   req: Request,
   maxBytes: number,
 ): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; response: NextResponse }> {
+  const zuGross = () => ({
+    ok: false as const,
+    response: NextResponse.json({ error: `Anfrage überschreitet das Limit von ${maxBytes} Bytes.` }, { status: 413 }),
+  });
   const cl = Number(req.headers.get("content-length") ?? "0");
-  if (Number.isFinite(cl) && cl > maxBytes) {
-    return {
-      ok: false,
-      response: NextResponse.json({ error: `Anfrage überschreitet das Limit von ${maxBytes} Bytes.` }, { status: 413 }),
-    };
-  }
+  if (Number.isFinite(cl) && cl > maxBytes) return zuGross();
   const reader = req.body?.getReader();
   if (!reader) {
     return { ok: true, bytes: new Uint8Array() };
@@ -101,20 +101,36 @@ export async function readLimitedBody(
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel();
-      return {
-        ok: false,
-        response: NextResponse.json({ error: `Anfrage überschreitet das Limit von ${maxBytes} Bytes.` }, { status: 413 }),
-      };
+      return zuGross();
     }
     chunks.push(value);
   }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.byteLength;
+  return { ok: true, bytes: Buffer.concat(chunks) };
+}
+
+/**
+ * Gemeinsame Kette aller POST-Routen mit Body: Limit → JSON → Zod. Origin-, Token-, Sitzungs- und Ratenprüfung
+ * laufen davor in der Route. `beiSchemafehler` zählt z. B. Fehlversuche mit.
+ */
+export async function leseJson<S extends z.ZodTypeAny>(
+  req: Request,
+  maxBytes: number,
+  schema: S,
+  schemafehler: string,
+  beiSchemafehler?: () => void,
+): Promise<{ ok: true; data: z.output<S> } | { ok: false; response: NextResponse }> {
+  const body = await readLimitedBody(req, maxBytes);
+  if (!body.ok) return body;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(body.bytes));
+  } catch {
+    return { ok: false, response: NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 }) };
   }
-  return { ok: true, bytes: out };
+  const parsed = schema.safeParse(raw);
+  if (parsed.success) return { ok: true, data: parsed.data };
+  beiSchemafehler?.();
+  return { ok: false, response: NextResponse.json({ error: schemafehler }, { status: 400 }) };
 }
 
 /**

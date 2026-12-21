@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isoDateSchema, WunschSichtbarkeitSchema } from "@fachwerk/portal-paket";
 import { getActivePortalSession } from "@/lib/auth";
 import { getPortalDb } from "@/lib/db";
-import { assertSameOrigin, portalErrorResponse, readLimitedBody } from "@/lib/http";
+import { assertSameOrigin, leseJson, portalErrorResponse } from "@/lib/http";
 import {
   bestaetigeVereinbarungImPortal,
   ladeMeinPersonenblatt,
@@ -51,16 +51,28 @@ const actionSchema = z.discriminatedUnion("aktion", [
   }),
 ]);
 
-export async function GET() {
+/** Die `person_id` stammt ausschließlich aus der serverseitigen Sitzung. */
+async function eigenePersonId(): Promise<{ ok: true; personId: string } | { ok: false; response: NextResponse }> {
   const session = await getActivePortalSession();
   if (!session) {
-    return NextResponse.json({ error: "Nicht angemeldet." }, { status: 401 });
+    return { ok: false, response: NextResponse.json({ error: "Nicht angemeldet." }, { status: 401 }) };
   }
   if (!session.person_id) {
-    return NextResponse.json({ error: "Konto noch nicht gekoppelt.", code: "KOPPLUNG_OFFEN" }, { status: 403 });
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Konto noch nicht gekoppelt.", code: "KOPPLUNG_OFFEN" },
+        { status: 403 },
+      ),
+    };
   }
-  const db = getPortalDb();
-  const blatt = ladeMeinPersonenblatt(db, session.person_id);
+  return { ok: true, personId: session.person_id };
+}
+
+export async function GET() {
+  const eigene = await eigenePersonId();
+  if (!eigene.ok) return eigene.response;
+  const blatt = ladeMeinPersonenblatt(getPortalDb(), eigene.personId);
   if (!blatt) {
     return NextResponse.json({ error: "Personenblatt im aktuellen Stand nicht gefunden." }, { status: 404 });
   }
@@ -71,58 +83,32 @@ export async function POST(req: Request) {
   const originErr = assertSameOrigin(req);
   if (originErr) return originErr;
 
-  const session = await getActivePortalSession();
-  if (!session) {
-    return NextResponse.json({ error: "Nicht angemeldet." }, { status: 401 });
-  }
-  if (!session.person_id) {
-    return NextResponse.json({ error: "Konto noch nicht gekoppelt.", code: "KOPPLUNG_OFFEN" }, { status: 403 });
-  }
+  const eigene = await eigenePersonId();
+  if (!eigene.ok) return eigene.response;
 
-  const bodyRes = await readLimitedBody(req, 64 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
-  }
-  const parsed = actionSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Ungültige Eingabe." }, { status: 400 });
-  }
+  const body = await leseJson(req, 64 * 1024, actionSchema, "Ungültige Eingabe.");
+  if (!body.ok) return body.response;
 
   const db = getPortalDb();
-  const personId = session.person_id;
+  const { personId } = eigene;
 
   try {
-    const a = parsed.data;
+    const a = body.data;
     if (a.aktion === "wunsch_speichern") {
       speichereWunschImPortal(db, personId, a.daten, a.wunsch_id);
     } else if (a.aktion === "wunsch_loeschen") {
       loescheWunschImPortal(db, personId, a.wunsch_id);
     } else if (a.aktion === "qual_speichern") {
-      speichereSelbstQualImPortal(db, personId, {
-        qualifikation_id: a.qualifikation_id,
-        sichtbar_fuer: a.sichtbar_fuer,
-        erworben_am: a.erworben_am ?? null,
-        gueltig_bis: a.gueltig_bis ?? null,
-      });
+      speichereSelbstQualImPortal(db, personId, a);
     } else if (a.aktion === "qual_loeschen") {
       loescheSelbstQualImPortal(db, personId, a.id);
     } else if (a.aktion === "rueckmeldung_senden") {
-      meldeUnstimmigkeitImPortal(db, personId, {
-        bezug_typ: a.bezug_typ,
-        bezug_id: a.bezug_id,
-        text_inhalt: a.text_inhalt,
-      });
+      meldeUnstimmigkeitImPortal(db, personId, a);
     } else if (a.aktion === "vereinbarung_bestaetigen") {
       bestaetigeVereinbarungImPortal(db, personId, a.vereinbarung_id);
     }
 
-    const blatt = ladeMeinPersonenblatt(db, personId);
-    return NextResponse.json({ ok: true, blatt });
+    return NextResponse.json({ ok: true, blatt: ladeMeinPersonenblatt(db, personId) });
   } catch (err) {
     return portalErrorResponse(err, "Speichern fehlgeschlagen.");
   }
