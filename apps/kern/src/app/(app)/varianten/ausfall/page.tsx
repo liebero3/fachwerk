@@ -47,13 +47,14 @@ export default async function AusfallPage({
     .sort((a, b) => a.kuerzel.localeCompare(b.kuerzel, "de"));
 
   return (
-    <section className="space-y-4">
+    <section className="group space-y-4">
       {ctx.kontextHinweis && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950 print:group-has-[#umbesetzungsliste]:hidden">
           {ctx.kontextHinweis}
         </div>
       )}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      {/* Liegt eine Umbesetzungsliste vor, wird nur sie gedruckt. */}
+      <div className="flex flex-wrap items-start justify-between gap-3 print:group-has-[#umbesetzungsliste]:hidden">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Ausfall durchrechnen</h1>
           <p className="mt-1 text-sm text-slate-600">
@@ -69,7 +70,7 @@ export default async function AusfallPage({
           Zu den Varianten
         </Link>
       </div>
-      <p role="note" className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-950">
+      <p role="note" className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-950 print:group-has-[#umbesetzungsliste]:hidden">
         <strong>Kein Vertretungsplan.</strong> Fachwerk kennt keinen Stundenplan mit Uhrzeiten. Ob jemand in den
         einzelnen Stunden Zeit hat, wird nicht geprüft.
       </p>

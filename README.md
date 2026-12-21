@@ -34,7 +34,7 @@ Fachwerk geht von den **Aufgaben** aus und nicht von den Personen. In einem Aufg
 
 So fällt auf, wo Bedarf und Besetzung nicht zusammenpassen – heute und in den kommenden Jahren. Und wer eine Umbesetzung erwägt, kann sie vorab durchrechnen und sehen, was sie an anderer Stelle auslöst.
 
-**Übersicht, keine Entscheidung:** Das Werkzeug schlägt niemanden für eine Aufgabe vor, rechnet keine automatische Verteilung aus und formuliert keine Ausschreibung. Einschätzungen über Personen (etwa zu Kompetenz oder Engagement) werden bewusst nicht gespeichert. Es zeigt, was ist, was fehlt und was eine Änderung nach sich zieht, damit die Schulleitung entscheiden kann.
+**Übersicht, keine Entscheidung:** Das Werkzeug schlägt niemanden für eine Aufgabe vor, verteilt keinen Unterricht selbsttätig und formuliert keine Ausschreibung. Nur für den Ausfall einer Lehrkraft rechnet es mehrere mögliche Umbesetzungen durch und zeigt sie nebeneinander; auswählen und übernehmen muss die Schulleitung. Einschätzungen über Personen (etwa zu Kompetenz oder Engagement) werden bewusst nicht gespeichert. Es zeigt, was ist, was fehlt und was eine Änderung nach sich zieht, damit die Schulleitung entscheiden kann.
 
 ## Ein Beispiel
 
@@ -64,7 +64,7 @@ Fachwerk besteht als `npm`-Workspaces-Monorepo aus drei getrennten Bausteinen (`
 - **Stundentafel-Ableitung (`/system/stundentafel`):** Erststart-Assistent leitet die schuleigene Stundentafel mit Vorher-/Nachher-Vorschau direkt aus dem Ist-Stand ab.
 - **Fächer & 2–7-Jahres-Vorschau (`/faecher`, `/system/szenarien`):** Fachbilanz, Fachpotenzial (inkl. Zweitfach-Bindung), mehrjährige Bedarfs- und Kapazitätsvorschau mit Offline-SVG-Verlaufsdiagramm, Prognoseszenarien, Ganzkurs-Korridor (Sek I exakt + Sek II GK/LK-Korridor), sichtbarem unterjährigen Wegfall zum 31.01. (2. HJ) sowie *Grundlagen der Ausschreibung*.
 - **Delta-Variantenvergleich (`/varianten`):** Was-wäre-wenn-Varianten über beide Halbjahre mit atomarer Übernahme nach automatischem Vorab-Backup.
-- **Ausfall durchrechnen (`/varianten/ausfall`):** Zeigt für die längere Abwesenheit einer Lehrkraft direkte Übernahmen und Folgetäusche mit ihren Folgen und legt die ausgewählte Möglichkeit als Variante an (kein Vertretungsplan, keine Empfehlung).
+- **Ausfall durchrechnen (`/varianten/ausfall`):** Zeigt für die längere Abwesenheit einer Lehrkraft direkte Übernahmen und Folgetäusche mit ihren Folgen und legt die ausgewählte Möglichkeit als Variante an oder druckt sie als Umbesetzungsliste (kein Vertretungsplan, keine Empfehlung).
 - **Kontextführung:** URL-gebundene getrennte Wähler für Halbjahr und Planstand/Variante sowie globale Schnellsuche (`Strg+K`).
 
 ### 3. Unterrichtsverteilung mit Fachschaften (Stufe 2)

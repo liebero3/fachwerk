@@ -346,6 +346,20 @@ async function main() {
         plan_version: ergebnis.plan_version,
       });
       assert(ausfallUnzulaessig.status === 409, "Ausfall: Auswahl gegen die Regeln abgewiesen (409)");
+      const fachfremdBasis = { ...ausfallBasis, person_id: "P_007", gilt_bis: "2028-07-31" };
+      const fachfremdWahl = { auswahl: [{ lerngruppe_id: "LG_0629", person_id: "P_008" }] };
+      const fachfremdFolgen = await ausfall({ aktion: "folgen", ...fachfremdBasis, ...fachfremdWahl });
+      const fachfremdVariante = await ausfall({
+        aktion: "variante_anlegen",
+        ...fachfremdBasis,
+        ...fachfremdWahl,
+        bezeichnung: "Fachfremd",
+        plan_version: ergebnis.plan_version,
+      });
+      assert(
+        fachfremdFolgen.status === 409 && fachfremdVariante.status === 409,
+        "Ausfall: fachfremde Übernahme ohne Zulassung abgewiesen (Folgen und Variante, 409)",
+      );
       const ausfallFolgen = await ausfall({ aktion: "folgen", ...ausfallBasis, auswahl });
       assert(ausfallFolgen.status === 200 && (await ausfallFolgen.json()).folgen.personen.length > 1, "Ausfall: Folgen -> 200");
       const ausfallVariante = await ausfall({

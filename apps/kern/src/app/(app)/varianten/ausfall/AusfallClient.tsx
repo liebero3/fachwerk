@@ -3,7 +3,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { formatHours } from "@fachwerk/schema/client";
 import type {
   AusfallErgebnis,
   AusfallFolgen,
@@ -12,6 +11,7 @@ import type {
   AusfallSortierung,
   AusfallWechselEingabe,
 } from "@fachwerk/fach";
+import { datum, stunden, Umbesetzungsliste } from "./Umbesetzungsliste";
 
 const SORTIERUNGEN: Array<{ wert: AusfallSortierung; text: string; dann: string }> = [
   { wert: "offen", text: "Wenigste offene Stunden", dann: "fachfremd, zusätzliche Wechsel, Saldo-Abweichung" },
@@ -19,9 +19,6 @@ const SORTIERUNGEN: Array<{ wert: AusfallSortierung; text: string; dann: string 
   { wert: "saldo", text: "Kleinste Saldo-Abweichung", dann: "offene Stunden, fachfremd, zusätzliche Wechsel" },
 ];
 
-/** Ganze Stunden ohne das Komma, das `formatHours` stehen lässt. */
-const stunden = (ch: number, mitVorzeichen = false) => formatHours(ch, mitVorzeichen).replace(/,$/, "");
-const datum = (iso: string) => iso.split("-").reverse().join(".");
 const auswahlVon = (m: AusfallMoeglichkeit): AusfallWechselEingabe[] =>
   m.wechsel.map((w) => ({ lerngruppe_id: w.lerngruppe_id, person_id: w.nach_person_id }));
 
@@ -205,6 +202,18 @@ export function AusfallClient({
     }
   }
 
+  function schalteFachfremd(an: boolean) {
+    setFachfremd(an);
+    // Festgelegte fachfremde Übernahmen gelten nur, solange fachfremd zugelassen ist.
+    const fachfremdeWahl = (v: AusfallWechselEingabe) =>
+      ergebnis?.lerngruppen
+        .find((l) => l.lerngruppe_id === v.lerngruppe_id)
+        ?.direkt.some(
+          (k) => k.person_id === v.person_id && k.rang !== "Lehrbefähigung" && k.rang !== "Unterrichtserlaubnis",
+        );
+    if (!an) setVorgaben((alt) => alt.filter((v) => !fachfremdeWahl(v)));
+  }
+
   const kuerzelVon = (id: string) => personen.find((p) => p.person_id === id)?.kuerzel ?? id;
   const sortiert = ergebnis
     ? ergebnis.reihenfolge[sortierung].map((k) => ergebnis.moeglichkeiten.find((m) => m.schluessel === k)!)
@@ -220,545 +229,568 @@ export function AusfallClient({
   const saldoFarbe = (ch: number) =>
     ergebnis && ch > ergebnis.toleranz_ch ? "text-amber-900" : "text-slate-900";
 
+  const druckknopf = (hauptknopf: boolean) => (
+    <button
+      type="button"
+      onClick={() => window.print()}
+      disabled={rechnet}
+      className={`rounded px-3.5 py-1.5 font-semibold disabled:opacity-50 ${
+        hauptknopf
+          ? "bg-slate-900 text-white hover:bg-slate-800"
+          : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+      }`}
+    >
+      Umbesetzungsliste drucken
+    </button>
+  );
+
   return (
-    <div className="space-y-4 text-xs">
-      {/* 1. Person und Zeitraum */}
-      <div className={`${karte} space-y-3 no-print`}>
-        <h2 className="text-sm font-semibold text-slate-900">1. Wer fällt wann aus?</h2>
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="space-y-1">
-            <span className="block font-medium text-slate-700">Lehrkraft</span>
-            <select
-              value={person}
-              onChange={(e) => waehlePerson(e.target.value)}
-              className="w-64 rounded border border-slate-300 bg-white px-2 py-1.5"
-            >
-              <option value="">– bitte wählen –</option>
-              {personen.map((p) => (
-                <option key={p.person_id} value={p.person_id}>
-                  {p.kuerzel} – {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="block font-medium text-slate-700">Erster Tag</span>
-            <input
-              type="date"
-              value={ab}
-              min={halbjahre[0]!.ab}
-              max={halbjahre[halbjahre.length - 1]!.bis}
-              onChange={(e) => setAb(e.target.value)}
-              className="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="block font-medium text-slate-700">Letzter Tag</span>
-            <input
-              type="date"
-              value={bis}
-              min={halbjahre[0]!.ab}
-              max={halbjahre[halbjahre.length - 1]!.bis}
-              onChange={(e) => setBis(e.target.value)}
-              className="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
-            />
-          </label>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Zeitraum übernehmen">
-            {zeitraeume.map((z) => (
-              <button
-                key={z.text}
-                type="button"
-                aria-pressed={ab === z.ab && bis === z.bis}
-                onClick={() => {
-                  setAb(z.ab);
-                  setBis(z.bis);
-                }}
-                className={`rounded border px-2.5 py-1.5 font-medium ${
-                  ab === z.ab && bis === z.bis
-                    ? "border-slate-900 bg-slate-900 text-white"
-                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
+    <>
+      {ergebnis && folgen && <Umbesetzungsliste ergebnis={ergebnis} folgen={folgen} />}
+      <div className={`space-y-4 text-xs ${folgen ? "no-print" : ""}`}>
+        {/* 1. Person und Zeitraum */}
+        <div className={`${karte} space-y-3 no-print`}>
+          <h2 className="text-sm font-semibold text-slate-900">1. Wer fällt wann aus?</h2>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="space-y-1">
+              <span className="block font-medium text-slate-700">Lehrkraft</span>
+              <select
+                value={person}
+                onChange={(e) => waehlePerson(e.target.value)}
+                className="w-64 rounded border border-slate-300 bg-white px-2 py-1.5"
               >
-                {z.text}
-              </button>
-            ))}
+                <option value="">– bitte wählen –</option>
+                {personen.map((p) => (
+                  <option key={p.person_id} value={p.person_id}>
+                    {p.kuerzel} – {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="block font-medium text-slate-700">Erster Tag</span>
+              <input
+                type="date"
+                value={ab}
+                min={halbjahre[0]!.ab}
+                max={halbjahre[halbjahre.length - 1]!.bis}
+                onChange={(e) => setAb(e.target.value)}
+                className="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="block font-medium text-slate-700">Letzter Tag</span>
+              <input
+                type="date"
+                value={bis}
+                min={halbjahre[0]!.ab}
+                max={halbjahre[halbjahre.length - 1]!.bis}
+                onChange={(e) => setBis(e.target.value)}
+                className="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
+              />
+            </label>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Zeitraum übernehmen">
+              {zeitraeume.map((z) => (
+                <button
+                  key={z.text}
+                  type="button"
+                  aria-pressed={ab === z.ab && bis === z.bis}
+                  onClick={() => {
+                    setAb(z.ab);
+                    setBis(z.bis);
+                  }}
+                  className={`rounded border px-2.5 py-1.5 font-medium ${
+                    ab === z.ab && bis === z.bis
+                      ? "border-slate-900 bg-slate-900 text-white"
+                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  {z.text}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-      </div>
 
-      <div aria-live="polite">
-        {rechnet && <p className="text-slate-600">Rechnet …</p>}
-        {fehler && (
-          <p role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-2.5 text-red-900">
-            {fehler}
-          </p>
-        )}
-      </div>
+        <div aria-live="polite">
+          {rechnet && <p className="text-slate-600">Rechnet …</p>}
+          {fehler && (
+            <p role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-2.5 text-red-900">
+              {fehler}
+            </p>
+          )}
+        </div>
 
-      {ergebnis && (
-        <div className={`space-y-4 ${rechnet ? "opacity-60" : ""}`}>
-          {/* 2. Betroffene Lerngruppen */}
-          <div className={`${karte} space-y-3`}>
-            <h2 className="text-sm font-semibold text-slate-900">
-              2. Betroffene Lerngruppen von {ergebnis.person.kuerzel} ({ergebnis.lerngruppen.length},{" "}
-              {stunden(ergebnis.betroffen_ch)} Std. je Woche eingerechnet)
-            </h2>
-            {ergebnis.lerngruppen.length === 0 ? (
-              <p className="text-slate-600">Im Zeitraum ist kein Unterricht eingetragen.</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-slate-200 text-left">
-                  <thead className="bg-slate-50 text-slate-600">
-                    <tr>
-                      <th className={th}>Einrechnen</th>
-                      <th className={th}>Fach</th>
-                      <th className={th}>Klasse / Kurs</th>
-                      <th className={`${th} text-right`}>Std.</th>
-                      <th className={th}>Einzeln möglich</th>
-                      <th className={th}>Hinweis</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {ergebnis.lerngruppen.map((lg) => {
-                      const auf = offeneZeile === lg.lerngruppe_id;
-                      const abweichend = lg.gilt_ab !== ergebnis.gilt_ab || lg.gilt_bis !== ergebnis.gilt_bis;
-                      return (
-                        <Fragment key={lg.lerngruppe_id}>
-                          <tr className={lg.einbezogen ? "" : "text-slate-400"}>
-                            <td className="px-2 py-1.5">
-                              <input
-                                type="checkbox"
-                                checked={lg.einbezogen}
-                                disabled={lg.gesperrt_grund !== null}
-                                aria-label={`${lg.fach_kuerzel} ${lg.klasse} einrechnen`}
-                                onChange={(e) =>
-                                  setAbgewaehlt((v) =>
-                                    e.target.checked
-                                      ? v.filter((x) => x !== lg.lerngruppe_id)
-                                      : [...v, lg.lerngruppe_id],
-                                  )
-                                }
-                              />
-                            </td>
-                            <td className="px-2 py-1.5 font-mono" title={lg.fach_bezeichnung}>
-                              {lg.fach_kuerzel}
-                            </td>
-                            <td className="px-2 py-1.5 font-medium">
-                              {lg.klasse}
-                              {lg.klasse !== lg.bezeichnung && !lg.klasse.endsWith(lg.bezeichnung) && (
-                                <span className="ml-1 text-slate-500">({lg.bezeichnung})</span>
-                              )}
-                            </td>
-                            <td className="px-2 py-1.5 text-right font-mono">{stunden(lg.stunden_ch)}</td>
-                            <td className="px-2 py-1.5">
-                              <button
-                                type="button"
-                                aria-expanded={auf}
-                                onClick={() => setOffeneZeile(auf ? null : lg.lerngruppe_id)}
-                                className="font-medium text-blue-800 underline-offset-2 hover:underline"
-                              >
-                                {auf ? "▾" : "▸"} {lg.direkt.length} direkt, {lg.ketten_vollstaendig ? "" : "mind. "}
-                                {lg.ketten.length} mit Folgetausch
-                              </button>
-                            </td>
-                            <td className="px-2 py-1.5 text-slate-600">
-                              {[
-                                lg.gesperrt_grund,
-                                lg.vorbelegt ? "📌 von der Schulleitung vorbelegt" : null,
-                                lg.vorschlag_kuerzel ? `Vorschlag der Fachschaft: ${lg.vorschlag_kuerzel}` : null,
-                                abweichend ? `nur ${datum(lg.gilt_ab)}–${datum(lg.gilt_bis)}` : null,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                              {lg.vorgabe_person_id && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setVorgaben((v) => v.filter((x) => x.lerngruppe_id !== lg.lerngruppe_id))
-                                  }
-                                  className="ml-1 rounded border border-purple-300 bg-purple-50 px-1.5 py-0.5 font-medium text-purple-950"
-                                >
-                                  fest: {kuerzelVon(lg.vorgabe_person_id)} ×
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                          {auf && (
-                            <tr>
-                              <td colSpan={6} className="bg-slate-50 px-3 py-3">
-                                <EinzelMoeglichkeiten
-                                  lg={lg}
-                                  onVorgabe={(personId) =>
-                                    setVorgaben((v) => [
-                                      ...v.filter((x) => x.lerngruppe_id !== lg.lerngruppe_id),
-                                      { lerngruppe_id: lg.lerngruppe_id, person_id: personId },
-                                    ])
-                                  }
-                                />
-                              </td>
-                            </tr>
-                          )}
-                        </Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {abgewaehlt.length > 0 && (
-              <p className="text-slate-600">Nicht eingerechnete Lerngruppen bleiben im Plan bei {ergebnis.person.kuerzel}.</p>
-            )}
-            {ergebnis.hinweise.map((h) => (
-              <p key={h} className="rounded border border-amber-200 bg-amber-50 px-3 py-1.5 text-amber-950">
-                {h}
-              </p>
-            ))}
-            {ergebnis.aufgaben.length > 0 && (
-              <div>
-                <h3 className="font-semibold text-slate-700">Weitere Aufgaben (hier nicht umverteilt)</h3>
-                <ul className="mt-1 space-y-0.5">
-                  {ergebnis.aufgaben.map((a) => (
-                    <li key={`${a.bezeichnung}|${a.rolle}`}>
-                      {a.bezeichnung} ({a.rolle}
-                      {a.anrechnung_ch > 0 ? `, ${stunden(a.anrechnung_ch)} Std. Anrechnung` : ""}):{" "}
-                      {a.weitere_traeger.length > 0 ? (
-                        <span className="text-slate-600">auch {a.weitere_traeger.join(", ")}</span>
-                      ) : (
-                        <strong className="text-red-900">keine Vertretung eingetragen</strong>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-
-          {/* 3. Möglichkeiten für alle Lerngruppen zusammen */}
-          {ergebnis.lerngruppen.length > 0 && (
+        {ergebnis && (
+          <div className={`space-y-4 ${rechnet ? "opacity-60" : ""}`}>
+            {/* 2. Betroffene Lerngruppen */}
             <div className={`${karte} space-y-3`}>
               <h2 className="text-sm font-semibold text-slate-900">
-                3. Möglichkeiten für alle Lerngruppen zusammen ({sortiert.length})
+                2. Betroffene Lerngruppen von {ergebnis.person.kuerzel} ({ergebnis.lerngruppen.length},{" "}
+                {stunden(ergebnis.betroffen_ch)} Std. je Woche eingerechnet)
               </h2>
-              <div className="flex flex-wrap items-end gap-x-4 gap-y-2 no-print">
-                <label className="space-y-1">
-                  <span className="block font-medium text-slate-700">Sortieren nach</span>
-                  <select
-                    value={sortierung}
-                    onChange={(e) => setSortierung(e.target.value as AusfallSortierung)}
-                    className="rounded border border-slate-300 bg-white px-2 py-1.5"
-                  >
-                    {SORTIERUNGEN.map((s) => (
-                      <option key={s.wert} value={s.wert}>
-                        {s.text}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="block font-medium text-slate-700">Höchstens über dem Soll</span>
-                  <select
-                    value={obergrenze}
-                    onChange={(e) => setObergrenze(e.target.value as "toleranz" | "blocker")}
-                    className="rounded border border-slate-300 bg-white px-2 py-1.5"
-                  >
-                    <option value="toleranz">bis zur Toleranz</option>
-                    <option value="blocker">bis zur harten Grenze</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="block font-medium text-slate-700">Person ausnehmen</span>
-                  <select
-                    value=""
-                    onChange={(e) => e.target.value && setAusgenommen((v) => [...v, e.target.value])}
-                    className="rounded border border-slate-300 bg-white px-2 py-1.5"
-                  >
-                    <option value="">– wählen –</option>
-                    {personen
-                      .filter((p) => p.person_id !== person && !ausgenommen.includes(p.person_id))
-                      .map((p) => (
-                        <option key={p.person_id} value={p.person_id}>
-                          {p.kuerzel} – {p.name}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-                <label className="flex items-center gap-1.5 py-1.5">
-                  <input type="checkbox" checked={fachfremd} onChange={(e) => setFachfremd(e.target.checked)} />
-                  Fachfremd zulassen
-                </label>
-                {ausgenommen.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setAusgenommen((v) => v.filter((x) => x !== id))}
-                    className="rounded border border-slate-300 bg-slate-50 px-2 py-1.5"
-                    aria-label={`${kuerzelVon(id)} wieder einbeziehen`}
-                  >
-                    ohne {kuerzelVon(id)} ×
-                  </button>
-                ))}
-              </div>
-              <p className="text-slate-600">
-                Bei Gleichstand: {SORTIERUNGEN.find((s) => s.wert === sortierung)!.dann}, dann Kürzel. Die Reihenfolge ist
-                keine Empfehlung.
-              </p>
-
-              {sortiert.length === 0 ? (
-                <p className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-950">
-                  {vorgaben.length > 0
-                    ? "Mit den festgelegten Übernahmen gibt es keine Möglichkeit innerhalb der Grenzen."
-                    : "Mit diesen Angaben kann niemand qualifiziert übernehmen, ohne über die Grenze zu kommen."}
-                </p>
+              {ergebnis.lerngruppen.length === 0 ? (
+                <p className="text-slate-600">Im Zeitraum ist kein Unterricht eingetragen.</p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="min-w-full divide-y divide-slate-200 text-left">
                     <thead className="bg-slate-50 text-slate-600">
                       <tr>
-                        <th className={`${th} text-right`}>Offen</th>
-                        <th className={`${th} text-right`}>Zusätzliche Wechsel</th>
-                        <th className={`${th} text-right`}>Fachfremd</th>
-                        <th className={`${th} text-right`}>Saldo-Abweichung</th>
-                        <th className={th}>Wer übernimmt was</th>
-                        <th className={th}>Saldo der Beteiligten</th>
-                        <th className={`${th} no-print`} />
+                        <th className={th}>Einrechnen</th>
+                        <th className={th}>Fach</th>
+                        <th className={th}>Klasse / Kurs</th>
+                        <th className={`${th} text-right`}>Std.</th>
+                        <th className={th}>Einzeln möglich</th>
+                        <th className={th}>Hinweis</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {sortiert.map((m) => {
-                        const aktiv = folgen?.moeglichkeit.schluessel === m.schluessel;
+                      {ergebnis.lerngruppen.map((lg) => {
+                        const auf = offeneZeile === lg.lerngruppe_id;
+                        const abweichend = lg.gilt_ab !== ergebnis.gilt_ab || lg.gilt_bis !== ergebnis.gilt_bis;
                         return (
-                          <tr key={m.schluessel} className={`align-top ${aktiv ? "bg-purple-50" : ""}`}>
-                            <td className={`px-2 py-2 text-right font-mono ${m.offen_ch > 0 ? "text-red-900" : ""}`}>
-                              {stunden(m.offen_ch)}
-                            </td>
-                            <td className="px-2 py-2 text-right font-mono">{m.zusatzwechsel}</td>
-                            <td className="px-2 py-2 text-right font-mono">{stunden(m.fachfremd_ch)}</td>
-                            <td className="px-2 py-2 text-right font-mono">
-                              {stunden(m.saldo_abweichung_ch, true)}
-                            </td>
-                            <td className="px-2 py-2">
-                              <WechselListe m={m} lerngruppen={ergebnis.lerngruppen} />
-                            </td>
-                            <td className="px-2 py-2 font-mono">
-                              {m.beteiligte.map((b) => (
-                                <div key={b.person_id} className="whitespace-nowrap">
-                                  {b.kuerzel} {saldoText(b.saldo_vorher_ch, b.saldo_nachher_ch)}
-                                </div>
-                              ))}
-                            </td>
-                            <td className="px-2 py-2 no-print">
-                              <button
-                                type="button"
-                                disabled={busy || rechnet}
-                                onClick={() => void zeigeFolgen(m)}
-                                className="whitespace-nowrap rounded bg-slate-900 px-2.5 py-1.5 font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-                              >
-                                Folgen ansehen
-                              </button>
-                            </td>
-                          </tr>
+                          <Fragment key={lg.lerngruppe_id}>
+                            <tr className={lg.einbezogen ? "" : "text-slate-400"}>
+                              <td className="px-2 py-1.5">
+                                <input
+                                  type="checkbox"
+                                  checked={lg.gesperrt_grund === null && !abgewaehlt.includes(lg.lerngruppe_id)}
+                                  disabled={lg.gesperrt_grund !== null}
+                                  aria-label={`${lg.fach_kuerzel} ${lg.klasse} einrechnen`}
+                                  onChange={(e) =>
+                                    setAbgewaehlt((v) =>
+                                      e.target.checked
+                                        ? v.filter((x) => x !== lg.lerngruppe_id)
+                                        : [...v, lg.lerngruppe_id],
+                                    )
+                                  }
+                                />
+                              </td>
+                              <td className="px-2 py-1.5 font-mono" title={lg.fach_bezeichnung}>
+                                {lg.fach_kuerzel}
+                              </td>
+                              <td className="px-2 py-1.5 font-medium">
+                                {lg.klasse}
+                                {lg.klasse !== lg.bezeichnung && !lg.klasse.endsWith(lg.bezeichnung) && (
+                                  <span className="ml-1 text-slate-500">({lg.bezeichnung})</span>
+                                )}
+                              </td>
+                              <td className="px-2 py-1.5 text-right font-mono">{stunden(lg.stunden_ch)}</td>
+                              <td className="px-2 py-1.5">
+                                <button
+                                  type="button"
+                                  aria-expanded={auf}
+                                  onClick={() => setOffeneZeile(auf ? null : lg.lerngruppe_id)}
+                                  className="font-medium text-blue-800 underline-offset-2 hover:underline"
+                                >
+                                  {auf ? "▾" : "▸"} {lg.direkt.length} direkt, {lg.ketten_vollstaendig ? "" : "mind. "}
+                                  {lg.ketten.length} mit Folgetausch
+                                </button>
+                              </td>
+                              <td className="px-2 py-1.5 text-slate-600">
+                                {[
+                                  lg.gesperrt_grund,
+                                  lg.vorbelegt ? "📌 von der Schulleitung vorbelegt" : null,
+                                  lg.vorschlag_kuerzel ? `Vorschlag der Fachschaft: ${lg.vorschlag_kuerzel}` : null,
+                                  abweichend ? `nur ${datum(lg.gilt_ab)}–${datum(lg.gilt_bis)}` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                                {lg.vorgabe_person_id && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setVorgaben((v) => v.filter((x) => x.lerngruppe_id !== lg.lerngruppe_id))
+                                    }
+                                    className="ml-1 rounded border border-purple-300 bg-purple-50 px-1.5 py-0.5 font-medium text-purple-950"
+                                  >
+                                    fest: {kuerzelVon(lg.vorgabe_person_id)} ×
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                            {auf && (
+                              <tr>
+                                <td colSpan={6} className="bg-slate-50 px-3 py-3">
+                                  <EinzelMoeglichkeiten
+                                    lg={lg}
+                                    onVorgabe={(personId) =>
+                                      setVorgaben((v) => [
+                                        ...v.filter((x) => x.lerngruppe_id !== lg.lerngruppe_id),
+                                        { lerngruppe_id: lg.lerngruppe_id, person_id: personId },
+                                      ])
+                                    }
+                                  />
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
                         );
                       })}
                     </tbody>
                   </table>
                 </div>
               )}
-
-              <p
-                role="status"
-                className={
-                  ergebnis.suche.abgebrochen
-                    ? "rounded border border-amber-200 bg-amber-50 px-3 py-1.5 text-amber-950"
-                    : "text-slate-600"
-                }
-              >
-                {ergebnis.suche.abgebrochen
-                  ? `Die Suche wurde nach ${ergebnis.suche.schritte.toLocaleString("de-DE")} Rechenschritten beendet. ${
-                      ergebnis.suche.vollstaendig_bis >= 0
-                        ? `Bis ${ergebnis.suche.vollstaendig_bis} zusätzliche Wechsel ist die geringste Zahl offener Stunden sicher gefunden; darüber`
-                        : "Es"
-                    } kann es Möglichkeiten mit weniger offenen Stunden geben, die hier fehlen.`
-                  : `Vollständig gesucht (bis ${ergebnis.suche.max_zusatzwechsel} zusätzliche Wechsel): Weniger offene Stunden sind mit diesen Angaben nicht möglich.`}
-              </p>
-              <details>
-                <summary className="cursor-pointer font-medium text-slate-700">Wie gerechnet wird</summary>
-                <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-slate-600">
-                  <li>
-                    Eingesetzt wird nur, wer Lehrbefähigung oder Unterrichtserlaubnis für Fach und Stufe hat. „Fachfremd
-                    zulassen“ gilt nur für die direkte Übernahme.
-                  </li>
-                  <li>
-                    Nicht eingesetzt werden: Abwesende, Personen mit Abgang oder Befristungsende vor dem letzten Tag,
-                    Platzhalter-Stellen und wer in der Lerngruppe schon eingesetzt ist (Doppelbesetzung).
-                  </li>
-                  <li>
-                    Niemand übernimmt eine Lerngruppe, wenn in derselben Schiene schon eigener Unterricht liegt. Das gilt
-                    auch, wenn dieser Unterricht abgegeben werden könnte. Andere Überschneidungen sind nicht bekannt.
-                  </li>
-                  <li>
-                    Niemand liegt nachher mehr als {stunden(ergebnis.obergrenze_ch)} Std. über dem eigenen Soll
-                    (Teilzeit, Ermäßigung und Anrechnung sind abgezogen). Im Vorbereitungsdienst gilt zusätzlich die
-                    Grenze für selbstständigen Unterricht.
-                  </li>
-                  <li>
-                    Abgegeben wird nur, wenn die Person sonst über der Grenze läge, und höchstens so viel, dass sie nicht
-                    weiter als {stunden(ergebnis.toleranz_ch)} Std. unter das Soll rutscht. Eine Kette hat höchstens
-                    drei Schritte.
-                  </li>
-                  <li>📌-Vorbelegungen werden nicht weitergegeben, Fächer mit Stand „entschieden“ nicht verändert.</li>
-                  <li>
-                    Saldo-Abweichung: um wie viele Stunden sich die Salden im Kollegium zusammen vom Soll entfernen (+)
-                    oder ihm nähern (-). {ergebnis.person.kuerzel} zählt nicht mit.
-                  </li>
-                  <li>Wünsche aus der Selbstauskunft gehen nicht ein.</li>
-                </ul>
-              </details>
+              {abgewaehlt.length > 0 && (
+                <p className="text-slate-600">Nicht eingerechnete Lerngruppen bleiben im Plan bei {ergebnis.person.kuerzel}.</p>
+              )}
+              {ergebnis.hinweise.map((h) => (
+                <p key={h} className="rounded border border-amber-200 bg-amber-50 px-3 py-1.5 text-amber-950">
+                  {h}
+                </p>
+              ))}
+              {ergebnis.aufgaben.length > 0 && (
+                <div>
+                  <h3 className="font-semibold text-slate-700">Weitere Aufgaben (hier nicht umverteilt)</h3>
+                  <ul className="mt-1 space-y-0.5">
+                    {ergebnis.aufgaben.map((a) => (
+                      <li key={`${a.bezeichnung}|${a.rolle}`}>
+                        {a.bezeichnung} ({a.rolle}
+                        {a.anrechnung_ch > 0 ? `, ${stunden(a.anrechnung_ch)} Std. Anrechnung` : ""}):{" "}
+                        {a.weitere_traeger.length > 0 ? (
+                          <span className="text-slate-600">auch {a.weitere_traeger.join(", ")}</span>
+                        ) : (
+                          <strong className="text-red-900">keine Vertretung eingetragen</strong>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
-          )}
 
-          {/* 4. Folgen */}
-          {folgen && (
-            <div className={`${karte} space-y-4`}>
-              <h2 ref={folgenRef} tabIndex={-1} className="scroll-mt-4 text-sm font-semibold text-slate-900 outline-none">
-                4. Folgen der ausgewählten Möglichkeit
-              </h2>
-              <div className="grid gap-4 lg:grid-cols-2">
-                <div className="overflow-x-auto">
-                  <h3 className="mb-1 font-semibold text-slate-700">Saldo vorher → nachher</h3>
-                  <table className="min-w-full divide-y divide-slate-200 text-left">
-                    <thead className="bg-slate-50 text-slate-600">
-                      <tr>
-                        <th className={th}>Person</th>
-                        {folgen.abschnitte.map((a) => (
-                          <th key={a.gilt_ab} className={`${th} text-right`}>
-                            {datum(a.gilt_ab)}–{datum(a.gilt_bis)}
-                          </th>
+            {/* 3. Möglichkeiten für alle Lerngruppen zusammen */}
+            {ergebnis.lerngruppen.length > 0 && (
+              <div className={`${karte} space-y-3`}>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  3. Möglichkeiten für alle Lerngruppen zusammen ({sortiert.length})
+                </h2>
+                <div className="flex flex-wrap items-end gap-x-4 gap-y-2 no-print">
+                  <label className="space-y-1">
+                    <span className="block font-medium text-slate-700">Sortieren nach</span>
+                    <select
+                      value={sortierung}
+                      onChange={(e) => setSortierung(e.target.value as AusfallSortierung)}
+                      className="rounded border border-slate-300 bg-white px-2 py-1.5"
+                    >
+                      {SORTIERUNGEN.map((s) => (
+                        <option key={s.wert} value={s.wert}>
+                          {s.text}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block font-medium text-slate-700">Höchstens über dem Soll</span>
+                    <select
+                      value={obergrenze}
+                      onChange={(e) => setObergrenze(e.target.value as "toleranz" | "blocker")}
+                      className="rounded border border-slate-300 bg-white px-2 py-1.5"
+                    >
+                      <option value="toleranz">bis zur Toleranz</option>
+                      <option value="blocker">bis zur harten Grenze</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block font-medium text-slate-700">Person ausnehmen</span>
+                    <select
+                      value=""
+                      onChange={(e) => e.target.value && setAusgenommen((v) => [...v, e.target.value])}
+                      className="rounded border border-slate-300 bg-white px-2 py-1.5"
+                    >
+                      <option value="">– wählen –</option>
+                      {personen
+                        .filter((p) => p.person_id !== person && !ausgenommen.includes(p.person_id))
+                        .map((p) => (
+                          <option key={p.person_id} value={p.person_id}>
+                            {p.kuerzel} – {p.name}
+                          </option>
                         ))}
-                        {folgen.halbjahre
-                          .filter((h) => !h.ganzes_halbjahr)
-                          .map((h) => (
-                            <th key={h.plan_id} className={`${th} text-right`}>
-                              Durchschnitt {h.halbjahr}
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5 py-1.5">
+                    <input type="checkbox" checked={fachfremd} onChange={(e) => schalteFachfremd(e.target.checked)} />
+                    Fachfremd zulassen
+                  </label>
+                  {ausgenommen.map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setAusgenommen((v) => v.filter((x) => x !== id))}
+                      className="rounded border border-slate-300 bg-slate-50 px-2 py-1.5"
+                      aria-label={`${kuerzelVon(id)} wieder einbeziehen`}
+                    >
+                      ohne {kuerzelVon(id)} ×
+                    </button>
+                  ))}
+                </div>
+                <p className="text-slate-600">
+                  Bei Gleichstand: {SORTIERUNGEN.find((s) => s.wert === sortierung)!.dann}, dann Kürzel. Die Reihenfolge ist
+                  keine Empfehlung.
+                </p>
+
+                {sortiert.length === 0 ? (
+                  <p className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-950">
+                    {vorgaben.length > 0
+                      ? "Mit den festgelegten Übernahmen gibt es keine Möglichkeit innerhalb der Grenzen."
+                      : "Mit diesen Angaben kann niemand qualifiziert übernehmen, ohne über die Grenze zu kommen."}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-slate-200 text-left">
+                      <thead className="bg-slate-50 text-slate-600">
+                        <tr>
+                          <th className={`${th} text-right`}>Offen</th>
+                          <th className={`${th} text-right`}>Zusätzliche Wechsel</th>
+                          <th className={`${th} text-right`}>Fachfremd</th>
+                          <th className={`${th} text-right`}>Saldo-Abweichung</th>
+                          <th className={th}>Wer übernimmt was</th>
+                          <th className={th}>Saldo der Beteiligten</th>
+                          <th className={`${th} no-print`} />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {sortiert.map((m) => {
+                          const aktiv = folgen?.moeglichkeit.schluessel === m.schluessel;
+                          return (
+                            <tr key={m.schluessel} className={`align-top ${aktiv ? "bg-purple-50" : ""}`}>
+                              <td className={`px-2 py-2 text-right font-mono ${m.offen_ch > 0 ? "text-red-900" : ""}`}>
+                                {stunden(m.offen_ch)}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono">{m.zusatzwechsel}</td>
+                              <td className="px-2 py-2 text-right font-mono">{stunden(m.fachfremd_ch)}</td>
+                              <td className="px-2 py-2 text-right font-mono">
+                                {stunden(m.saldo_abweichung_ch, true)}
+                              </td>
+                              <td className="px-2 py-2">
+                                <WechselListe m={m} lerngruppen={ergebnis.lerngruppen} />
+                              </td>
+                              <td className="px-2 py-2 font-mono">
+                                {m.beteiligte.map((b) => (
+                                  <div key={b.person_id} className="whitespace-nowrap">
+                                    {b.kuerzel} {saldoText(b.saldo_vorher_ch, b.saldo_nachher_ch)}
+                                  </div>
+                                ))}
+                              </td>
+                              <td className="px-2 py-2 no-print">
+                                <button
+                                  type="button"
+                                  disabled={busy || rechnet}
+                                  onClick={() => void zeigeFolgen(m)}
+                                  className="whitespace-nowrap rounded bg-slate-900 px-2.5 py-1.5 font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                                >
+                                  Folgen ansehen
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <p
+                  role="status"
+                  className={
+                    ergebnis.suche.abgebrochen
+                      ? "rounded border border-amber-200 bg-amber-50 px-3 py-1.5 text-amber-950"
+                      : "text-slate-600"
+                  }
+                >
+                  {ergebnis.suche.abgebrochen
+                    ? `Die Suche wurde nach ${ergebnis.suche.schritte.toLocaleString("de-DE")} Rechenschritten beendet. ${
+                        ergebnis.suche.vollstaendig_bis >= 0
+                          ? `Bis ${ergebnis.suche.vollstaendig_bis} zusätzliche Wechsel ist die geringste Zahl offener Stunden sicher gefunden; darüber`
+                          : "Es"
+                      } kann es Möglichkeiten mit weniger offenen Stunden geben, die hier fehlen.`
+                    : `Vollständig gesucht (bis ${ergebnis.suche.max_zusatzwechsel} zusätzliche Wechsel): Weniger offene Stunden sind mit diesen Angaben nicht möglich.`}
+                </p>
+                <details>
+                  <summary className="cursor-pointer font-medium text-slate-700">Wie gerechnet wird</summary>
+                  <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-slate-600">
+                    <li>
+                      Eingesetzt wird nur, wer Lehrbefähigung oder Unterrichtserlaubnis für Fach und Stufe hat. „Fachfremd
+                      zulassen“ gilt nur für die direkte Übernahme.
+                    </li>
+                    <li>
+                      Nicht eingesetzt werden: Abwesende, Personen mit Abgang oder Befristungsende vor dem letzten Tag,
+                      Platzhalter-Stellen und wer in der Lerngruppe schon eingesetzt ist (Doppelbesetzung).
+                    </li>
+                    <li>
+                      Niemand übernimmt eine Lerngruppe, wenn in derselben Schiene schon eigener Unterricht liegt. Das gilt
+                      auch, wenn dieser Unterricht abgegeben werden könnte. Andere Überschneidungen sind nicht bekannt.
+                    </li>
+                    <li>
+                      Niemand liegt nachher mehr als {stunden(ergebnis.obergrenze_ch)} Std. über dem eigenen Soll
+                      (Teilzeit, Ermäßigung und Anrechnung sind abgezogen). Im Vorbereitungsdienst gilt zusätzlich die
+                      Grenze für selbstständigen Unterricht.
+                    </li>
+                    <li>
+                      Abgegeben wird nur, wenn die Person sonst über der Grenze läge, und höchstens so viel, dass sie nicht
+                      weiter als {stunden(ergebnis.toleranz_ch)} Std. unter das Soll rutscht. Eine Kette hat höchstens
+                      drei Schritte.
+                    </li>
+                    <li>📌-Vorbelegungen werden nicht weitergegeben, Fächer mit Stand „entschieden“ nicht verändert.</li>
+                    <li>
+                      Saldo-Abweichung: um wie viele Stunden sich die Salden im Kollegium zusammen vom Soll entfernen (+)
+                      oder ihm nähern (-). {ergebnis.person.kuerzel} zählt nicht mit.
+                    </li>
+                    <li>Wünsche aus der Selbstauskunft gehen nicht ein.</li>
+                  </ul>
+                </details>
+              </div>
+            )}
+
+            {/* 4. Folgen */}
+            {folgen && (
+              <div className={`${karte} space-y-4`}>
+                <h2 ref={folgenRef} tabIndex={-1} className="scroll-mt-4 text-sm font-semibold text-slate-900 outline-none">
+                  4. Folgen der ausgewählten Möglichkeit
+                </h2>
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <div className="overflow-x-auto">
+                    <h3 className="mb-1 font-semibold text-slate-700">Saldo vorher → nachher</h3>
+                    <table className="min-w-full divide-y divide-slate-200 text-left">
+                      <thead className="bg-slate-50 text-slate-600">
+                        <tr>
+                          <th className={th}>Person</th>
+                          {folgen.abschnitte.map((a) => (
+                            <th key={a.gilt_ab} className={`${th} text-right`}>
+                              {datum(a.gilt_ab)}–{datum(a.gilt_bis)}
                             </th>
-                          ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {folgen.personen.map((p) => (
-                        <tr key={p.person_id} className={p.faellt_aus ? "text-slate-500" : ""}>
-                          <td className="px-2 py-1.5">
-                            <span className="font-mono font-semibold">{p.kuerzel}</span> {p.name}
-                            {p.faellt_aus ? " (fällt aus)" : ""}
-                          </td>
-                          {folgen.abschnitte.map((a, i) => (
-                            <td key={a.gilt_ab} className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                              {stunden(p.saldo_vorher_ch[i]!, true)} →{" "}
-                              <strong className={p.faellt_aus ? "" : saldoFarbe(p.saldo_nachher_ch[i]!)}>
-                                {stunden(p.saldo_nachher_ch[i]!, true)}
-                              </strong>
-                            </td>
                           ))}
                           {folgen.halbjahre
                             .filter((h) => !h.ganzes_halbjahr)
-                            .map((h) => {
-                              const u = h.uv_salden.find((x) => x.person_id === p.person_id)!;
-                              return (
-                                <td key={h.plan_id} className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                                  {stunden(u.vorher_ch, true)} → {stunden(u.durchschnitt_ch, true)}
-                                </td>
-                              );
-                            })}
+                            .map((h) => (
+                              <th key={h.plan_id} className={`${th} text-right`}>
+                                Durchschnitt {h.halbjahr}
+                              </th>
+                            ))}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  <p className="mt-1 text-slate-500">
-                    Die Abwesenheit selbst steht noch nicht im Plan. {ergebnis.person.kuerzel} erscheint deshalb mit freien
-                    Stunden, bis die Kapazität aus dem SVWS angepasst ist.
-                  </p>
-                </div>
-                <div className="space-y-3">
-                  <div>
-                    <h3 className="mb-1 font-semibold text-slate-700">Wechsel</h3>
-                    <WechselListe m={folgen.moeglichkeit} lerngruppen={ergebnis.lerngruppen} />
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {folgen.personen.map((p) => (
+                          <tr key={p.person_id} className={p.faellt_aus ? "text-slate-500" : ""}>
+                            <td className="px-2 py-1.5">
+                              <span className="font-mono font-semibold">{p.kuerzel}</span> {p.name}
+                              {p.faellt_aus ? " (fällt aus)" : ""}
+                            </td>
+                            {folgen.abschnitte.map((a, i) => (
+                              <td key={a.gilt_ab} className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                                {stunden(p.saldo_vorher_ch[i]!, true)} →{" "}
+                                <strong className={p.faellt_aus ? "" : saldoFarbe(p.saldo_nachher_ch[i]!)}>
+                                  {stunden(p.saldo_nachher_ch[i]!, true)}
+                                </strong>
+                              </td>
+                            ))}
+                            {folgen.halbjahre
+                              .filter((h) => !h.ganzes_halbjahr)
+                              .map((h) => {
+                                const u = h.uv_salden.find((x) => x.person_id === p.person_id)!;
+                                return (
+                                  <td key={h.plan_id} className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                                    {stunden(u.vorher_ch, true)} → {stunden(u.durchschnitt_ch, true)}
+                                  </td>
+                                );
+                              })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <p className="mt-1 text-slate-500">
+                      Die Abwesenheit selbst steht noch nicht im Plan. {ergebnis.person.kuerzel} erscheint deshalb mit freien
+                      Stunden, bis die Kapazität aus dem SVWS angepasst ist.
+                    </p>
                   </div>
-                  <p>
-                    <strong>Klassen und Kurse mit Wechsel oder Lücke ({folgen.klassen.length}):</strong>{" "}
-                    {folgen.klassen.join(", ")}
-                  </p>
-                  <p>
-                    <strong>Offen:</strong>{" "}
-                    {folgen.offene.length === 0
-                      ? "nichts"
-                      : `${folgen.offene.map((o) => `${o.fach_kuerzel} ${o.klasse}`).join(", ")} (${stunden(folgen.moeglichkeit.offen_ch)} Std.), in der Variante als unbesetzt geführt`}
-                  </p>
-                  {folgen.halbjahre.map((h) => (
-                    <div key={h.plan_id}>
-                      <h3 className="font-semibold text-slate-700">Prüfpunkte der UV {h.halbjahr}</h3>
-                      <ul className="mt-0.5 list-disc pl-5">
-                        {h.neue_konflikte.map((k) => (
-                          <li key={k.konflikt_key} className="text-amber-950">
-                            neu: {k.text}
-                          </li>
-                        ))}
-                        {h.geloeste_konflikte.map((k) => (
-                          <li key={k.konflikt_key} className="text-slate-500">
-                            entfällt: {k.text}
-                          </li>
-                        ))}
-                        {h.neue_konflikte.length + h.geloeste_konflikte.length === 0 && (
-                          <li className="text-slate-500">keine Änderung</li>
-                        )}
-                      </ul>
+                  <div className="space-y-3">
+                    <div>
+                      <h3 className="mb-1 font-semibold text-slate-700">Wechsel</h3>
+                      <WechselListe m={folgen.moeglichkeit} lerngruppen={ergebnis.lerngruppen} />
                     </div>
-                  ))}
+                    <p>
+                      <strong>Klassen und Kurse mit Wechsel oder Lücke ({folgen.klassen.length}):</strong>{" "}
+                      {folgen.klassen.join(", ")}
+                    </p>
+                    <p>
+                      <strong>Offen:</strong>{" "}
+                      {folgen.offene.length === 0
+                        ? "nichts"
+                        : `${folgen.offene.map((o) => `${o.fach_kuerzel} ${o.klasse}`).join(", ")} (${stunden(folgen.moeglichkeit.offen_ch)} Std.)${ergebnis.variante_moeglich ? ", in der Variante als unbesetzt geführt" : ""}`}
+                    </p>
+                    {folgen.halbjahre.map((h) => (
+                      <div key={h.plan_id}>
+                        <h3 className="font-semibold text-slate-700">Prüfpunkte der UV {h.halbjahr}</h3>
+                        <ul className="mt-0.5 list-disc pl-5">
+                          {h.neue_konflikte.map((k) => (
+                            <li key={k.konflikt_key} className="text-amber-950">
+                              neu: {k.text}
+                            </li>
+                          ))}
+                          {h.geloeste_konflikte.map((k) => (
+                            <li key={k.konflikt_key} className="text-slate-500">
+                              entfällt: {k.text}
+                            </li>
+                          ))}
+                          {h.neue_konflikte.length + h.geloeste_konflikte.length === 0 && (
+                            <li className="text-slate-500">keine Änderung</li>
+                          )}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
 
-              {ergebnis.variante_moeglich ? (
-                <form onSubmit={legeVarianteAn} className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3 no-print">
-                  <label className="min-w-64 flex-1 space-y-1">
-                    <span className="block font-medium text-slate-700">Name der Variante</span>
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      maxLength={120}
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      className="w-full rounded border border-slate-300 px-3 py-1.5"
-                    />
-                  </label>
-                  <button
-                    type="submit"
-                    disabled={busy || rechnet}
-                    className="rounded bg-purple-800 px-3.5 py-1.5 font-semibold text-white hover:bg-purple-900 disabled:opacity-50"
-                  >
-                    Als Variante anlegen
-                  </button>
-                  <span className="w-full text-slate-600">
-                    Der Plan ändert sich dadurch nicht. Übernommen wird erst auf der Seite „Varianten“.
-                  </span>
-                </form>
-              ) : (
-                <p className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-blue-950">
-                  Der Planstand {ergebnis.halbjahr} hat den Status „{ergebnis.plan_art}“. Varianten gibt es nur für
-                  Planungsstände, deshalb lässt sich diese Rechnung ansehen und drucken, aber nicht übernehmen.{" "}
-                  {planungsLink && (
-                    <Link
-                      href={`${planungsLink.href}&person=${encodeURIComponent(person)}`}
-                      className="font-semibold underline"
+                {ergebnis.variante_moeglich ? (
+                  <form onSubmit={legeVarianteAn} className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3 no-print">
+                    <label className="min-w-64 flex-1 space-y-1">
+                      <span className="block font-medium text-slate-700">Name der Variante</span>
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        maxLength={120}
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        className="w-full rounded border border-slate-300 px-3 py-1.5"
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={busy || rechnet}
+                      className="rounded bg-purple-800 px-3.5 py-1.5 font-semibold text-white hover:bg-purple-900 disabled:opacity-50"
                     >
-                      Dieselbe Person in der Planung {planungsLink.halbjahr} durchrechnen
-                    </Link>
-                  )}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+                      Als Variante anlegen
+                    </button>
+                    {druckknopf(false)}
+                    <span className="w-full text-slate-600">
+                      Der Plan ändert sich dadurch nicht. Übernommen wird erst auf der Seite „Varianten“.
+                    </span>
+                  </form>
+                ) : (
+                  <div className="space-y-3 border-t border-slate-100 pt-3">
+                    {druckknopf(true)}
+                    <p className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-blue-950">
+                      Der Planstand {ergebnis.halbjahr} hat den Status „{ergebnis.plan_art}“. Dort gelten die Angaben aus dem
+                      SVWS, eine Variante gibt es deshalb nicht. Die Umbesetzungsliste ist die Vorlage, um den Wechsel nach
+                      der Entscheidung im SVWS einzutragen.{" "}
+                      {planungsLink && (
+                        <Link
+                          href={`${planungsLink.href}&person=${encodeURIComponent(person)}`}
+                          className="font-semibold underline"
+                        >
+                          Dieselbe Person in der Planung {planungsLink.halbjahr} durchrechnen
+                        </Link>
+                      )}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 

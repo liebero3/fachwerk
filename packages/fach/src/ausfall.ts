@@ -565,6 +565,27 @@ function ausschlussGrund(m: Modell, person: number, pos: Posten): string | null 
 const gleichzeitig = (a: Posten, b: Posten) =>
   a.schiene !== null && a.schiene === b.schiene && a.last.some((l, s) => l > 0 && b.last[s]! > 0);
 
+/** Qualifiziert, oder direkte Übernahme bei zugelassenem fachfremden Einsatz. Folgetäusche sind immer qualifiziert. */
+const qualifikationReicht = (m: Modell, person: number, pos: Posten) =>
+  istQualifiziert(m.rang(person, pos)) || (pos.halter === m.ausfallNr && m.params.fachfremd === true);
+
+/**
+ * Prüft eine Abgabe am Endstand `last`: Sie muss nötig sein (sonst läge die Person über der Grenze) und darf sie
+ * nicht unter die Toleranz bringen.
+ */
+function abgabeFehler(m: Modell, last: number[], pos: Posten): "unnoetig" | "unter" | null {
+  if (pos.halter === m.ausfallNr) return null;
+  let noetig = false;
+  for (let s = 0; s < m.tage.length; s++) {
+    const l = pos.last[s]!;
+    if (l === 0) continue;
+    const i = pos.halter * m.tage.length + s;
+    if (last[i]! + l > m.max[i]!) noetig = true;
+    if (last[i]! < m.min[i]!) return "unter";
+  }
+  return noetig ? null : "unnoetig";
+}
+
 // ---------------------------------------------------------------------------
 // Suche
 // ---------------------------------------------------------------------------
@@ -636,7 +657,7 @@ class Suche {
       k = [];
       for (let p = 0; p < m.personen.length; p++) {
         if (betroffen && vorgabe && m.personen[p]!.person_id !== vorgabe.person_id) continue;
-        if (!istQualifiziert(m.rang(p, pos)) && !(betroffen && (m.params.fachfremd || vorgabe))) continue;
+        if (!qualifikationReicht(m, p, pos)) continue;
         if (ausschlussGrund(m, p, pos) === null) k.push(p);
       }
       if (betroffen) {
@@ -732,21 +753,7 @@ class Suche {
   }
 
   private gueltigerEndstand(): boolean {
-    const { m, S } = this;
-    for (const z of this.zuege) {
-      const von = z.pos.halter;
-      if (von === m.ausfallNr) continue;
-      let noetig = false;
-      for (let s = 0; s < S; s++) {
-        const l = z.pos.last[s]!;
-        if (l === 0) continue;
-        const i = von * S + s;
-        if (this.last[i]! + l > m.max[i]!) noetig = true;
-        if (this.last[i]! < m.min[i]!) return false;
-      }
-      if (!noetig) return false;
-    }
-    return true;
+    return this.zuege.every((z) => abgabeFehler(this.m, this.last, z.pos) === null);
   }
 
   /**
@@ -1352,7 +1359,7 @@ export function berechneAusfallFolgen(
     if (nach === undefined) throw nichtMoeglich("Eine Person wurde nicht gefunden.");
     const grund = ausschlussGrund(m, nach, pos);
     if (grund) throw nichtMoeglich(`${m.personen[nach]!.kuerzel} kann ${pos.lg.bezeichnung} nicht übernehmen: ${grund}.`);
-    if (pos.halter !== m.ausfallNr && !istQualifiziert(m.rang(nach, pos))) {
+    if (!qualifikationReicht(m, nach, pos)) {
       throw nichtMoeglich(`${m.personen[nach]!.kuerzel} ist für ${pos.lg.bezeichnung} nicht qualifiziert.`);
     }
     return { pos, nach };
@@ -1367,10 +1374,15 @@ export function berechneAusfallFolgen(
     }
   }
   const zuege = roh.map((r): Zug => {
-    const stufe = (stufeJePerson.get(r.pos.halter) ?? AUSFALL_MAX_STUFE) + 1;
-    if (stufe > AUSFALL_MAX_STUFE) throw nichtMoeglich("Ein Folgetausch gehört zu keiner Übernahme.");
-    return { ...r, stufe };
+    const vorige = stufeJePerson.get(r.pos.halter);
+    if (vorige === undefined) throw nichtMoeglich("Ein Folgetausch gehört zu keiner Übernahme.");
+    if (vorige >= AUSFALL_MAX_STUFE) throw nichtMoeglich(`Eine Kette hat höchstens ${AUSFALL_MAX_STUFE} Schritte.`);
+    return { ...r, stufe: vorige + 1 };
   });
+  const zusatz = zuege.filter((z) => z.pos.halter !== m.ausfallNr).length;
+  if (zusatz > AUSFALL_MAX_ZUSATZWECHSEL) {
+    throw nichtMoeglich(`Es sind höchstens ${AUSFALL_MAX_ZUSATZWECHSEL} zusätzliche Wechsel möglich.`);
+  }
 
   zuege.forEach((z, i) => {
     if (zuege.some((x, j) => j < i && x.nach === z.nach && gleichzeitig(x.pos, z.pos))) {
@@ -1389,11 +1401,11 @@ export function berechneAusfallFolgen(
     for (let s = 0; s < S; s++) {
       const i = z.nach * S + s;
       if (last[i]! > m.max[i]!) throw nichtMoeglich(`${m.personen[z.nach]!.kuerzel} läge über der Obergrenze.`);
-      const j = z.pos.halter * S + s;
-      if (z.pos.halter !== m.ausfallNr && z.pos.last[s]! > 0 && last[j]! < m.min[j]!) {
-        throw nichtMoeglich(`${m.personen[z.pos.halter]!.kuerzel} läge unter der Toleranz.`);
-      }
     }
+    const abgabe = abgabeFehler(m, last, z.pos);
+    const von = m.personen[z.pos.halter]!.kuerzel;
+    if (abgabe === "unter") throw nichtMoeglich(`${von} läge unter der Toleranz.`);
+    if (abgabe === "unnoetig") throw nichtMoeglich(`Die Abgabe von ${z.pos.lg.bezeichnung} durch ${von} ist nicht nötig.`);
   }
 
   const vergeben = new Set(zuege.map((z) => z.pos.nr));
@@ -1412,7 +1424,7 @@ export function berechneAusfallFolgen(
     offenW: offen.reduce((a, p) => a + p.gewicht, 0),
     fremdW: zuege.reduce((a, z) => a + (istQualifiziert(m.rang(z.nach, z.pos)) ? 0 : z.pos.gewicht), 0),
     abwW,
-    zusatz: zuege.filter((z) => z.pos.halter !== m.ausfallNr).length,
+    zusatz,
   });
 
   const ausfall = m.personen[m.ausfallNr]!;

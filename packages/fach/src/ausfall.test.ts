@@ -508,6 +508,200 @@ describe("Ausfall durchrechnen: Regeln an der Musterschule", () => {
   });
 });
 
+describe("Ausfall durchrechnen: Folgen prüfen dieselben Regeln wie die Suche", () => {
+  const w = (lerngruppe_id: string, person_id: string) => ({ lerngruppe_id, person_id });
+  const folgen = (abzug: PlanAbzug, auswahl: ReturnType<typeof w>[], params: Partial<AusfallParams> = {}) =>
+    berechneAusfallFolgen(abzug, { ...mini, ...params }, auswahl);
+  const abgewiesen = (abzug: PlanAbzug, auswahl: ReturnType<typeof w>[], text: RegExp, params = {}) => {
+    let fehler: unknown;
+    try {
+      folgen(abzug, auswahl, params);
+    } catch (e) {
+      fehler = e;
+    }
+    expect(fehler).toMatchObject({ status: 409, code: "AUSFALL_NICHT_MOEGLICH", message: expect.stringMatching(text) });
+  };
+
+  it("Qualifikation bei direkter Übernahme: fachfremd nur, wenn es zugelassen ist", () => {
+    const abzug = ladePlanAbzugAusDb(musterDb(false).db);
+    const params = { plan_id: "2027/28-1", person_id: "P_007", gilt_ab: "2027-08-01", gilt_bis: "2028-07-31" };
+    abgewiesen(abzug, [w("LG_0629", "P_008")], /nicht qualifiziert/, params);
+    const f = folgen(abzug, [w("LG_0629", "P_008")], { ...params, fachfremd: true });
+    expect(f.moeglichkeit.wechsel[0]!.rang).toBe("fachfremd");
+    expect(f.moeglichkeit.fachfremd_ch).toBeGreaterThan(0);
+  });
+
+  it("Qualifikation beim Folgetausch: immer nötig, auch wenn fachfremd zugelassen ist", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 400, faecher: ["X"] },
+        { id: "B", soll: 400, faecher: ["X", "Y"] },
+        { id: "C", soll: 400, faecher: ["Z"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 400, halter: "A" },
+        { id: "LB", fach: "Y", std: 400, halter: "B" },
+      ],
+    );
+    abgewiesen(abzug, [w("LA", "B"), w("LB", "C")], /nicht qualifiziert/, { fachfremd: true });
+  });
+
+  it("Obergrenze: gilt in jedem Zeitabschnitt, nicht nur im Durchschnitt oder zu Beginn", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 400, faecher: ["X"] },
+        { id: "B", soll: 600, faecher: ["X"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 400, halter: "A" },
+        { id: "LB", fach: "X", std: 400, halter: "B", gilt_in: "nur 2. HJ" },
+      ],
+    );
+    abgewiesen(abzug, [w("LA", "B")], /über der Obergrenze/);
+    expect(folgen(abzug, [w("LA", "B")], { gilt_bis: HJ[0]!.bis }).moeglichkeit.offen_ch).toBe(0);
+    expect(folgen(abzug, [w("LA", "B")], { obergrenze: "blocker" }).moeglichkeit.offen_ch).toBe(0);
+  });
+
+  it("Untergrenze: niemand gibt so viel ab, dass der Saldo unter die Toleranz rutscht", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 200, faecher: ["X"] },
+        { id: "B", soll: 600, faecher: ["X", "Y"] },
+        { id: "C", soll: 600, faecher: ["Y"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 200, halter: "A" },
+        { id: "LB", fach: "Y", std: 600, halter: "B" },
+      ],
+    );
+    abgewiesen(abzug, [w("LA", "B"), w("LB", "C")], /unter der Toleranz/);
+  });
+
+  it("Schiene: neben bisherigem Unterricht und zwischen zwei ausgewählten Lerngruppen", () => {
+    const abzug = (b: string | null, zweite: string) =>
+      miniAbzug(
+        [
+          { id: "A", soll: 400, faecher: ["X"] },
+          { id: "B", soll: 900, faecher: ["X"] },
+        ],
+        [
+          { id: "L1", fach: "X", std: 200, halter: "A", schiene: "7-1" },
+          { id: "L2", fach: "X", std: 200, halter: "A", schiene: zweite },
+          { id: "LB", fach: "X", std: 200, halter: "B", schiene: b },
+        ],
+      );
+    abgewiesen(abzug("7-1", "7-2"), [w("L1", "B")], /gleichzeitig in Schiene 7-1/);
+    abgewiesen(abzug(null, "7-1"), [w("L1", "B"), w("L2", "B")], /gleichzeitig in Schiene 7-1/);
+    expect(folgen(abzug(null, "7-2"), [w("L1", "B"), w("L2", "B")]).moeglichkeit.offen_ch).toBe(0);
+  });
+
+  it("Stufe: ein vierter Schritt wird abgewiesen, ein Tausch ohne Anschluss auch", () => {
+    const faecher = ["X", "Y", "Z", "V"];
+    const ids = ["A", "B", "C", "D", "E"];
+    const abzug = miniAbzug(
+      ids.map((id, i) => ({ id, soll: 400, faecher: [faecher[i - 1], faecher[i]].filter((f) => f !== undefined) })),
+      ids.slice(0, -1).map((id, i) => ({ id: `L${i}`, fach: faecher[i]!, std: 400, halter: id })),
+    );
+    abgewiesen(abzug, [w("L0", "B"), w("L1", "C"), w("L2", "D"), w("L3", "E")], /höchstens 3 Schritte/);
+    abgewiesen(abzug, [w("L3", "E")], /zu keiner Übernahme/);
+  });
+
+  it("Vorbereitungsdienst: höchstens zehn Stunden, auch bei höherem Soll", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 400, faecher: ["X"] },
+        { id: "B", soll: 1400, faecher: ["X"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 400, halter: "A" },
+        { id: "LB", fach: "X", std: 800, halter: "B" },
+      ],
+    );
+    expect(folgen(abzug, [w("LA", "B")]).moeglichkeit.offen_ch).toBe(0);
+    abzug.personen.find((p) => p.person_id === "B")!.status = "Vorbereitungsdienst";
+    abgewiesen(abzug, [w("LA", "B")], /über der Obergrenze/, { obergrenze: "blocker" });
+  });
+
+  it("Folgetausch: nur, wenn die abgebende Person sonst über der Grenze läge", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 200, faecher: ["X"] },
+        { id: "B", soll: 800, faecher: ["X", "Y"] },
+        { id: "C", soll: 400, faecher: ["Y"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 200, halter: "A" },
+        { id: "LB", fach: "Y", std: 200, halter: "B" },
+        { id: "LB2", fach: "Y", std: 400, halter: "B" },
+      ],
+    );
+    expect(folgen(abzug, [w("LA", "B")]).moeglichkeit.offen_ch).toBe(0);
+    abgewiesen(abzug, [w("LA", "B"), w("LB", "C")], /nicht nötig/);
+  });
+
+  it("Zahl der Folgetausche: höchstens sechs", () => {
+    const schule = (std: number) =>
+      miniAbzug(
+        [
+          { id: "A", soll: std, faecher: ["X"] },
+          { id: "B", soll: 700, faecher: ["X", "Y"] },
+          { id: "C", soll: 700, faecher: ["Y"] },
+        ],
+        [
+          { id: "LA", fach: "X", std, halter: "A" },
+          ...Array.from({ length: 7 }, (_, i) => ({ id: `B${i}`, fach: "Y", std: 100, halter: "B" })),
+        ],
+      );
+    const wahl = (n: number) => [w("LA", "B"), ...Array.from({ length: n }, (_, i) => w(`B${i}`, "C"))];
+    expect(folgen(schule(700), wahl(6)).moeglichkeit.zusatzwechsel).toBe(6);
+    abgewiesen(schule(800), wahl(7), /höchstens 6/);
+  });
+
+  it("nimmt alles an, was die Suche ausgibt, auch mit Vorgaben und fachfremd, mit denselben Zahlen", () => {
+    const schulen = [
+      { abzug: ladePlanAbzugAusDb(musterDb(true).db), plan_id: "2026/27-1", gilt_ab: "2026-08-01", gilt_bis: "2027-01-31" },
+      { abzug: ladePlanAbzugAusDb(musterDb(false).db), plan_id: "2027/28-1", gilt_ab: "2027-10-01", gilt_bis: "2028-07-31" },
+    ];
+    let geprueft = 0;
+    let mitFachfremd = 0;
+    for (const { abzug, ...rest } of schulen) {
+      for (const person_id of ["P_001", "P_007", "P_014"]) {
+        for (const fachfremd of [false, true]) {
+          const params: AusfallParams = { ...rest, person_id, fachfremd, max_schritte: 30_000 };
+          const r = berechneAusfall(abzug, params);
+          const vorgaben = r.lerngruppen.flatMap((l) => [
+            ...l.direkt.slice(-1).map((k) => w(l.lerngruppe_id, k.person_id)),
+            ...l.ketten.slice(0, 1).map((k) => w(l.lerngruppe_id, k.wechsel[0]!.nach_person_id)),
+          ]);
+          const laeufe = [r, ...vorgaben.slice(0, 3).map((v) => berechneAusfall(abzug, { ...params, vorgaben: [v] }))];
+          for (const m of laeufe.flatMap((l) => l.moeglichkeiten)) {
+            const f = berechneAusfallFolgen(abzug, params, auswahlVon(m)).moeglichkeit;
+            expect({ ...f, wechsel: null, beteiligte: null }).toEqual({ ...m, wechsel: null, beteiligte: null });
+            geprueft++;
+            if (m.fachfremd_ch > 0) mitFachfremd++;
+          }
+          for (const k of r.lerngruppen.flatMap((l) => l.ketten.slice(0, 2))) berechneAusfallFolgen(abzug, params, auswahlVon(k));
+        }
+      }
+    }
+    expect(geprueft).toBeGreaterThan(60);
+    expect(mitFachfremd).toBeGreaterThan(0);
+  }, 30_000);
+
+  it("eine Vorgabe hebt die Qualifikation nicht auf", () => {
+    const abzug = ladePlanAbzugAusDb(musterDb(false).db);
+    const params: AusfallParams = {
+      plan_id: "2027/28-1",
+      person_id: "P_007",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-07-31",
+      vorgaben: [w("LG_0629", "P_008")],
+    };
+    expect(berechneAusfall(abzug, params).moeglichkeiten).toEqual([]);
+    expect(berechneAusfall(abzug, { ...params, fachfremd: true }).moeglichkeiten.length).toBeGreaterThan(0);
+  });
+});
+
 describe("Ausfall durchrechnen: Variante anlegen und übernehmen", () => {
   const uebernimm = (vollePlanung: boolean, params: AusfallParams, waehle: (r: AusfallErgebnis) => AusfallMoeglichkeit) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-ausfall-"));
