@@ -343,32 +343,31 @@ export const PortalHinPaketSchema = z.object({
 });
 export type PortalHinPaketV1 = z.infer<typeof PortalHinPaketSchema>;
 
+const WunschLoeschenSchema = z.object({
+  mutation_id: z.string().min(1).max(120),
+  person_id: z.string().min(1).max(120),
+  aktion: z.literal("loeschen"),
+  wunsch_id: z.string().min(1).max(120),
+  zeitpunkt: isoTimestampSchema,
+});
+
 export const PortalWunschMutationSchema = z.discriminatedUnion("aktion", [
-  z.object({
-    mutation_id: z.string().min(1).max(120),
-    person_id: z.string().min(1).max(120),
-    aktion: z.literal("setzen"),
-    wunsch_id: z.string().min(1).max(120),
-    zeitpunkt: isoTimestampSchema,
-    daten: PortalWunschDatenSchema,
-  }),
-  z.object({
-    mutation_id: z.string().min(1).max(120),
-    person_id: z.string().min(1).max(120),
-    aktion: z.literal("loeschen"),
-    wunsch_id: z.string().min(1).max(120),
-    zeitpunkt: isoTimestampSchema,
-  }),
+  WunschLoeschenSchema.extend({ aktion: z.literal("setzen"), daten: PortalWunschDatenSchema }),
+  WunschLoeschenSchema,
 ]);
 export type PortalWunschMutation = z.infer<typeof PortalWunschMutationSchema>;
 
+const QualifikationLoeschenSchema = z.object({
+  mutation_id: z.string().min(1).max(120),
+  person_id: z.string().min(1).max(120),
+  aktion: z.literal("loeschen"),
+  id: z.string().min(1).max(120),
+  zeitpunkt: isoTimestampSchema,
+});
+
 export const PortalQualifikationMutationSchema = z.discriminatedUnion("aktion", [
-  z.object({
-    mutation_id: z.string().min(1).max(120),
-    person_id: z.string().min(1).max(120),
+  QualifikationLoeschenSchema.extend({
     aktion: z.literal("setzen"),
-    id: z.string().min(1).max(120),
-    zeitpunkt: isoTimestampSchema,
     daten: z.object({
       qualifikation_id: z.string().min(1).max(120),
       sichtbar_fuer: WunschSichtbarkeitSchema.default("nur Schulleitung"),
@@ -376,13 +375,7 @@ export const PortalQualifikationMutationSchema = z.discriminatedUnion("aktion", 
       gueltig_bis: isoDateSchema.nullable().optional(),
     }),
   }),
-  z.object({
-    mutation_id: z.string().min(1).max(120),
-    person_id: z.string().min(1).max(120),
-    aktion: z.literal("loeschen"),
-    id: z.string().min(1).max(120),
-    zeitpunkt: isoTimestampSchema,
-  }),
+  QualifikationLoeschenSchema,
 ]);
 export type PortalQualifikationMutation = z.infer<typeof PortalQualifikationMutationSchema>;
 

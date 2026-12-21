@@ -1,4 +1,41 @@
-import type { Centihours } from "@fachwerk/schema";
+import type {
+  aufgabe,
+  bedarf,
+  besetzungsvorgang,
+  Centihours,
+  eingangsprognose,
+  einsatz,
+  fach,
+  fachrahmen,
+  fachschaftsstatus,
+  gvp_fassung,
+  import_entwurf,
+  jahrgangsgeruest,
+  kapazitaet,
+  lerngruppe,
+  person_qualifikation,
+  planstand,
+  prognoseszenario,
+  qualifikation,
+  rueckmeldung,
+  schule_einstellung,
+  schulprogrammziel,
+  stundentafel,
+  svws_berichtigung,
+  uebergangsannahme,
+  uv_fassung,
+  uv_konflikt_status,
+  variante_aenderung,
+  voraussetzung,
+  wunsch,
+  zuteilung,
+} from "@fachwerk/schema";
+
+/** Tabellenzeile ohne die Herkunftsspalten, die in Berechnungen keine Rolle spielen. */
+type Fachspalten<Zeile> = Omit<Zeile, "erfasst_quelle" | "stand">;
+
+/** Macht die genannten Spalten entbehrlich (für Abzüge und Tests, die sie nicht führen). */
+type Entbehrlich<Zeile, K extends keyof Zeile> = Omit<Zeile, K> & Partial<Pick<Zeile, K>>;
 
 export type QualifikationsRang =
   | "Lehrbefähigung"
@@ -6,34 +43,22 @@ export type QualifikationsRang =
   | "Unterrichtspraxis"
   | "fachfremd";
 
-export interface PlanstandRec {
-  plan_id: string;
-  halbjahr: string;
-  gilt_ab: string;
-  gilt_bis: string;
-  art: string;
-  basis_plan_id: string | null;
-  partner_plan_id: string | null;
-  bezeichnung: string;
-  anrechnungskontingent_ch: Centihours;
-  leitungszeit_ch: Centihours;
-  stellen_soll_ch?: Centihours;
-  version?: number;
-}
+export type PlanstandRec = Entbehrlich<
+  Omit<Fachspalten<typeof planstand.$inferSelect>, "svws_planungsabschnitt_id">,
+  "stellen_soll_ch" | "version"
+>;
 
-export interface FachRec {
-  fach_id: string;
-  kuerzel: string;
-  bezeichnung: string;
-  faechergruppe: string;
-  aktiv: boolean;
-}
+export type FachRec = Fachspalten<typeof fach.$inferSelect>;
 
-export interface PersonRec {
+/** Namensangaben, mit denen eine Person in Listen erscheint. */
+export interface PersonKurz {
   person_id: string;
   kuerzel: string;
   name: string;
   vorname: string;
+}
+
+export interface PersonRec extends PersonKurz {
   personalgruppe: string;
   dienstherr: string;
   status: string | null;
@@ -45,253 +70,63 @@ export interface PersonRec {
   ist_platzhalter: boolean;
 }
 
-export interface KapazitaetRec {
-  person_id: string;
-  plan_id: string;
-  gilt_ab: string;
-  gilt_bis: string;
-  einheit: string;
-  umfang_ch: Centihours;
-  ermaessigung_ch: Centihours;
-  abwesenheit_ch: Centihours;
-  mehrleistung_ch: Centihours;
-  einsatzstatus: string;
-  andere_schule_ch: Centihours;
-}
+export type KapazitaetRec = Omit<Fachspalten<typeof kapazitaet.$inferSelect>, "version" | "zeilenart">;
+export type QualifikationRec = Fachspalten<typeof qualifikation.$inferSelect>;
 
-export interface QualifikationRec {
-  qualifikation_id: string;
-  bezeichnung: string;
-  art: string;
-  fach_id: string | null;
-  stufe: string | null;
-}
+export type PersonQualifikationRec = Entbehrlich<
+  Omit<typeof person_qualifikation.$inferSelect, "stand">,
+  "id" | "erworben_am" | "sichtbar_fuer" | "erfasst_quelle"
+>;
 
-export interface PersonQualifikationRec {
-  id?: string;
-  person_id: string;
-  qualifikation_id: string;
-  nachweis: string;
-  erworben_am?: string | null;
-  gueltig_bis: string | null;
-  sichtbar_fuer?: string | null;
-  erfasst_quelle?: string;
-}
+export type AufgabeRec = Entbehrlich<
+  Omit<Fachspalten<typeof aufgabe.$inferSelect>, "svws_funktion_id">,
+  "aufgabenbeschreibung" | "uebergeordnete_aufgabe_id" | "fundstelle" | "asd_anrechnungsgrund" | "aktiv" | "version"
+>;
 
-export interface AufgabeRec {
-  aufgabe_id: string;
-  bezeichnung: string;
-  art: string;
-  funktionsart: string | null;
-  gvp_bereich: string | null;
-  gvp_sortierung: number | null;
-  aufgabenbeschreibung?: string | null;
-  uebergeordnete_aufgabe_id?: string | null;
-  fach_id: string | null;
-  stufe: string | null;
-  ziel_id: string | null;
-  fundstelle?: string | null;
-  besetzung_durch: string | null;
-  asd_anrechnungsgrund?: string | null;
-  fuehrende_quelle: string;
-  aktiv?: boolean;
-  version?: number;
-}
+export type VoraussetzungRec = Fachspalten<typeof voraussetzung.$inferSelect>;
 
-export interface VoraussetzungRec {
-  aufgabe_id: string;
-  qualifikation_id: string;
-  pflicht: boolean;
-}
+export type BedarfRec = Entbehrlich<
+  Fachspalten<typeof bedarf.$inferSelect>,
+  "berechnung" | "zeilenart" | "version"
+>;
 
-export interface BedarfRec {
-  aufgabe_id: string;
-  plan_id: string;
-  soll_stunden_ch: Centihours;
-  soll_personen: number | null;
-  soll_vertretung: number | null;
-  anrechnung_vorgesehen_ch: Centihours;
-  anrechnung_aus: string | null;
-  herkunft: string;
-  sicherheit: string;
-  berechnung?: string | null;
-  zeilenart?: string;
-  version?: number;
-}
+export type StundentafelRec = Fachspalten<typeof stundentafel.$inferSelect>;
+export type JahrgangsgeruestRec = Omit<Fachspalten<typeof jahrgangsgeruest.$inferSelect>, "zeilenart">;
 
-export interface StundentafelRec {
-  aufgabe_id: string;
-  jahrgang: string;
-  gueltig_ab: string;
-  wochenstunden_ch: Centihours;
-  halbjahre: string;
-}
+export type EinsatzRec = Omit<
+  Fachspalten<typeof einsatz.$inferSelect>,
+  "zeilenart" | "unterrichtsstunden_ch" | "doppelbesetzung_ch"
+>;
 
-export interface JahrgangsgeruestRec {
-  plan_id: string;
-  jahrgang: string;
-  schuelerzahl: number;
-  zuege: number | null;
-  grundlage: string;
-}
+export type LerngruppeRec = Entbehrlich<
+  Fachspalten<typeof lerngruppe.$inferSelect>,
+  "kooperationsschule" | "zeilenart" | "svws_lerngruppe_id" | "svws_kurzbez" | "klassen_kuerzel" | "version"
+>;
 
-export interface EinsatzRec {
-  einsatz_id: string;
-  person_id: string;
-  aufgabe_id: string;
-  plan_id: string;
-  anrechnungsstunden_ch: Centihours;
-  anrechnung_aus: string | null;
-  rolle: string;
-  detail: string;
-  beginnt_am: string | null;
-  endet_am: string | null;
-}
+export type ZuteilungRec = Entbehrlich<Fachspalten<typeof zuteilung.$inferSelect>, "bemerkung" | "zeilenart">;
 
-export interface LerngruppeRec {
-  lerngruppe_id: string;
-  plan_id: string;
-  aufgabe_id: string;
-  jahrgang: string;
-  bezeichnung: string;
-  kursart: string;
-  wochenstunden_ch: Centihours;
-  schuelerzahl: number | null;
-  gilt_in: string;
-  kooperation: string;
-  kooperationsschule?: string | null;
-  schiene: string | null;
-  vorgaenger_id: string | null;
-  zeilenart?: string;
-  svws_lerngruppe_id?: string | null;
-  svws_kurzbez?: string | null;
-  klassen_kuerzel?: string | null;
-  version?: number;
-}
+type WunschAngaben = "stufe" | "jahrgang" | "stunden_von_ch" | "stunden_bis_ch" | "ab_halbjahr" | "text_inhalt";
 
-export interface ZuteilungRec {
-  lerngruppe_id: string;
-  person_id: string;
-  ebene: string;
-  gilt_ab: string;
-  gilt_bis: string;
-  wochenstunden_ch: Centihours;
-  deputat_stunden_ch: Centihours;
-  doppelbesetzung: boolean;
-  bemerkung?: string | null;
-  zeilenart?: string;
-}
+export type WunschRec = Entbehrlich<
+  Omit<Fachspalten<typeof wunsch.$inferSelect>, "herkunft_paket_nr" | "herkunft_sign_fingerabdruck">,
+  WunschAngaben | "erfasst_am" | "verfaellt_am"
+>;
 
-export interface WunschRec {
-  wunsch_id: string;
-  person_id: string;
-  fach_id: string | null;
-  aufgabe_id: string | null;
-  lerngruppe_id: string | null;
-  qualifikation_id: string | null;
-  richtung: string;
-  stufe?: string | null;
-  jahrgang?: string | null;
-  stunden_von_ch?: Centihours | null;
-  stunden_bis_ch?: Centihours | null;
-  ab_halbjahr?: string | null;
-  text_inhalt?: string | null;
-  erfasst_am?: string;
-  sichtbar_fuer: string;
-  verfaellt_am?: string;
-}
+export type VarianteAenderungRec = Omit<Fachspalten<typeof variante_aenderung.$inferSelect>, "erstellt_am">;
+export type PrognoseszenarioRec = Fachspalten<typeof prognoseszenario.$inferSelect>;
+export type EingangsprognoseRec = Fachspalten<typeof eingangsprognose.$inferSelect>;
+export type UebergangsannahmeRec = Fachspalten<typeof uebergangsannahme.$inferSelect>;
 
-export interface VarianteAenderungRec {
-  aenderung_id: string;
-  variante_plan_id: string;
-  ziel_tabelle: string;
-  ziel_id: string;
-  aktion: string;
-  payload_json: string;
-}
+export type ImportEntwurfRec = Omit<
+  typeof import_entwurf.$inferSelect,
+  "paket_sha256" | "paket_json" | "antworten_json"
+>;
 
-export interface PrognoseszenarioRec {
-  szenario_id: string;
-  bezeichnung: string;
-  beschreibung: string | null;
-  ist_standard: boolean;
-  kurs_max_gk: number;
-  kurs_max_lk: number;
-}
-
-export interface EingangsprognoseRec {
-  szenario_id: string;
-  schuljahr: string;
-  zuege: number;
-  schuelerzahl: number;
-  grundlage: string;
-}
-
-export interface UebergangsannahmeRec {
-  szenario_id: string;
-  ziel_jahrgang: string;
-  verbleib_faktor: number;
-  zuzug_extern: number;
-  grundlage: string;
-}
-
-export interface ImportEntwurfRec {
-  entwurf_id: string;
-  modus: string;
-  ziel_plan_id: string;
-  status: string;
-  erstellt_am: string;
-  aktualisiert_am: string;
-}
-
-export interface SchuleEinstellungRec {
-  schulnummer: string;
-  schulname: string;
-  schulform: string;
-  geburtsdatum_abgang: boolean;
-  probezeit_hinweis: boolean;
-  selbstauskunft_aktiv: boolean;
-  gvp_anrechnung_kollegium: boolean;
-  saldo_toleranz_ch: Centihours;
-  saldo_blocker_ch: Centihours;
-  uebungsdaten_aktiv: boolean;
-  stand: string;
-}
-
-export interface FachschaftsstatusRec {
-  plan_id: string;
-  fach_id: string;
-  status: string;
-  eingereicht_am: string | null;
-  quelle_formular: string | null;
-}
-
-export interface FachrahmenRec {
-  person_id: string;
-  plan_id: string;
-  fach_id: string;
-  stufe: string;
-  stunden_soll_ch: Centihours;
-  toleranz_ch: Centihours;
-}
-
-export interface UvKonfliktStatusRec {
-  plan_id: string;
-  konflikt_key: string;
-  lerngruppe_id: string | null;
-  status: string;
-  notiz: string | null;
-  aktualisiert_am: string;
-  benutzer_kennung: string;
-}
-
-export interface UvFassungRec {
-  fassung_id: string;
-  plan_id: string;
-  bezeichnung: string;
-  erstellt_am: string;
-  abzug_json: string;
-}
+export type SchuleEinstellungRec = Omit<typeof schule_einstellung.$inferSelect, "id">;
+export type FachschaftsstatusRec = Fachspalten<typeof fachschaftsstatus.$inferSelect>;
+export type FachrahmenRec = Fachspalten<typeof fachrahmen.$inferSelect>;
+export type UvKonfliktStatusRec = typeof uv_konflikt_status.$inferSelect;
+export type UvFassungRec = typeof uv_fassung.$inferSelect;
 
 export interface VereinbarungHinweisRec {
   person_id: string;
@@ -308,64 +143,11 @@ export interface VereinbarungFristRec {
   von_beiden_bestaetigt: boolean;
 }
 
-export interface SchulprogrammzielRec {
-  ziel_id: string;
-  bezeichnung: string;
-  beschlossen_am: string | null;
-  gueltig_bis: string | null;
-}
-
-export interface BesetzungsvorgangRec {
-  vorgang_id: string;
-  aufgabe_id: string;
-  plan_id: string;
-  status: string;
-  ausschreibung_am: string | null;
-  besetzt_ab: string | null;
-  uebergabe_bis: string | null;
-  notiz: string | null;
-}
-
-export interface GvpFassungRec {
-  fassung_id: string;
-  plan_id: string;
-  versionsnummer: string;
-  stand: string;
-  erstellt_am?: string | null;
-  abzug_json: string;
-  geprueft_am: string | null;
-  benehmen_am: string | null;
-  genehmigung_am: string | null;
-  aktenzeichen: string | null;
-  bemerkung: string | null;
-}
-
-export interface SvwsBerichtigungRec {
-  berichtigung_id: string;
-  plan_id: string | null;
-  schluessel: string;
-  code: string;
-  text_inhalt: string;
-  bezug: string | null;
-  quelle: string;
-  status: string;
-  erstellt_am: string;
-  erledigt_am: string | null;
-  erledigt_von: string | null;
-  notiz: string | null;
-}
-
-export interface RueckmeldungRec {
-  rueckmeldung_id: string;
-  person_id: string;
-  bezug_typ: string;
-  bezug_id: string;
-  text_inhalt: string;
-  status: string;
-  antwort_text: string | null;
-  erstellt_am: string;
-  erledigt_am: string | null;
-}
+export type SchulprogrammzielRec = Fachspalten<typeof schulprogrammziel.$inferSelect>;
+export type BesetzungsvorgangRec = Fachspalten<typeof besetzungsvorgang.$inferSelect>;
+export type GvpFassungRec = Entbehrlich<typeof gvp_fassung.$inferSelect, "erstellt_am">;
+export type SvwsBerichtigungRec = typeof svws_berichtigung.$inferSelect;
+export type RueckmeldungRec = typeof rueckmeldung.$inferSelect;
 
 export interface PlanAbzug {
   planstaende: PlanstandRec[];
@@ -427,32 +209,29 @@ export interface FachbilanzZeile {
   ampel: "ok" | "hinweis" | "kritisch";
 }
 
-export interface KollegiumZeile {
-  person_id: string;
+/** Stunden eines Fachs, benannt mit dem Fachkürzel. */
+interface FachStunden {
   kuerzel: string;
-  name: string;
-  vorname: string;
-  personalgruppe: string;
-  status: string | null;
-  ist_platzhalter: boolean;
-  einheit: string;
-  umfang_ch: Centihours;
-  ermaessigung_ch: Centihours;
-  abwesenheit_ch: Centihours;
-  andere_schule_ch: Centihours;
-  mehrleistung_ch: Centihours;
+  stunden_ch: Centihours;
+}
+
+/** Rechnung vom Vertragsumfang bis zum Saldo. */
+interface Kopfrechnung
+  extends Pick<
+    KapazitaetRec,
+    "einheit" | "umfang_ch" | "ermaessigung_ch" | "abwesenheit_ch" | "andere_schule_ch" | "mehrleistung_ch"
+  > {
   verfuegbar_ch: Centihours;
   anrechnung_ch: Centihours;
   unterrichtssoll_ch: Centihours;
   unterricht_ist_ch: Centihours;
   doppelbesetzung_ch: Centihours;
   saldo_ch: Centihours;
+}
+
+export interface KollegiumZeile extends Omit<PersonRec, "dienstherr" | "amt">, Kopfrechnung {
   faecher: string[];
-  einsatz_je_fach: Array<{ kuerzel: string; stunden_ch: Centihours }>;
-  befristet_bis: string | null;
-  abgang_voraussichtlich: string | null;
-  abgang_art: string | null;
-  abgang_sicherheit: string | null;
+  einsatz_je_fach: FachStunden[];
   wechsel_im_halbjahr: boolean;
   wechsel_hinweis: string | null;
 }
@@ -530,70 +309,25 @@ export interface LagebildDaten {
 }
 
 export interface PersonenblattDaten {
-  person: {
-    person_id: string;
-    kuerzel: string;
-    name: string;
-    vorname: string;
-    personalgruppe: string;
-    dienstherr: string;
-    status: string | null;
-    amt: string | null;
-    befristet_bis: string | null;
-    abgang_voraussichtlich: string | null;
-    abgang_art: string | null;
-    abgang_sicherheit: string | null;
-    ist_platzhalter: boolean;
-  };
+  person: PersonRec;
   planstand: PlanstandRec;
   kapazitaeten: KapazitaetRec[];
-  kopfrechnung: {
-    einheit: string;
-    umfang_ch: Centihours;
-    ermaessigung_ch: Centihours;
-    abwesenheit_ch: Centihours;
-    andere_schule_ch: Centihours;
-    mehrleistung_ch: Centihours;
-    verfuegbar_ch: Centihours;
-    anrechnung_ch: Centihours;
-    unterrichtssoll_ch: Centihours;
-    unterricht_ist_ch: Centihours;
-    doppelbesetzung_ch: Centihours;
-    saldo_ch: Centihours;
-  } | null;
+  kopfrechnung: Kopfrechnung | null;
   wechsel_im_halbjahr: boolean;
   wechsel_hinweis: string | null;
-  unterricht: Array<{
-    lerngruppe_id: string;
-    bezeichnung: string;
-    jahrgang: string;
-    kursart: string;
-    fach_kuerzel: string;
-    fach_bezeichnung: string;
-    stufe: string;
-    wochenstunden_ch: Centihours;
-    deputat_stunden_ch: Centihours;
-    doppelbesetzung: boolean;
-    ebene: string;
-    gilt_in: string;
-    gilt_ab: string;
-    gilt_bis: string;
-    rang: QualifikationsRang;
-    wirksam_zum_beginn: boolean;
-  }>;
-  aufgaben: Array<{
-    einsatz_id: string;
-    aufgabe_id: string;
-    bezeichnung: string;
-    art: string;
-    gvp_bereich: string | null;
-    rolle: string;
-    detail: string;
-    anrechnungsstunden_ch: Centihours;
-    anrechnung_aus: string | null;
-    beginnt_am: string | null;
-    endet_am: string | null;
-  }>;
+  unterricht: Array<
+    Pick<LerngruppeRec, "lerngruppe_id" | "bezeichnung" | "jahrgang" | "kursart" | "wochenstunden_ch" | "gilt_in"> &
+      Pick<ZuteilungRec, "deputat_stunden_ch" | "doppelbesetzung" | "ebene" | "gilt_ab" | "gilt_bis"> & {
+        fach_kuerzel: string;
+        fach_bezeichnung: string;
+        stufe: string;
+        rang: QualifikationsRang;
+        wirksam_zum_beginn: boolean;
+      }
+  >;
+  aufgaben: Array<
+    Omit<EinsatzRec, "person_id" | "plan_id"> & Pick<AufgabeRec, "bezeichnung" | "art" | "gvp_bereich">
+  >;
   qualifikationen: Array<{
     qualifikation_id: string;
     bezeichnung: string;
@@ -609,7 +343,7 @@ export interface PersonenblattDaten {
     halbjahr: string;
     art: string;
     unterricht_ist_ch: Centihours;
-    einsatz_je_fach: Array<{ kuerzel: string; stunden_ch: Centihours }>;
+    einsatz_je_fach: FachStunden[];
     aufgaben: Array<{ bezeichnung: string; rolle: string; anrechnungsstunden_ch: Centihours }>;
   }>;
   selbstauskunft_aktiv?: boolean;
@@ -622,38 +356,30 @@ export interface PersonenblattDaten {
     erworben_am: string | null;
     gueltig_bis: string | null;
   }>;
-  wuensche?: Array<{
-    wunsch_id: string;
-    ziel_label: string;
-    richtung: string;
-    stufe: string | null;
-    jahrgang: string | null;
-    stunden_von_ch: Centihours | null;
-    stunden_bis_ch: Centihours | null;
-    ab_halbjahr: string | null;
-    text_inhalt: string | null;
-    erfasst_am: string | null;
-    verfaellt_am: string | null;
-    sichtbar_fuer: string;
-  }>;
+  wuensche?: Array<
+    Required<Pick<WunschRec, "wunsch_id" | "richtung" | "sichtbar_fuer" | WunschAngaben>> & {
+      ziel_label: string;
+      erfasst_am: string | null;
+      verfaellt_am: string | null;
+    }
+  >;
   rueckmeldungen?: RueckmeldungRec[];
 }
 
-export interface FachDetailPersonEinsatz {
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
-  ist_platzhalter: boolean;
-  stunden_fach_ch: Centihours;
-  stunden_sek1_ch: Centihours;
-  stunden_sek2_ch: Centihours;
+interface FachDetailPerson extends PersonKurz, Pick<PersonRec, "abgang_voraussichtlich" | "abgang_sicherheit"> {
   unterrichtssoll_ch: Centihours;
   unterricht_ist_gesamt_ch: Centihours;
   saldo_ch: Centihours;
   rang_sek1: QualifikationsRang | null;
   rang_sek2: QualifikationsRang | null;
-  andere_faecher: Array<{ kuerzel: string; stunden_ch: Centihours }>;
+  andere_faecher: FachStunden[];
+}
+
+export interface FachDetailPersonEinsatz extends FachDetailPerson {
+  ist_platzhalter: boolean;
+  stunden_fach_ch: Centihours;
+  stunden_sek1_ch: Centihours;
+  stunden_sek2_ch: Centihours;
   lerngruppen: Array<{
     lerngruppe_id: string;
     bezeichnung: string;
@@ -662,8 +388,6 @@ export interface FachDetailPersonEinsatz {
     stunden_ch: Centihours;
     rang: QualifikationsRang;
   }>;
-  abgang_voraussichtlich: string | null;
-  abgang_sicherheit: string | null;
 }
 
 export interface FachDetailDaten {
@@ -679,20 +403,7 @@ export interface FachDetailDaten {
   potenzial_sek1_ch: Centihours;
   potenzial_sek2_ch: Centihours;
   eingesetzt: FachDetailPersonEinsatz[];
-  zusaetzlich_qualifiziert: Array<{
-    person_id: string;
-    kuerzel: string;
-    name: string;
-    vorname: string;
-    rang_sek1: QualifikationsRang | null;
-    rang_sek2: QualifikationsRang | null;
-    unterrichtssoll_ch: Centihours;
-    unterricht_ist_gesamt_ch: Centihours;
-    saldo_ch: Centihours;
-    andere_faecher: Array<{ kuerzel: string; stunden_ch: Centihours }>;
-    abgang_voraussichtlich: string | null;
-    abgang_sicherheit: string | null;
-  }>;
+  zusaetzlich_qualifiziert: FachDetailPerson[];
 }
 
 export interface UvKonflikt {
