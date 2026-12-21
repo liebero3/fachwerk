@@ -20,7 +20,7 @@ import {
   holeJahrespaarLerngruppen,
   istKlassenverbandKursart,
 } from "./stufe2-uv.ts";
-import { anhaengen, legeVorabBackupAn, personName } from "./uv-helfer.ts";
+import { anhaengen, felder, legeVorabBackupAn, personName } from "./uv-helfer.ts";
 import { Fachfehler, kanonischerJahrgang } from "./validierung.ts";
 import type { EinsatzRec, LerngruppeRec, PlanAbzug, QualifikationsRang, ZuteilungRec } from "./types.ts";
 
@@ -103,17 +103,8 @@ export function erstelleUvSnapshot(
 
   // P1-19: Temporäre Freitext-Bemerkungen werden nicht dauerhaft in unveränderliche UV-Fassungen aufgenommen.
   const lerngruppen: UvFassungSnapshotZeile[] = ws.lerngruppen.map((l) => ({
-    lerngruppe_id: l.lerngruppe_id,
-    fach_id: l.fach_id,
-    fach_kuerzel: l.fach_kuerzel,
-    jahrgang: l.jahrgang,
-    bezeichnung: l.bezeichnung,
-    kursart: l.kursart,
-    ist_klassenverband: l.ist_klassenverband,
-    klassen_kuerzel: l.klassen_kuerzel,
-    svws_kurzbez: l.svws_kurzbez,
-    wochenstunden_ch: l.wochenstunden_ch,
-    gilt_in: l.gilt_in,
+    ...felder(l, "lerngruppe_id", "fach_id", "fach_kuerzel", "jahrgang", "bezeichnung", "kursart"),
+    ...felder(l, "ist_klassenverband", "klassen_kuerzel", "svws_kurzbez", "wochenstunden_ch", "gilt_in"),
     schiene: l.schiene,
     person_id: l.wirksam?.person_id ?? null,
     person_kuerzel: l.wirksam?.person_kuerzel ?? null,
@@ -259,11 +250,7 @@ export function berechneUvFassungsDiff(
     aenderungen.push({
       typ,
       bereich: lg.ist_klassenverband ? "Klassenverband" : "Kurs",
-      lerngruppe_id: lg.lerngruppe_id,
-      fach_kuerzel: lg.fach_kuerzel,
-      jahrgang: lg.jahrgang,
-      bezeichnung: lg.bezeichnung,
-      kursart: lg.kursart,
+      ...felder(lg, "lerngruppe_id", "fach_kuerzel", "jahrgang", "bezeichnung", "kursart"),
       wochenstunden_ch: lg.wochenstunden_ch,
       alt_person_kuerzel: altKrz,
       neu_person_kuerzel: neuKrz,
@@ -412,15 +399,8 @@ export function berechneFachschaftsVorlageDaten(
   const lgs = ws.lerngruppen
     .filter((l) => l.fach_id === fachId)
     .map((l) => ({
-      lerngruppe_id: l.lerngruppe_id,
-      jahrgang: l.jahrgang,
-      bezeichnung: l.bezeichnung,
-      kursart: l.kursart,
-      wochenstunden_ch: l.wochenstunden_ch,
-      gilt_in: l.gilt_in,
-      schuelerzahl: l.schuelerzahl,
-      kooperation: l.kooperation,
-      vorgaenger_kuerzel: l.vorgaenger_kuerzel,
+      ...felder(l, "lerngruppe_id", "jahrgang", "bezeichnung", "kursart", "wochenstunden_ch", "gilt_in"),
+      ...felder(l, "schuelerzahl", "kooperation", "vorgaenger_kuerzel"),
       vorbelegung_kuerzel: l.vorbelegung?.person_kuerzel ?? null,
       vorschlag_kuerzel: l.vorschlag?.person_kuerzel ?? null,
       vorschlag_bemerkung: l.vorschlag?.bemerkung ?? null,
@@ -436,11 +416,7 @@ export function berechneFachschaftsVorlageDaten(
     .map((lk) => {
       const q = lk.qualifikationen_je_fach[fachId]!;
       return {
-        person_id: lk.person_id,
-        kuerzel: lk.kuerzel,
-        name: lk.name,
-        vorname: lk.vorname,
-        ist_platzhalter: lk.ist_platzhalter,
+        ...felder(lk, "person_id", "kuerzel", "name", "vorname", "ist_platzhalter"),
         rang_sek1: q.sek1,
         rang_sek2: q.sek2,
         // P1-18: Keine Abgangsdaten (weder rechnerisch noch angekündigte Versetzungen) an Fachschaften herausgeben
@@ -626,11 +602,7 @@ export function berechneWeg1Uebergabeliste(
   const kursZeile = (l: UebergabeLg) => ({
     lerngruppe_id: l.lerngruppe_id,
     kurzbez: l.svws_kurzbez || l.bezeichnung,
-    jahrgang: l.jahrgang,
-    fach_kuerzel: l.fach_kuerzel,
-    kursart: l.kursart,
-    wochenstunden_ch: l.wochenstunden_ch,
-    gilt_in: l.gilt_in,
+    ...felder(l, "jahrgang", "fach_kuerzel", "kursart", "wochenstunden_ch", "gilt_in"),
     schiene: l.schiene ?? "",
   });
   const klassenZeile = (l: UebergabeLg) => ({
@@ -1097,6 +1069,7 @@ function leereBemerkungen(zeilen: Array<{ bemerkung?: string | null } | null>): 
   }
   return geaendert;
 }
+
 /**
  * Modus „Übergang Planung → gültig inkl. Rückkontrolle“ (UI/UX-Konzept 4.6, P0-1, P0-2, P1-16, P1-19, P2-18):
  * 1. Prüft offene Abweichungen (409 UEBERGANG_ABWEICHUNGEN_OFFEN ohne explizite Bestätigung aller offenen Schlüssel).

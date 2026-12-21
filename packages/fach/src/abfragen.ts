@@ -6,6 +6,7 @@ import {
   EBENE_ENTSCHEIDUNG,
   ebenePrio,
   ersteKapazitaetJePerson,
+  felder,
   giltImJahrespaar,
   giltLerngruppeImPlan,
   rangAusQualifikationsart,
@@ -746,18 +747,8 @@ export function berechneKollegiumListe(
     }
 
     zeilen.push({
-      person_id: p.person_id,
-      kuerzel: p.kuerzel,
-      name: p.name,
-      vorname: p.vorname,
-      personalgruppe: p.personalgruppe,
-      status: p.status,
-      ist_platzhalter: p.ist_platzhalter,
-      einheit: k.einheit,
-      umfang_ch: k.umfang_ch,
-      ermaessigung_ch: k.ermaessigung_ch,
-      abwesenheit_ch: k.abwesenheit_ch,
-      andere_schule_ch: k.andere_schule_ch,
+      ...felder(p, "person_id", "kuerzel", "name", "vorname", "personalgruppe", "status", "ist_platzhalter"),
+      ...felder(k, "einheit", "umfang_ch", "ermaessigung_ch", "abwesenheit_ch", "andere_schule_ch"),
       mehrleistung_ch: k.mehrleistung_ch,
       verfuegbar_ch: verfuegbar,
       anrechnung_ch: anr,
