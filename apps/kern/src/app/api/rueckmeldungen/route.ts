@@ -1,9 +1,6 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import { beantworteRueckmeldung, listeRueckmeldungen } from "@fachwerk/fach";
-import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
-import { requireSchulleitungApi } from "@/lib/session";
+import { leseRoute, schreibRoute } from "@/lib/api-route";
 
 export const dynamic = "force-dynamic";
 
@@ -14,47 +11,19 @@ const answerSchema = z.object({
   plan_id: z.string().min(1).max(80).nullable().optional(),
 });
 
-export async function GET(req: Request) {
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-  const { searchParams } = new URL(req.url);
-  const personId = searchParams.get("personId")?.trim() || undefined;
-  const nurOffen = searchParams.get("nurOffen") === "1";
-  const conn = getKernConnection();
-  return NextResponse.json({
-    ok: true,
-    rueckmeldungen: listeRueckmeldungen(conn, { person_id: personId, nur_offen: nurOffen }),
-  });
-}
+export const GET = leseRoute({}, ({ conn, query }) => ({
+  rueckmeldungen: listeRueckmeldungen(conn, {
+    person_id: query.get("personId")?.trim() || undefined,
+    nur_offen: query.get("nurOffen") === "1",
+  }),
+}));
 
-export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  const bodyRes = await readLimitedBody(req, 32 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
-  }
-  const parsed = answerSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Ungültige Antwort auf Rückmeldung." }, { status: 400 });
-  }
-
-  try {
-    const conn = getKernConnection();
-    const res = beantworteRueckmeldung(conn, {
-      ...parsed.data,
-      benutzer_kennung: authCheck.session.user.email,
-    });
-    return NextResponse.json(res);
-  } catch (err) {
-    return fachErrorResponse(err, "Rückmeldung konnte nicht beantwortet werden.");
-  }
-}
+export const POST = schreibRoute(
+  {
+    maxBytes: 32 * 1024,
+    schema: answerSchema,
+    schemaFehler: "Ungültige Antwort auf Rückmeldung.",
+    fehler: "Rückmeldung konnte nicht beantwortet werden.",
+  },
+  ({ conn, data, benutzer }) => beantworteRueckmeldung(conn, { ...data, benutzer_kennung: benutzer }),
+);

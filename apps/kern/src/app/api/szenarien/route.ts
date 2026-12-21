@@ -1,13 +1,10 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   istGueltigesSchuljahr,
   loeschePrognoseszenario,
   speicherePrognoseszenario,
 } from "@fachwerk/fach";
-import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
-import { requireSchulleitungApi } from "@/lib/session";
+import { ersteMeldung, schreibRoute } from "@/lib/api-route";
 
 export const dynamic = "force-dynamic";
 
@@ -46,73 +43,24 @@ const deleteSchema = z.object({
   szenario_id: z.string().min(1).max(64),
 });
 
-export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
+export const POST = schreibRoute(
+  {
+    maxBytes: 256 * 1024,
+    jsonFehler: "Ungültiges JSON.",
+    schema: szenarioSchema,
+    schemaFehler: ersteMeldung("Ungültige Szenario-Daten."),
+    fehler: "Szenario konnte nicht gespeichert werden.",
+  },
+  ({ conn, data, benutzer }) => speicherePrognoseszenario(conn, { ...data, benutzer_kennung: benutzer }),
+);
 
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  const bodyRes = await readLimitedBody(req, 256 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiges JSON." }, { status: 400 });
-  }
-
-  const parsed = szenarioSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message || "Ungültige Szenario-Daten." },
-      { status: 400 },
-    );
-  }
-
-  try {
-    const conn = getKernConnection();
-    const res = speicherePrognoseszenario(conn, {
-      ...parsed.data,
-      benutzer_kennung: authCheck.session.user.email || authCheck.session.user.name,
-    });
-    return NextResponse.json({ ok: true, ...res });
-  } catch (err) {
-    return fachErrorResponse(err, "Szenario konnte nicht gespeichert werden.");
-  }
-}
-
-export async function DELETE(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  const bodyRes = await readLimitedBody(req, 16 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiges JSON." }, { status: 400 });
-  }
-
-  const parsed = deleteSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Ungültige Szenario-ID." }, { status: 400 });
-  }
-
-  try {
-    const conn = getKernConnection();
-    loeschePrognoseszenario(conn, {
-      szenario_id: parsed.data.szenario_id,
-      benutzer_kennung: authCheck.session.user.email || authCheck.session.user.name,
-    });
-    return NextResponse.json({ ok: true });
-  } catch (err) {
-    return fachErrorResponse(err, "Szenario konnte nicht gelöscht werden.");
-  }
-}
+export const DELETE = schreibRoute(
+  {
+    maxBytes: 16 * 1024,
+    jsonFehler: "Ungültiges JSON.",
+    schema: deleteSchema,
+    schemaFehler: "Ungültige Szenario-ID.",
+    fehler: "Szenario konnte nicht gelöscht werden.",
+  },
+  ({ conn, data, benutzer }) => loeschePrognoseszenario(conn, { ...data, benutzer_kennung: benutzer }),
+);

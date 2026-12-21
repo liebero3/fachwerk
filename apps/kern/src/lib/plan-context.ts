@@ -45,48 +45,32 @@ export function loesePlanKontext(
     }
   }
 
-  if (!plan) {
-    return {
-      hauptPlaene,
-      plan: null,
-      planId: null,
-      variantenFuerPlan: [],
-      variante: null,
-      varianteId: null,
-      zuteilungenOverride: undefined,
-      kontextHinweis: hinweise.length > 0 ? hinweise.join(" ") : null,
-    };
-  }
-
+  const planId = plan?.plan_id ?? null;
   const variantenFuerPlan =
-    plan.art === "Planung"
+    plan?.art === "Planung"
       ? abzug.planstaende
-          .filter((p) => p.art === "Variante" && p.basis_plan_id === plan.plan_id)
+          .filter((p) => p.art === "Variante" && p.basis_plan_id === planId)
           .sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de"))
       : [];
 
   let variante: PlanstandRec | null = null;
-  if (requestedVarianteId) {
-    const gefVar = variantenFuerPlan.find((v) => v.plan_id === requestedVarianteId) ?? null;
-    if (gefVar) {
-      variante = gefVar;
-    } else {
+  if (plan && requestedVarianteId) {
+    variante = variantenFuerPlan.find((v) => v.plan_id === requestedVarianteId) ?? null;
+    if (!variante) {
       hinweise.push(
         `Angeforderte Variante „${requestedVarianteId}“ gilt nicht für ${plan.halbjahr} – Anzeige erfolgt für den Hauptplan.`,
       );
     }
   }
 
-  const zuteilungenOverride = variante ? wendeDeltaVarianteAn(abzug, variante.plan_id) : undefined;
-
   return {
     hauptPlaene,
     plan,
-    planId: plan.plan_id,
+    planId,
     variantenFuerPlan,
     variante,
     varianteId: variante?.plan_id ?? null,
-    zuteilungenOverride,
+    zuteilungenOverride: variante ? wendeDeltaVarianteAn(abzug, variante.plan_id) : undefined,
     kontextHinweis: hinweise.length > 0 ? hinweise.join(" ") : null,
   };
 }
