@@ -12,6 +12,16 @@ export function istFormaleQualifikation(
   return pq.erfasst_quelle !== "Selbstauskunft" && pq.nachweis !== "Selbstauskunft";
 }
 
+export function istWunschSichtbarFuerSchulleitung(sichtbarFuer: string | null | undefined): boolean {
+  return (
+    sichtbarFuer === "nur Schulleitung" ||
+    sichtbarFuer === "auch Aufgabenplanung" ||
+    sichtbarFuer === "auch die eigene Fachschaft" ||
+    sichtbarFuer === "Aufgabenplanung" ||
+    sichtbarFuer === "Fachschaft"
+  );
+}
+
 /** Liefert das aktuelle Kalenderdatum in deutscher Zeitzone (Europe/Berlin, YYYY-MM-DD). */
 export function lokalesDatumDe(date = new Date()): string {
   try {

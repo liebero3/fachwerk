@@ -21,17 +21,28 @@ import {
   type FachwerkConnection,
 } from "@fachwerk/schema";
 import { ermittleWirksameZuteilungen } from "./abfragen.ts";
+import { addMonthsIso, gruppiere, nachText, PERSON_KURZ, waehle } from "./stufe3-intern.ts";
 import {
   berechneAnrechnungsanteilCh,
   ermittleAktuellsteNachweise,
   hatEinsatzNachfolge,
   istEinsatzImPlanAktiv,
   istFormaleQualifikation,
+  istWunschSichtbarFuerSchulleitung,
   lokalesDatumDe,
   stichtagFuerPlan,
 } from "./stufe3-helfer.ts";
 import { addDaysIso, Fachfehler, istGueltigesIsoDatum } from "./validierung.ts";
-import type { AufgabeRec, BesetzungsvorgangRec, PlanAbzug } from "./types.ts";
+import type {
+  AufgabeRec,
+  BesetzungsvorgangRec,
+  GvpFassungRec,
+  PersonKurz,
+  PlanAbzug,
+  PlanstandRec,
+  SchulprogrammzielRec,
+  WunschRec,
+} from "./types.ts";
 
 export const GVP_BEREICHE = [
   "1.1 Schulleitung",
@@ -92,348 +103,223 @@ export interface RechtlichePrueflisteEintrag {
   suchmuster: string[];
 }
 
+/** Spalten der Prüfliste in der Reihenfolge von `RechtlichePrueflisteEintrag`. */
+type PrueflisteZeile = [
+  schluessel: string, bezeichnung: string,
+  fundstelle: string, besetzung_durch: string,
+  gvp_bereich: string, art: string, funktionsart: string,
+  qualifikation_entlastung_frist: string,
+  hinweis: string,
+  pflicht_kategorie: RechtlichePrueflisteEintrag["pflicht_kategorie"],
+  default_soll_personen: number, default_soll_vertretung: number, suchmuster: string[],
+];
+
+const PRUEFLISTE_ZEILEN: PrueflisteZeile[] = [
+  [
+    "RP_SCHULLEITUNG", "Schulleitung und ständige Vertretung",
+    "§§ 59, 60 SchulG", "Schulaufsicht",
+    "1.1 Schulleitung", "Funktion", "Schulleitungsmitglied",
+    "Befähigung für das Lehramt, Leitungszeit nach § 5 VO zu § 93 Abs. 2 SchulG",
+    "Gesamtverantwortung, Aufsichts- und Organisationsverantwortung.",
+    "pflicht", 2, 1, ["schulleitung", "ständige vertretung", "§ 59", "§ 60 schulg"],
+  ],
+  [
+    "RP_KLASSENLEITUNG", "Klassenleitung",
+    "§ 18 ADO, § 71 SchulG", "Schulleitung",
+    "1.3 Stufenkoordination", "Klassenleitung", "dauerhaft übertragen",
+    "Soll-Köpfe aus Jahrgangsgerüst (Züge Sek I)",
+    "Eine Aufgabe im Katalog; einzelne Klassen stehen im Feld detail.",
+    "pflicht", 1, 1, ["klassenleitung", "§ 18 ado"],
+  ],
+  [
+    "RP_FACHVORSITZ", "Vorsitz der Fachkonferenzen",
+    "§ 70 Abs. 1 SchulG", "Wahl durch Fachkonferenz",
+    "Weitere: Gremien und Wahlämter", "Funktion", "Wahlamt",
+    "Wahl für ein Schuljahr (§ 64 Abs. 2 SchulG)",
+    "Bei Wahlämtern wird nur das Wahlergebnis dokumentiert.",
+    "pflicht", 1, 1, ["fachkonferenz", "fachvorsitz", "§ 70"],
+  ],
+  [
+    "RP_LEHRERRAT", "Lehrerrat",
+    "§ 69 SchulG", "Wahl durch Lehrerkonferenz",
+    "Weitere: Gremien und Wahlämter", "Funktion", "Wahlamt",
+    "Wahl für vier Schuljahre; angemessene Entlastung vorgesehen",
+    "Beteiligungsgremium der Lehrkräfte.",
+    "pflicht", 3, 0, ["lehrerrat", "§ 69 schulg"],
+  ],
+  [
+    "RP_SV_VERBINDUNG", "Verbindungslehrkräfte der Schülervertretung",
+    "§ 74 Abs. 7 SchulG", "Wahl durch Schülerrat",
+    "Weitere: Gremien und Wahlämter", "pädagogische Sonderaufgabe", "Wahlamt",
+    "Bis zu drei Verbindungslehrkräfte, Wahl durch den Schülerrat",
+    "Wahlperioden im Blick behalten.",
+    "pflicht", 2, 0, ["verbindungslehr", "sv-", "schülervertretung", "§ 74"],
+  ],
+  [
+    "RP_SCHULKONFERENZ", "Vertretung der Lehrkräfte in der Schulkonferenz",
+    "§ 68 Abs. 4, § 66 Abs. 1 und 3 SchulG", "Wahl durch Lehrerkonferenz",
+    "Weitere: Gremien und Wahlämter", "Funktion", "Wahlamt",
+    "Zahl richtet sich nach Größe der Schulkonferenz",
+    "Wahl durch die Lehrerkonferenz.",
+    "pflicht", 6, 0, ["schulkonferenz", "§ 66"],
+  ],
+  [
+    "RP_STUFENLEITUNG_S2", "Stufenleitung / Jahrgangsstufenleitung Sek II",
+    "§ 71 Abs. 4 SchulG, § 19 ADO, § 5 Abs. 2 APO-GOSt", "Schulleitung",
+    "1.3 Stufenkoordination", "Funktion", "dauerhaft übertragen",
+    "Oberstufenberatung zusammen mit Schulleitung und Oberstufenkoordination",
+    "Ab EF 2027/28 lautet die Bezeichnung in § 5 Abs. 2 APO-GOSt „Jahrgangsstufenleitung“.",
+    "bedingt", 3, 1, ["stufenleitung", "jahrgangsstufenleitung", "beratungslehrkräfte sek ii", "apo-gost", "oberstufenberatung"],
+  ],
+  [
+    "RP_KOORDINATION_GY", "Koordination von Erprobungs-, Mittel- und Oberstufe sowie Fachbereichen",
+    "§ 35 ADO, BASS 21-02 Nr. 5 und Nr. 7", "Schulaufsicht",
+    "1.3 Stufenkoordination", "Funktion", "Funktionsstelle mit genehmigtem Aufgabenkatalog",
+    "Aufgabenkataloge von Funktionsstellen bedürfen der Genehmigung durch die obere Schulaufsicht",
+    "Jährliche Überprüfung des GVP nach BASS 21-02 Nr. 7.",
+    "pflicht", 3, 0, ["erprobungsstufe", "mittelstufe", "oberstufenkoordination", "fachbereich", "bass 21-02"],
+  ],
+  [
+    "RP_GLEICHSTELLUNG", "Ansprechpartnerin für Gleichstellungsfragen (mit Stellvertretung)",
+    "§ 15a Abs. 1 LGG, § 59 Abs. 5 SchulG", "Schulleitung",
+    "1.5 Fächerübergreifende Schwerpunkte", "Beauftragung mit Rechtspflicht", "schriftlich bestellt",
+    "Bestellung nach Anhörung der Lehrerkonferenz; mindestens eine Stellvertreterin; Fortbildung",
+    "§ 21 Abs. 7 ADO nennt noch einen überholten Bestellweg; maßgeblich ist § 15a LGG.",
+    "pflicht", 1, 1, ["gleichstellung", "15a lgg"],
+  ],
+  [
+    "RP_SICHERHEIT", "Sicherheitsbeauftragte",
+    "§ 22 SGB VII, BASS 18-21 Nr. 1", "Schulleitung",
+    "1.5 Fächerübergreifende Schwerpunkte", "Beauftragung mit Rechtspflicht", "schriftlich bestellt",
+    "Ausbildung durch Unfallversicherungsträger; Lehrerrat und SV zu beteiligen",
+    "Freistellung nur als Sollvorschrift.",
+    "pflicht", 1, 1, ["sicherheitsbeauftr", "§ 22 sgb vii", "bass 18-21"],
+  ],
+  [
+    "RP_ERSTHELFER", "Ersthelferinnen und Ersthelfer",
+    "BASS 18-24 Nr. 1.1", "Schulleitung",
+    "1.5 Fächerübergreifende Schwerpunkte", "Beauftragung mit Rechtspflicht", "schriftlich bestellt",
+    "Fortbildung alle zwei Jahre; im Einvernehmen mit Lehrerkonferenz, Beteiligung Lehrerrat",
+    "20 % ist der Kostenübernahme-Umfang der Unfallkasse, keine starre Pflichtquote.",
+    "pflicht", 4, 0, ["ersthelfer", "erste hilfe", "bass 18-24"],
+  ],
+  [
+    "RP_AUSBILDUNG", "Ausbildungsbeauftragte (Vorbereitungsdienst)",
+    "§ 15 OVP", "Schulleitung",
+    "1.5 Fächerübergreifende Schwerpunkte", "Beauftragung mit Rechtspflicht", "dauerhaft übertragen",
+    "Im Benehmen mit Lehrerkonferenz; 2 Anrechnungsstunden je LAA insgesamt (§ 13 Abs. 7 OVP)",
+    "Zweckgebundene Zuweisung ist nicht der Ausbildungsbeauftragten allein vorbehalten.",
+    "bedingt", 1, 1, ["ausbildungsbeauftr", "§ 15 ovp", "referendar", "vorbereitungsdienst"],
+  ],
+  [
+    "RP_DIGITALISIERUNG", "Digitalisierungsbeauftragte",
+    "BASS 12-21 Nr. 20", "Schulleitung",
+    "1.5 Fächerübergreifende Schwerpunkte", "Beauftragung mit Rechtspflicht", "schriftlich bestellt",
+    "Verpflichtende Qualifizierung; 1 Wochenstunde; möglichst im Einvernehmen, Beteiligung Lehrerrat",
+    "Ersetzt frühere Medienbeauftragte.",
+    "pflicht", 1, 1, ["digitalisierungsbeauftr", "bass 12-21 nr. 20"],
+  ],
+  [
+    "RP_BO", "Koordination der Beruflichen Orientierung",
+    "BASS 12-21 Nr. 1", "Schulleitung",
+    "1.5 Fächerübergreifende Schwerpunkte", "Beauftragung mit Rechtspflicht", "dauerhaft übertragen",
+    "Benehmen mit Lehrerkonferenz; Entlastung ohne feste Zahl (ab Jahrgangsstufe 8)",
+    "Gilt für allgemeinbildende Schulen ab Jg. 8.",
+    "pflicht", 1, 1, ["berufliche orientierung", "studien- und berufsorientierung", "berufsorientierung", "bass 12-21 nr. 1"],
+  ],
+  [
+    "RP_BERATUNG", "Beratungslehrkraft",
+    "§ 9 Abs. 4 ADO, BASS 12-21 Nr. 4", "Schulleitung",
+    "1.5 Fächerübergreifende Schwerpunkte", "pädagogische Sonderaufgabe", "dauerhaft übertragen",
+    "Beratungskompetenz (Fortbildung); bis zu 1 Std. je 200 SuS (max. 5 Std.), kein Anspruch",
+    "Nur wenn die Schulkonferenz einen Bedarf feststellt (Einvernehmen mit Lehrerkonferenz).",
+    "bedingt", 1, 1, ["beratungslehr", "bass 12-21 nr. 4"],
+  ],
+  [
+    "RP_KRISENTEAM", "Team für Beratung, Gewaltprävention und Krisenintervention",
+    "BASS 12-21 Nr. 4", "Schulleitung",
+    "2 Schulspezifische Schwerpunkte", "pädagogische Sonderaufgabe", "dauerhaft übertragen",
+    "Empfohlen, keine Rechtspflicht",
+    "Schulkrisenteam / Prävention.",
+    "empfohlen", 2, 0, ["krisenteam", "krisenintervention", "gewaltprävention"],
+  ],
+  [
+    "RP_GEFAHRSTOFFE", "Beauftragung für Gefahrstoffe",
+    "RISU-NRW (BASS 18-29 Nr. 5), Abschnitt I – 3.2", "Schulleitung",
+    "1.4 Büchereien/Sammlungen", "Beauftragung mit Rechtspflicht", "schriftlich bestellt",
+    "Schriftlich an nur eine fachkundige Lehrkraft mit Zustimmung; Entlastung aus Leitungszeit",
+    "Kann-Übertragung; Gesamtverantwortung bleibt bei der Schulleitung.",
+    "bedingt", 1, 0, ["gefahrstoff", "risu-nrw", "bass 18-29"],
+  ],
+  [
+    "RP_STRAHLENSCHUTZ", "Strahlenschutzbeauftragte",
+    "§§ 69, 70 StrlSchG, § 48 Abs. 1 StrlSchV, RISU-NRW", "Schulträger",
+    "1.4 Büchereien/Sammlungen", "Beauftragung mit Rechtspflicht", "schriftlich bestellt",
+    "Fachkunde Strahlenschutz; Aktualisierung spätestens alle 5 Jahre (§ 48 Abs. 1 StrlSchV)",
+    "Erforderlich, wenn radioaktive Stoffe oder Schulröntgeneinrichtungen genutzt werden.",
+    "bedingt", 1, 1, ["strahlenschutz", "strlschg"],
+  ],
+  [
+    "RP_RETTUNGSFAEHIGKEIT", "Rettungsfähigkeit für den Schwimmunterricht",
+    "BASS 20-22 Nr. 66", "Schulleitung",
+    "1.5 Fächerübergreifende Schwerpunkte", "Beauftragung mit Rechtspflicht", "schriftlich bestellt",
+    "Erneuter Nachweis spätestens alle 4 Jahre (auch für Hilfskräfte/Begleitpersonen)",
+    "Nachweis gegenüber der Schulleitung erforderlich, sofern Schwimmunterricht stattfindet.",
+    "bedingt", 2, 0, ["rettungsfähigkeit", "schwimmunterricht", "bass 20-22"],
+  ],
+  [
+    "RP_DATENSCHUTZ", "Schulische Ansprechperson Datenschutz / behördlicher DSB",
+    "§ 1 Abs. 6 VO-DV II", "Schulaufsicht",
+    "1.5 Fächerübergreifende Schwerpunkte", "Beauftragung mit Rechtspflicht", "extern/Träger",
+    "Regelmäßig behördlich benannt; nur bei schuleigener Bestellung eigene Aufgabe",
+    "Ggf. schulinterne Koordination Datenschutz.",
+    "bedingt", 1, 0, ["datenschutz", "vo-dv"],
+  ],
+  [
+    "RP_SCHUTZKONZEPT", "Schutzkonzept gegen Gewalt und sexuellen Missbrauch",
+    "§ 42 Abs. 6 SchulG", "Schulleitung",
+    "2 Schulspezifische Schwerpunkte", "pädagogische Sonderaufgabe", "dauerhaft übertragen",
+    "Pflichtaufgabe ohne eigene vorgeschriebene Funktionsbezeichnung",
+    "Zuständigkeit für Entwicklung und Fortschreibung festlegen.",
+    "pflicht", 1, 1, ["schutzkonzept", "§ 42 abs. 6"],
+  ],
+  [
+    "RP_FORTBILDUNG", "Koordination der verbindlichen Fortbildungsplanung",
+    "§ 59 Abs. 6 SchulG", "Schulleitung",
+    "1.5 Fächerübergreifende Schwerpunkte", "organisatorische Sonderaufgabe", "dauerhaft übertragen",
+    "Pflicht der Schulleitung je Schuljahr (Rolle im Fortbildungserlass erwähnt)",
+    "Kein eigener Entlastungsanspruch aus Erlass.",
+    "empfohlen", 1, 0, ["fortbildung", "§ 59 abs. 6"],
+  ],
+];
+
 /**
  * Rechtliche Prüfliste nach Hauptentwurf Abschnitt 7.7 (am Wortlaut der NRW-Vorschriften geprüft).
  * Bewusst statischer Katalog ohne eigene Datenbanktabelle.
  */
-export const RECHTLICHE_PRUEFLISTE: readonly RechtlichePrueflisteEintrag[] = [
-  {
-    schluessel: "RP_SCHULLEITUNG",
-    bezeichnung: "Schulleitung und ständige Vertretung",
-    fundstelle: "§§ 59, 60 SchulG",
-    besetzung_durch: "Schulaufsicht",
-    gvp_bereich: "1.1 Schulleitung",
-    art: "Funktion",
-    funktionsart: "Schulleitungsmitglied",
-    qualifikation_entlastung_frist: "Befähigung für das Lehramt, Leitungszeit nach § 5 VO zu § 93 Abs. 2 SchulG",
-    hinweis: "Gesamtverantwortung, Aufsichts- und Organisationsverantwortung.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 2,
-    default_soll_vertretung: 1,
-    suchmuster: ["schulleitung", "ständige vertretung", "§ 59", "§ 60 schulg"],
-  },
-  {
-    schluessel: "RP_KLASSENLEITUNG",
-    bezeichnung: "Klassenleitung",
-    fundstelle: "§ 18 ADO, § 71 SchulG",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.3 Stufenkoordination",
-    art: "Klassenleitung",
-    funktionsart: "dauerhaft übertragen",
-    qualifikation_entlastung_frist: "Soll-Köpfe aus Jahrgangsgerüst (Züge Sek I)",
-    hinweis: "Eine Aufgabe im Katalog; einzelne Klassen stehen im Feld detail.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 1,
-    default_soll_vertretung: 1,
-    suchmuster: ["klassenleitung", "§ 18 ado"],
-  },
-  {
-    schluessel: "RP_FACHVORSITZ",
-    bezeichnung: "Vorsitz der Fachkonferenzen",
-    fundstelle: "§ 70 Abs. 1 SchulG",
-    besetzung_durch: "Wahl durch Fachkonferenz",
-    gvp_bereich: "Weitere: Gremien und Wahlämter",
-    art: "Funktion",
-    funktionsart: "Wahlamt",
-    qualifikation_entlastung_frist: "Wahl für ein Schuljahr (§ 64 Abs. 2 SchulG)",
-    hinweis: "Bei Wahlämtern wird nur das Wahlergebnis dokumentiert.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 1,
-    default_soll_vertretung: 1,
-    suchmuster: ["fachkonferenz", "fachvorsitz", "§ 70"],
-  },
-  {
-    schluessel: "RP_LEHRERRAT",
-    bezeichnung: "Lehrerrat",
-    fundstelle: "§ 69 SchulG",
-    besetzung_durch: "Wahl durch Lehrerkonferenz",
-    gvp_bereich: "Weitere: Gremien und Wahlämter",
-    art: "Funktion",
-    funktionsart: "Wahlamt",
-    qualifikation_entlastung_frist: "Wahl für vier Schuljahre; angemessene Entlastung vorgesehen",
-    hinweis: "Beteiligungsgremium der Lehrkräfte.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 3,
-    default_soll_vertretung: 0,
-    suchmuster: ["lehrerrat", "§ 69 schulg"],
-  },
-  {
-    schluessel: "RP_SV_VERBINDUNG",
-    bezeichnung: "Verbindungslehrkräfte der Schülervertretung",
-    fundstelle: "§ 74 Abs. 7 SchulG",
-    besetzung_durch: "Wahl durch Schülerrat",
-    gvp_bereich: "Weitere: Gremien und Wahlämter",
-    art: "pädagogische Sonderaufgabe",
-    funktionsart: "Wahlamt",
-    qualifikation_entlastung_frist: "Bis zu drei Verbindungslehrkräfte, Wahl durch den Schülerrat",
-    hinweis: "Wahlperioden im Blick behalten.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 2,
-    default_soll_vertretung: 0,
-    suchmuster: ["verbindungslehr", "sv-", "schülervertretung", "§ 74"],
-  },
-  {
-    schluessel: "RP_SCHULKONFERENZ",
-    bezeichnung: "Vertretung der Lehrkräfte in der Schulkonferenz",
-    fundstelle: "§ 68 Abs. 4, § 66 Abs. 1 und 3 SchulG",
-    besetzung_durch: "Wahl durch Lehrerkonferenz",
-    gvp_bereich: "Weitere: Gremien und Wahlämter",
-    art: "Funktion",
-    funktionsart: "Wahlamt",
-    qualifikation_entlastung_frist: "Zahl richtet sich nach Größe der Schulkonferenz",
-    hinweis: "Wahl durch die Lehrerkonferenz.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 6,
-    default_soll_vertretung: 0,
-    suchmuster: ["schulkonferenz", "§ 66"],
-  },
-  {
-    schluessel: "RP_STUFENLEITUNG_S2",
-    bezeichnung: "Stufenleitung / Jahrgangsstufenleitung Sek II",
-    fundstelle: "§ 71 Abs. 4 SchulG, § 19 ADO, § 5 Abs. 2 APO-GOSt",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.3 Stufenkoordination",
-    art: "Funktion",
-    funktionsart: "dauerhaft übertragen",
-    qualifikation_entlastung_frist: "Oberstufenberatung zusammen mit Schulleitung und Oberstufenkoordination",
-    hinweis: "Ab EF 2027/28 lautet die Bezeichnung in § 5 Abs. 2 APO-GOSt „Jahrgangsstufenleitung“.",
-    pflicht_kategorie: "bedingt",
-    default_soll_personen: 3,
-    default_soll_vertretung: 1,
-    suchmuster: ["stufenleitung", "jahrgangsstufenleitung", "beratungslehrkräfte sek ii", "apo-gost", "oberstufenberatung"],
-  },
-  {
-    schluessel: "RP_KOORDINATION_GY",
-    bezeichnung: "Koordination von Erprobungs-, Mittel- und Oberstufe sowie Fachbereichen",
-    fundstelle: "§ 35 ADO, BASS 21-02 Nr. 5 und Nr. 7",
-    besetzung_durch: "Schulaufsicht",
-    gvp_bereich: "1.3 Stufenkoordination",
-    art: "Funktion",
-    funktionsart: "Funktionsstelle mit genehmigtem Aufgabenkatalog",
-    qualifikation_entlastung_frist: "Aufgabenkataloge von Funktionsstellen bedürfen der Genehmigung durch die obere Schulaufsicht",
-    hinweis: "Jährliche Überprüfung des GVP nach BASS 21-02 Nr. 7.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 3,
-    default_soll_vertretung: 0,
-    suchmuster: ["erprobungsstufe", "mittelstufe", "oberstufenkoordination", "fachbereich", "bass 21-02"],
-  },
-  {
-    schluessel: "RP_GLEICHSTELLUNG",
-    bezeichnung: "Ansprechpartnerin für Gleichstellungsfragen (mit Stellvertretung)",
-    fundstelle: "§ 15a Abs. 1 LGG, § 59 Abs. 5 SchulG",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.5 Fächerübergreifende Schwerpunkte",
-    art: "Beauftragung mit Rechtspflicht",
-    funktionsart: "schriftlich bestellt",
-    qualifikation_entlastung_frist: "Bestellung nach Anhörung der Lehrerkonferenz; mindestens eine Stellvertreterin; Fortbildung",
-    hinweis: "§ 21 Abs. 7 ADO nennt noch einen überholten Bestellweg; maßgeblich ist § 15a LGG.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 1,
-    default_soll_vertretung: 1,
-    suchmuster: ["gleichstellung", "15a lgg"],
-  },
-  {
-    schluessel: "RP_SICHERHEIT",
-    bezeichnung: "Sicherheitsbeauftragte",
-    fundstelle: "§ 22 SGB VII, BASS 18-21 Nr. 1",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.5 Fächerübergreifende Schwerpunkte",
-    art: "Beauftragung mit Rechtspflicht",
-    funktionsart: "schriftlich bestellt",
-    qualifikation_entlastung_frist: "Ausbildung durch Unfallversicherungsträger; Lehrerrat und SV zu beteiligen",
-    hinweis: "Freistellung nur als Sollvorschrift.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 1,
-    default_soll_vertretung: 1,
-    suchmuster: ["sicherheitsbeauftr", "§ 22 sgb vii", "bass 18-21"],
-  },
-  {
-    schluessel: "RP_ERSTHELFER",
-    bezeichnung: "Ersthelferinnen und Ersthelfer",
-    fundstelle: "BASS 18-24 Nr. 1.1",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.5 Fächerübergreifende Schwerpunkte",
-    art: "Beauftragung mit Rechtspflicht",
-    funktionsart: "schriftlich bestellt",
-    qualifikation_entlastung_frist: "Fortbildung alle zwei Jahre; im Einvernehmen mit Lehrerkonferenz, Beteiligung Lehrerrat",
-    hinweis: "20 % ist der Kostenübernahme-Umfang der Unfallkasse, keine starre Pflichtquote.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 4,
-    default_soll_vertretung: 0,
-    suchmuster: ["ersthelfer", "erste hilfe", "bass 18-24"],
-  },
-  {
-    schluessel: "RP_AUSBILDUNG",
-    bezeichnung: "Ausbildungsbeauftragte (Vorbereitungsdienst)",
-    fundstelle: "§ 15 OVP",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.5 Fächerübergreifende Schwerpunkte",
-    art: "Beauftragung mit Rechtspflicht",
-    funktionsart: "dauerhaft übertragen",
-    qualifikation_entlastung_frist: "Im Benehmen mit Lehrerkonferenz; 2 Anrechnungsstunden je LAA insgesamt (§ 13 Abs. 7 OVP)",
-    hinweis: "Zweckgebundene Zuweisung ist nicht der Ausbildungsbeauftragten allein vorbehalten.",
-    pflicht_kategorie: "bedingt",
-    default_soll_personen: 1,
-    default_soll_vertretung: 1,
-    suchmuster: ["ausbildungsbeauftr", "§ 15 ovp", "referendar", "vorbereitungsdienst"],
-  },
-  {
-    schluessel: "RP_DIGITALISIERUNG",
-    bezeichnung: "Digitalisierungsbeauftragte",
-    fundstelle: "BASS 12-21 Nr. 20",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.5 Fächerübergreifende Schwerpunkte",
-    art: "Beauftragung mit Rechtspflicht",
-    funktionsart: "schriftlich bestellt",
-    qualifikation_entlastung_frist: "Verpflichtende Qualifizierung; 1 Wochenstunde; möglichst im Einvernehmen, Beteiligung Lehrerrat",
-    hinweis: "Ersetzt frühere Medienbeauftragte.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 1,
-    default_soll_vertretung: 1,
-    suchmuster: ["digitalisierungsbeauftr", "bass 12-21 nr. 20"],
-  },
-  {
-    schluessel: "RP_BO",
-    bezeichnung: "Koordination der Beruflichen Orientierung",
-    fundstelle: "BASS 12-21 Nr. 1",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.5 Fächerübergreifende Schwerpunkte",
-    art: "Beauftragung mit Rechtspflicht",
-    funktionsart: "dauerhaft übertragen",
-    qualifikation_entlastung_frist: "Benehmen mit Lehrerkonferenz; Entlastung ohne feste Zahl (ab Jahrgangsstufe 8)",
-    hinweis: "Gilt für allgemeinbildende Schulen ab Jg. 8.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 1,
-    default_soll_vertretung: 1,
-    suchmuster: ["berufliche orientierung", "studien- und berufsorientierung", "berufsorientierung", "bass 12-21 nr. 1"],
-  },
-  {
-    schluessel: "RP_BERATUNG",
-    bezeichnung: "Beratungslehrkraft",
-    fundstelle: "§ 9 Abs. 4 ADO, BASS 12-21 Nr. 4",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.5 Fächerübergreifende Schwerpunkte",
-    art: "pädagogische Sonderaufgabe",
-    funktionsart: "dauerhaft übertragen",
-    qualifikation_entlastung_frist: "Beratungskompetenz (Fortbildung); bis zu 1 Std. je 200 SuS (max. 5 Std.), kein Anspruch",
-    hinweis: "Nur wenn die Schulkonferenz einen Bedarf feststellt (Einvernehmen mit Lehrerkonferenz).",
-    pflicht_kategorie: "bedingt",
-    default_soll_personen: 1,
-    default_soll_vertretung: 1,
-    suchmuster: ["beratungslehr", "bass 12-21 nr. 4"],
-  },
-  {
-    schluessel: "RP_KRISENTEAM",
-    bezeichnung: "Team für Beratung, Gewaltprävention und Krisenintervention",
-    fundstelle: "BASS 12-21 Nr. 4",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "2 Schulspezifische Schwerpunkte",
-    art: "pädagogische Sonderaufgabe",
-    funktionsart: "dauerhaft übertragen",
-    qualifikation_entlastung_frist: "Empfohlen, keine Rechtspflicht",
-    hinweis: "Schulkrisenteam / Prävention.",
-    pflicht_kategorie: "empfohlen",
-    default_soll_personen: 2,
-    default_soll_vertretung: 0,
-    suchmuster: ["krisenteam", "krisenintervention", "gewaltprävention"],
-  },
-  {
-    schluessel: "RP_GEFAHRSTOFFE",
-    bezeichnung: "Beauftragung für Gefahrstoffe",
-    fundstelle: "RISU-NRW (BASS 18-29 Nr. 5), Abschnitt I – 3.2",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.4 Büchereien/Sammlungen",
-    art: "Beauftragung mit Rechtspflicht",
-    funktionsart: "schriftlich bestellt",
-    qualifikation_entlastung_frist: "Schriftlich an nur eine fachkundige Lehrkraft mit Zustimmung; Entlastung aus Leitungszeit",
-    hinweis: "Kann-Übertragung; Gesamtverantwortung bleibt bei der Schulleitung.",
-    pflicht_kategorie: "bedingt",
-    default_soll_personen: 1,
-    default_soll_vertretung: 0,
-    suchmuster: ["gefahrstoff", "risu-nrw", "bass 18-29"],
-  },
-  {
-    schluessel: "RP_STRAHLENSCHUTZ",
-    bezeichnung: "Strahlenschutzbeauftragte",
-    fundstelle: "§§ 69, 70 StrlSchG, § 48 Abs. 1 StrlSchV, RISU-NRW",
-    besetzung_durch: "Schulträger",
-    gvp_bereich: "1.4 Büchereien/Sammlungen",
-    art: "Beauftragung mit Rechtspflicht",
-    funktionsart: "schriftlich bestellt",
-    qualifikation_entlastung_frist: "Fachkunde Strahlenschutz; Aktualisierung spätestens alle 5 Jahre (§ 48 Abs. 1 StrlSchV)",
-    hinweis: "Erforderlich, wenn radioaktive Stoffe oder Schulröntgeneinrichtungen genutzt werden.",
-    pflicht_kategorie: "bedingt",
-    default_soll_personen: 1,
-    default_soll_vertretung: 1,
-    suchmuster: ["strahlenschutz", "strlschg"],
-  },
-  {
-    schluessel: "RP_RETTUNGSFAEHIGKEIT",
-    bezeichnung: "Rettungsfähigkeit für den Schwimmunterricht",
-    fundstelle: "BASS 20-22 Nr. 66",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.5 Fächerübergreifende Schwerpunkte",
-    art: "Beauftragung mit Rechtspflicht",
-    funktionsart: "schriftlich bestellt",
-    qualifikation_entlastung_frist: "Erneuter Nachweis spätestens alle 4 Jahre (auch für Hilfskräfte/Begleitpersonen)",
-    hinweis: "Nachweis gegenüber der Schulleitung erforderlich, sofern Schwimmunterricht stattfindet.",
-    pflicht_kategorie: "bedingt",
-    default_soll_personen: 2,
-    default_soll_vertretung: 0,
-    suchmuster: ["rettungsfähigkeit", "schwimmunterricht", "bass 20-22"],
-  },
-  {
-    schluessel: "RP_DATENSCHUTZ",
-    bezeichnung: "Schulische Ansprechperson Datenschutz / behördlicher DSB",
-    fundstelle: "§ 1 Abs. 6 VO-DV II",
-    besetzung_durch: "Schulaufsicht",
-    gvp_bereich: "1.5 Fächerübergreifende Schwerpunkte",
-    art: "Beauftragung mit Rechtspflicht",
-    funktionsart: "extern/Träger",
-    qualifikation_entlastung_frist: "Regelmäßig behördlich benannt; nur bei schuleigener Bestellung eigene Aufgabe",
-    hinweis: "Ggf. schulinterne Koordination Datenschutz.",
-    pflicht_kategorie: "bedingt",
-    default_soll_personen: 1,
-    default_soll_vertretung: 0,
-    suchmuster: ["datenschutz", "vo-dv"],
-  },
-  {
-    schluessel: "RP_SCHUTZKONZEPT",
-    bezeichnung: "Schutzkonzept gegen Gewalt und sexuellen Missbrauch",
-    fundstelle: "§ 42 Abs. 6 SchulG",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "2 Schulspezifische Schwerpunkte",
-    art: "pädagogische Sonderaufgabe",
-    funktionsart: "dauerhaft übertragen",
-    qualifikation_entlastung_frist: "Pflichtaufgabe ohne eigene vorgeschriebene Funktionsbezeichnung",
-    hinweis: "Zuständigkeit für Entwicklung und Fortschreibung festlegen.",
-    pflicht_kategorie: "pflicht",
-    default_soll_personen: 1,
-    default_soll_vertretung: 1,
-    suchmuster: ["schutzkonzept", "§ 42 abs. 6"],
-  },
-  {
-    schluessel: "RP_FORTBILDUNG",
-    bezeichnung: "Koordination der verbindlichen Fortbildungsplanung",
-    fundstelle: "§ 59 Abs. 6 SchulG",
-    besetzung_durch: "Schulleitung",
-    gvp_bereich: "1.5 Fächerübergreifende Schwerpunkte",
-    art: "organisatorische Sonderaufgabe",
-    funktionsart: "dauerhaft übertragen",
-    qualifikation_entlastung_frist: "Pflicht der Schulleitung je Schuljahr (Rolle im Fortbildungserlass erwähnt)",
-    hinweis: "Kein eigener Entlastungsanspruch aus Erlass.",
-    pflicht_kategorie: "empfohlen",
-    default_soll_personen: 1,
-    default_soll_vertretung: 0,
-    suchmuster: ["fortbildung", "§ 59 abs. 6"],
-  },
-];
+export const RECHTLICHE_PRUEFLISTE: readonly RechtlichePrueflisteEintrag[] = PRUEFLISTE_ZEILEN.map((z) => ({
+  schluessel: z[0],
+  bezeichnung: z[1],
+  fundstelle: z[2],
+  besetzung_durch: z[3],
+  gvp_bereich: z[4],
+  art: z[5],
+  funktionsart: z[6],
+  qualifikation_entlastung_frist: z[7],
+  hinweis: z[8],
+  pflicht_kategorie: z[9],
+  default_soll_personen: z[10],
+  default_soll_vertretung: z[11],
+  suchmuster: z[12],
+}));
 
-function addMonthsIso(isoDate: string, months: number): string {
-  const d = new Date(`${isoDate}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return isoDate;
-  d.setUTCMonth(d.getUTCMonth() + months);
-  return d.toISOString().slice(0, 10);
+/** P2-e: Vergleicht nur Bezeichnung und Fundstelle, nicht den Beschreibungstext („Beratung der Schulleitung“). */
+function passtZuPruefliste(
+  eintrag: RechtlichePrueflisteEintrag,
+  a: { bezeichnung: string; fundstelle?: string | null },
+): boolean {
+  const hay = `${a.bezeichnung} ${a.fundstelle ?? ""}`.toLowerCase();
+  return eintrag.suchmuster.some((m) => hay.includes(m.toLowerCase()));
 }
 
 function normalizeBereich(bereich: string | null | undefined): string {
@@ -445,6 +331,20 @@ function bereichSortOrder(bereich: string): number {
   const idx = GVP_BEREICHE.indexOf(bereich as (typeof GVP_BEREICHE)[number]);
   return idx >= 0 ? idx : GVP_BEREICHE.length + 1;
 }
+
+/** Reihenfolge der GVP-Bereiche nach BASS 21-02 Nr. 7, unbekannte Bereiche am Ende. */
+function nachBereich<T>(a: [string, T], b: [string, T]): number {
+  return bereichSortOrder(a[0]) - bereichSortOrder(b[0]) || a[0].localeCompare(b[0], "de");
+}
+
+function nachGvpSortierung(
+  a: { gvp_sortierung: number | null; bezeichnung: string },
+  b: { gvp_sortierung: number | null; bezeichnung: string },
+): number {
+  return (a.gvp_sortierung ?? 9999) - (b.gvp_sortierung ?? 9999) || a.bezeichnung.localeCompare(b.bezeichnung, "de");
+}
+
+const istVertretungsrolle = (rolle: string): boolean => rolle.toLowerCase().includes("vertret");
 
 export function istWahlamt(besetzungDurch: string | null | undefined): boolean {
   return (besetzungDurch ?? "").toLowerCase().includes("wahl");
@@ -463,12 +363,8 @@ function assertPlanNichtAbgeschlossen(art: string, aktion: string) {
   }
 }
 
-export interface GvpTraegerItem {
+export interface GvpTraegerItem extends PersonKurz {
   einsatz_id: string;
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
   rolle: string;
   detail: string;
   anrechnungsstunden_ch: Centihours;
@@ -530,21 +426,10 @@ export interface GvpAufgabeKnoten {
     bezeichnung: string;
     pflicht: boolean;
   }>;
-  qualifizierte_reserve: Array<{
-    person_id: string;
-    kuerzel: string;
-    name: string;
-    vorname: string;
-    ruecksprache_bis: string | null;
-  }>;
-  wuensche: Array<{
-    wunsch_id: string;
-    person_id: string;
-    kuerzel: string;
-    name: string;
-    richtung: string;
-    sichtbar_fuer: string;
-  }>;
+  qualifizierte_reserve: Array<PersonKurz & { ruecksprache_bis: string | null }>;
+  wuensche: Array<
+    Omit<PersonKurz, "vorname"> & Pick<WunschRec, "wunsch_id" | "richtung" | "sichtbar_fuer">
+  >;
   besetzungsvorgang: BesetzungsvorgangRec | null;
   baldig_abgang_traeger: boolean;
 }
@@ -560,17 +445,12 @@ export interface GvpBereichGruppe {
 export interface KlassenleitungZeile {
   klasse: string;
   jahrgang: string;
-  leitungen: Array<{
-    einsatz_id: string;
-    person_id: string;
-    kuerzel: string;
-    name: string;
-    rolle: string;
-    anrechnungsstunden_ch: Centihours;
-    unterrichtet_klasse: boolean;
-    beginnt_am: string | null;
-    endet_am: string | null;
-  }>;
+  leitungen: Array<
+    Omit<PersonKurz, "vorname"> &
+      Pick<GvpTraegerItem, "einsatz_id" | "rolle" | "anrechnungsstunden_ch" | "beginnt_am" | "endet_am"> & {
+        unterrichtet_klasse: boolean;
+      }
+  >;
   hat_leitung: boolean;
   hat_stellvertretung: boolean;
   warnung: string | null;
@@ -594,21 +474,9 @@ export interface AnrechnungTopfBilanz {
   }>;
 }
 
-export interface SchulprogrammDeckungZeile {
-  ziel_id: string;
-  bezeichnung: string;
-  beschlossen_am: string | null;
-  gueltig_bis: string | null;
+export interface SchulprogrammDeckungZeile extends SchulprogrammzielRec {
   status: "gedeckt" | "teilweise" | "ungedeckt_ohne_aufgabe" | "ungedeckt_unbesetzt";
-  aufgaben: Array<{
-    aufgabe_id: string;
-    bezeichnung: string;
-    soll_personen: number | null;
-    ist_personen: number;
-    anrechnung_vorgesehen_ch: Centihours;
-    anrechnung_vergeben_ch: Centihours;
-    traeger_kuerzel: string[];
-  }>;
+  aufgaben: Array<Pick<GvpAufgabeKnoten, (typeof DECKUNG_FELDER)[number]> & { traeger_kuerzel: string[] }>;
   summe_anrechnung_vorgesehen_ch: Centihours;
   summe_anrechnung_vergeben_ch: Centihours;
 }
@@ -649,6 +517,25 @@ export interface GvpPruefHinweis {
   detail: string;
 }
 
+/** Positivliste der Aufgabenfelder, die in eine unveränderliche GVP-Fassung eingehen. */
+const FASSUNG_AUFGABE_FELDER = [
+  "aufgabe_id", "bezeichnung", "art", "funktionsart", "gvp_bereich", "gvp_sortierung", "aufgabenbeschreibung",
+  "uebergeordnete_aufgabe_id", "uebergeordnete_bezeichnung", "fundstelle", "besetzung_durch", "herkunft",
+  "soll_personen", "soll_vertretung", "anrechnung_vorgesehen_ch", "anrechnung_aus",
+] as const;
+const FASSUNG_VORGANG_FELDER = ["status", "ausschreibung_am", "besetzt_ab", "uebergabe_bis", "notiz"] as const;
+const FASSUNG_TRAEGER_FELDER = [
+  "person_id", "kuerzel", "name", "vorname", "rolle", "detail", "anrechnungsstunden_ch", "anrechnung_anteil_ch",
+  "anrechnung_aus", "beginnt_am", "endet_am", "befristet_bis", "wirksam_am_stichtag",
+] as const;
+const DECKUNG_FELDER = [
+  "aufgabe_id", "bezeichnung", "soll_personen", "ist_personen", "anrechnung_vorgesehen_ch", "anrechnung_vergeben_ch",
+] as const;
+
+type FassungTraeger = Pick<GvpTraegerItem, (typeof FASSUNG_TRAEGER_FELDER)[number]>;
+/** In älteren Fassungen fehlen Anteil und Stichtagswirkung. */
+type SpaeterErgaenzt = "anrechnung_anteil_ch" | "wirksam_am_stichtag";
+
 export interface GvpFassungAbzug {
   schema: "fachwerk-gvp-fassung.v1";
   plan_id: string;
@@ -658,51 +545,14 @@ export interface GvpFassungAbzug {
   uebungsdaten_aktiv: boolean;
   stand: string;
   versionsnummer: string;
-  toepfe: {
-    anrechnungskontingent_ch: Centihours;
-    leitungszeit_ch: Centihours;
-  };
-  aufgaben: Array<{
-    aufgabe_id: string;
-    bezeichnung: string;
-    art: string;
-    funktionsart: string | null;
-    gvp_bereich: string | null;
-    gvp_sortierung: number | null;
-    aufgabenbeschreibung: string | null;
-    uebergeordnete_aufgabe_id: string | null;
-    uebergeordnete_bezeichnung: string | null;
-    fundstelle: string | null;
-    besetzung_durch: string | null;
-    herkunft: string;
-    soll_personen: number | null;
-    soll_vertretung: number | null;
-    anrechnung_vorgesehen_ch: Centihours;
-    anrechnung_aus: string | null;
-    nn_rueckfall_text: string | null;
-    besetzungsvorgang: {
-      status: string;
-      ausschreibung_am: string | null;
-      besetzt_ab: string | null;
-      uebergabe_bis: string | null;
-      notiz: string | null;
-    } | null;
-    traeger: Array<{
-      person_id: string;
-      kuerzel: string;
-      name: string;
-      vorname: string;
-      rolle: string;
-      detail: string;
-      anrechnungsstunden_ch: Centihours;
-      anrechnung_anteil_ch?: Centihours;
-      anrechnung_aus: string | null;
-      beginnt_am: string | null;
-      endet_am: string | null;
-      befristet_bis: string | null;
-      wirksam_am_stichtag?: boolean;
-    }>;
-  }>;
+  toepfe: Pick<PlanstandRec, "anrechnungskontingent_ch" | "leitungszeit_ch">;
+  aufgaben: Array<
+    Pick<GvpAufgabeKnoten, (typeof FASSUNG_AUFGABE_FELDER)[number]> & {
+      nn_rueckfall_text: string | null;
+      besetzungsvorgang: Pick<BesetzungsvorgangRec, (typeof FASSUNG_VORGANG_FELDER)[number]> | null;
+      traeger: Array<Omit<FassungTraeger, SpaeterErgaenzt> & Partial<Pick<FassungTraeger, SpaeterErgaenzt>>>;
+    }
+  >;
 }
 
 export interface GvpFassungDiffEintrag {
@@ -714,17 +564,7 @@ export interface GvpFassungDiffEintrag {
 }
 
 export interface AufgabenGvpWorkspaceDaten {
-  plan: {
-    plan_id: string;
-    halbjahr: string;
-    art: string;
-    gilt_ab: string;
-    gilt_bis: string;
-    anrechnungskontingent_ch: Centihours;
-    leitungszeit_ch: Centihours;
-    partner_plan_id: string | null;
-    partner_gilt_ab: string | null;
-  };
+  plan: Pick<PlanstandRec, (typeof WORKSPACE_PLAN_FELDER)[number]> & { partner_gilt_ab: string | null };
   schreibgeschuetzt: boolean;
   stichtag: string;
   selbstauskunft_aktiv: boolean;
@@ -743,14 +583,7 @@ export interface AufgabenGvpWorkspaceDaten {
   bereiche: GvpBereichGruppe[];
   inaktive_aufgaben: GvpAufgabeKnoten[];
   alle_aufgaben_optionen: Array<{ aufgabe_id: string; bezeichnung: string; gvp_bereich: string | null }>;
-  personen_optionen: Array<{
-    person_id: string;
-    kuerzel: string;
-    name: string;
-    vorname: string;
-    ist_platzhalter: boolean;
-    ruecksprache_bis: string | null;
-  }>;
+  personen_optionen: Array<PersonKurz & { ist_platzhalter: boolean; ruecksprache_bis: string | null }>;
   qualifikationen_optionen: Array<{ qualifikation_id: string; bezeichnung: string; art: string }>;
   klassenleitungen: {
     aufgabe_id: string | null;
@@ -764,20 +597,13 @@ export interface AufgabenGvpWorkspaceDaten {
   fortbildungsbedarf: FortbildungsbedarfZeile[];
   pruefliste: RechtlichePrueflisteStatus[];
   vorab_pruefung: GvpPruefHinweis[];
-  fassungen: Array<{
-    fassung_id: string;
-    plan_id: string;
-    versionsnummer: string;
-    stand: string;
-    erstellt_am?: string | null;
-    geprueft_am: string | null;
-    benehmen_am: string | null;
-    genehmigung_am: string | null;
-    aktenzeichen: string | null;
-    bemerkung: string | null;
-    diff_zur_vorfassung: GvpFassungDiffEintrag[];
-  }>;
+  fassungen: Array<Omit<GvpFassungRec, "abzug_json"> & { diff_zur_vorfassung: GvpFassungDiffEintrag[] }>;
 }
+
+const NACHWEIS_FELDER = ["geprueft_am", "benehmen_am", "genehmigung_am", "aktenzeichen", "bemerkung"] as const;
+const WORKSPACE_PLAN_FELDER = [
+  "plan_id", "halbjahr", "art", "gilt_ab", "gilt_bis", "anrechnungskontingent_ch", "leitungszeit_ch", "partner_plan_id",
+] as const;
 
 function escapeRegex(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -788,7 +614,6 @@ function normalisiereUnsichtbareZeichen(text: string): string {
 }
 
 function erzeugeUmlautVarianten(term: string): string[] {
-  const res = new Set<string>([term]);
   const ascii = term
     .replace(/Ä/g, "Ae")
     .replace(/Ö/g, "Oe")
@@ -797,8 +622,7 @@ function erzeugeUmlautVarianten(term: string): string[] {
     .replace(/ö/g, "oe")
     .replace(/ü/g, "ue")
     .replace(/ß/g, "ss");
-  res.add(ascii);
-  return [...res];
+  return [...new Set([term, ascii])];
 }
 
 interface PersonenTextMuster {
@@ -864,36 +688,25 @@ function bauePersonenTextMuster(abzug: PlanAbzug, snapshot?: GvpFassungAbzug): P
     if (t.length < 2) return;
     const upper = t.toUpperCase();
     const istFachKuerzel = fachKuerzel.has(upper);
+    // P2-c: Kollision mit Fachkürzel („FRA“, „ENG“) -> nur im Personen-Klammer-/Schrägstrich-Kontext schwärzen
+    const [pre, post] = istFachKuerzel
+      ? [`(?<=[(/\\[]\\s*)`, `(?=\\s*[)/\\],;])`]
+      : [`(?<![\\p{L}\\p{N}-])`, `(?![\\p{L}\\p{N}-])`];
     for (const variant of new Set([t, upper])) {
       const key = `k::${istFachKuerzel ? "fk" : "all"}::${variant}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      if (istFachKuerzel) {
-        // P2-c: Kollision mit Fachkürzel („FRA“, „ENG“) -> nur im Personen-Klammer-/Schrägstrich-Kontext schwärzen
-        muster.push({
-          begriff: t,
-          regex: new RegExp(`(?<=[(/\\[]\\s*)${escapeRegex(variant)}(?=\\s*[)/\\],;])`, "gu"),
-        });
-      } else {
-        muster.push({
-          begriff: t,
-          regex: new RegExp(`(?<![\\p{L}\\p{N}-])${escapeRegex(variant)}(?![\\p{L}\\p{N}-])`, "gu"),
-        });
-      }
+      muster.push({ begriff: t, regex: new RegExp(`${pre}${escapeRegex(variant)}${post}`, "gu") });
     }
   };
 
   const verarbeitePerson = (name: string, vorname: string, kuerzel: string) => {
-    addName(name, name.includes("-"));
-    if (name.includes(" ") || name.includes("-")) {
-      for (const teil of name.split(/[\s-]+/)) {
-        if (teil.trim().length >= 3) addName(teil, false);
-      }
-    }
-    addName(vorname, vorname.includes("-"));
-    if (vorname.includes(" ") || vorname.includes("-")) {
-      for (const teil of vorname.split(/[\s-]+/)) {
-        if (teil.trim().length >= 3) addName(teil, false);
+    for (const n of [name, vorname]) {
+      addName(n, n.includes("-"));
+      if (n.includes(" ") || n.includes("-")) {
+        for (const teil of n.split(/[\s-]+/)) {
+          if (teil.trim().length >= 3) addName(teil, false);
+        }
       }
     }
     addKuerzel(kuerzel);
@@ -906,11 +719,7 @@ function bauePersonenTextMuster(abzug: PlanAbzug, snapshot?: GvpFassungAbzug): P
 
   // N-5: Auch Träger aus archivierten Fassungen berücksichtigen (ausgeschiedene Personen!)
   if (snapshot) {
-    for (const a of snapshot.aufgaben) {
-      for (const t of a.traeger) {
-        verarbeitePerson(t.name, t.vorname, t.kuerzel);
-      }
-    }
+    for (const t of snapshot.aufgaben.flatMap((a) => a.traeger)) verarbeitePerson(t.name, t.vorname, t.kuerzel);
   }
 
   // Längere Begriffe zuerst, damit „Müller-Schmitz“ vor „Müller“ ersetzt wird
@@ -1005,14 +814,10 @@ export function berechneAufgabenGvpWorkspace(
   const qualById = new Map(abzug.qualifikationen.map((q) => [q.qualifikation_id, q]));
   const zielById = new Map((abzug.schulprogrammziele ?? []).map((z) => [z.ziel_id, z]));
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
-  const bedarfByAufgabe = new Map(
-    abzug.bedarfe.filter((b) => b.plan_id === zielPlanId).map((b) => [b.aufgabe_id, b]),
-  );
-  const vorgangByAufgabe = new Map(
-    (abzug.besetzungsvorgaenge ?? [])
-      .filter((v) => v.plan_id === zielPlanId)
-      .map((v) => [v.aufgabe_id, v]),
-  );
+  const imPlan = (x: { plan_id: string }) => x.plan_id === zielPlanId;
+  const bedarfByAufgabe = new Map(abzug.bedarfe.filter(imPlan).map((b) => [b.aufgabe_id, b]));
+  const vorgangByAufgabe = new Map((abzug.besetzungsvorgaenge ?? []).filter(imPlan).map((v) => [v.aufgabe_id, v]));
+  const einsaetzeImPlan = abzug.einsaetze.filter(imPlan);
 
   // Aktive Personen im Planstand (für Reserve-Berechnung)
   const aktivePersonIds = new Set(
@@ -1021,29 +826,21 @@ export function berechneAufgabenGvpWorkspace(
       .map((k) => k.person_id),
   );
   // Fallback für nichtlehrendes Personal ohne Unterrichts-Kapazität, aber mit aktivem Einsatz
-  for (const e of abzug.einsaetze) {
-    if (e.plan_id === zielPlanId) aktivePersonIds.add(e.person_id);
-  }
+  for (const e of einsaetzeImPlan) aktivePersonIds.add(e.person_id);
 
   // Neutraler rücksprache_bis-Hinweis je Person (nur wenn aktiv >= heute)
   const rueckspracheByPerson = new Map<string, string>();
   for (const vh of abzug.vereinbarung_hinweise ?? []) {
     if (vh.ruecksprache_bis && vh.ruecksprache_bis >= heuteIso) {
       const prev = rueckspracheByPerson.get(vh.person_id);
-      if (!prev || vh.ruecksprache_bis > prev) {
-        rueckspracheByPerson.set(vh.person_id, vh.ruecksprache_bis);
-      }
+      if (!prev || vh.ruecksprache_bis > prev) rueckspracheByPerson.set(vh.person_id, vh.ruecksprache_bis);
     }
   }
 
   // Erfahrung (Anzahl verschiedener Halbjahre je person + aufgabe)
-  const erfahrungMap = new Map<string, Set<string>>();
-  for (const e of abzug.einsaetze) {
-    const key = `${e.person_id}::${e.aufgabe_id}`;
-    const set = erfahrungMap.get(key) ?? new Set<string>();
-    set.add(e.plan_id);
-    erfahrungMap.set(key, set);
-  }
+  const einsaetzeByPersonAufgabe = gruppiere(abzug.einsaetze, (e) => `${e.person_id}::${e.aufgabe_id}`);
+  const erfahrung = (personId: string, aufgabeId: string) =>
+    new Set(einsaetzeByPersonAufgabe.get(`${personId}::${aufgabeId}`)?.map((e) => e.plan_id)).size || 1;
 
   // Gültige FORMALE Qualifikationen je Person (ohne abgelaufene Pflichtnachweise & ohne Selbstauskunft Klasse 2, P0-1!)
   const gueltigeQualsByPerson = new Map<string, Set<string>>();
@@ -1056,16 +853,10 @@ export function berechneAufgabenGvpWorkspace(
   }
 
   // Einsätze je Aufgabe im Planstand
-  const einsaetzeByAufgabe = new Map<string, typeof abzug.einsaetze>();
-  for (const e of abzug.einsaetze) {
-    if (e.plan_id !== zielPlanId) continue;
-    const arr = einsaetzeByAufgabe.get(e.aufgabe_id) ?? [];
-    arr.push(e);
-    einsaetzeByAufgabe.set(e.aufgabe_id, arr);
-  }
+  const einsaetzeByAufgabe = gruppiere(einsaetzeImPlan, (e) => e.aufgabe_id);
 
   // Jahrgangsgerüst Sek I für Klassenleitungen-Soll (umsetzungsplan.md 4.4)
-  let geruest = abzug.jahrgangsgerueste.filter((g) => g.plan_id === zielPlanId);
+  let geruest = abzug.jahrgangsgerueste.filter(imPlan);
   if (geruest.length === 0 && plan.partner_plan_id) {
     geruest = abzug.jahrgangsgerueste.filter((g) => g.plan_id === plan.partner_plan_id);
   }
@@ -1083,39 +874,30 @@ export function berechneAufgabenGvpWorkspace(
       visited.add(curId);
       const parent = aufgabeById.get(curId);
       if (!parent) break;
-      const parentEinsaetze = (einsaetzeByAufgabe.get(parent.aufgabe_id) ?? []).filter((e) =>
-        istEinsatzImPlanAktiv(e, plan, heuteIso),
-      );
-      if (parentEinsaetze.length > 0) {
-        const kuerzel = [
-          ...new Set(
-            parentEinsaetze
-              .map((e) => personById.get(e.person_id)?.kuerzel)
-              .filter((x): x is string => Boolean(x)),
-          ),
-        ];
-        return {
-          aufgabe_id: parent.aufgabe_id,
-          bezeichnung: parent.bezeichnung,
-          traeger_text: kuerzel.join(", "),
-        };
+      const wirksam = (einsaetzeByAufgabe.get(curId) ?? []).filter((e) => istEinsatzImPlanAktiv(e, plan, heuteIso));
+      if (wirksam.length > 0) {
+        const kuerzel = new Set(wirksam.map((e) => personById.get(e.person_id)?.kuerzel).filter(Boolean));
+        return { ...waehle(parent, ["aufgabe_id", "bezeichnung"]), traeger_text: [...kuerzel].join(", ") };
       }
       curId = parent.uebergeordnete_aufgabe_id ?? null;
     }
-    if (aufg.uebergeordnete_aufgabe_id) {
-      const direct = aufgabeById.get(aufg.uebergeordnete_aufgabe_id);
-      if (direct) {
-        return {
-          aufgabe_id: direct.aufgabe_id,
-          bezeichnung: direct.bezeichnung,
-          traeger_text: "N. N. (ebenfalls unbesetzt)",
-        };
-      }
-    }
-    return null;
+    const direct = aufg.uebergeordnete_aufgabe_id ? aufgabeById.get(aufg.uebergeordnete_aufgabe_id) : undefined;
+    return direct
+      ? { ...waehle(direct, ["aufgabe_id", "bezeichnung"]), traeger_text: "N. N. (ebenfalls unbesetzt)" }
+      : null;
   };
 
+  const rollenRang = (rolle: string) => (rolle === "Leitung" ? 0 : rolle === "Stellvertretung" ? 1 : 2);
   const nichtUnterrichtAufgaben = abzug.aufgaben.filter((a) => a.art !== "Unterricht");
+
+  /** Aktive Personen (ohne Platzhalter), die alle genannten Qualifikationen gültig nachgewiesen haben. */
+  const qualifiziertePersonen = (qualIds: string[]) =>
+    abzug.personen.filter(
+      (p) =>
+        aktivePersonIds.has(p.person_id) &&
+        !p.ist_platzhalter &&
+        qualIds.every((qid) => gueltigeQualsByPerson.get(p.person_id)?.has(qid)),
+    );
 
   const knotenAlle: GvpAufgabeKnoten[] = [];
   const fortbildungsbedarf: FortbildungsbedarfZeile[] = [];
@@ -1134,26 +916,21 @@ export function berechneAufgabenGvpWorkspace(
           kuerzel: p?.kuerzel ?? e.person_id,
           name: p?.name ?? e.person_id,
           vorname: p?.vorname ?? "",
-          rolle: e.rolle,
-          detail: e.detail,
-          anrechnungsstunden_ch: e.anrechnungsstunden_ch,
+          ...waehle(e, ["rolle", "detail", "anrechnungsstunden_ch"]),
           anrechnung_anteil_ch: berechneAnrechnungsanteilCh(e, plan),
-          anrechnung_aus: e.anrechnung_aus,
-          beginnt_am: e.beginnt_am,
-          endet_am: e.endet_am,
+          ...waehle(e, ["anrechnung_aus", "beginnt_am", "endet_am"]),
           wirksam_am_stichtag: istEinsatzImPlanAktiv(e, plan, heuteIso),
           abgang_voraussichtlich: p?.abgang_voraussichtlich ?? null,
           abgang_sicherheit: p?.abgang_sicherheit ?? null,
           befristet_bis: p?.befristet_bis ?? null,
-          erfahrung_halbjahre: erfahrungMap.get(`${e.person_id}::${a.aufgabe_id}`)?.size ?? 1,
+          erfahrung_halbjahre: erfahrung(e.person_id, a.aufgabe_id),
           ruecksprache_bis: rueckspracheByPerson.get(e.person_id) ?? null,
         };
       })
       .sort(
         (x, y) =>
           Number(y.wirksam_am_stichtag) - Number(x.wirksam_am_stichtag) ||
-          (x.rolle === "Leitung" ? 0 : x.rolle === "Stellvertretung" ? 1 : 2) -
-            (y.rolle === "Leitung" ? 0 : y.rolle === "Stellvertretung" ? 1 : 2) ||
+          rollenRang(x.rolle) - rollenRang(y.rolle) ||
           x.detail.localeCompare(y.detail, "de") ||
           x.kuerzel.localeCompare(y.kuerzel, "de"),
       );
@@ -1163,7 +940,7 @@ export function berechneAufgabenGvpWorkspace(
     const uniquePersonIds = new Set(wirksameTraeger.map((t) => t.person_id));
     const istPersonen = uniquePersonIds.size;
     const istVertretung = new Set(
-      wirksameTraeger.filter((t) => t.rolle.toLowerCase().includes("vertret")).map((t) => t.person_id),
+      wirksameTraeger.filter((t) => istVertretungsrolle(t.rolle)).map((t) => t.person_id),
     ).size;
 
     const sollPersonen =
@@ -1182,24 +959,13 @@ export function berechneAufgabenGvpWorkspace(
     const pflichtQualIds = vorausList.filter((v) => v.pflicht).map((v) => v.qualifikation_id);
 
     // Qualifizierte Personen im Haus (für Reserve & Ein-Personen-Zustand 4)
-    const alleQualifiziertenPersonen =
-      pflichtQualIds.length > 0
-        ? abzug.personen.filter(
-            (p) =>
-              aktivePersonIds.has(p.person_id) &&
-              !p.ist_platzhalter &&
-              pflichtQualIds.every((qid) => gueltigeQualsByPerson.get(p.person_id)?.has(qid)),
-          )
-        : [];
+    const alleQualifiziertenPersonen = pflichtQualIds.length > 0 ? qualifiziertePersonen(pflichtQualIds) : [];
 
     const reserve = alleQualifiziertenPersonen
       .filter((p) => !uniquePersonIds.has(p.person_id))
-      .sort((x, y) => x.kuerzel.localeCompare(y.kuerzel, "de"))
+      .sort(nachText((p) => p.kuerzel))
       .map((p) => ({
-        person_id: p.person_id,
-        kuerzel: p.kuerzel,
-        name: p.name,
-        vorname: p.vorname,
+        ...waehle(p, PERSON_KURZ),
         ruecksprache_bis: rueckspracheByPerson.get(p.person_id) ?? null,
       }));
 
@@ -1210,11 +976,7 @@ export function berechneAufgabenGvpWorkspace(
             (w) =>
               w.aufgabe_id === a.aufgabe_id &&
               (!w.verfaellt_am || w.verfaellt_am >= heuteIso) &&
-              (w.sichtbar_fuer === "nur Schulleitung" ||
-                w.sichtbar_fuer === "auch Aufgabenplanung" ||
-                w.sichtbar_fuer === "auch die eigene Fachschaft" ||
-                w.sichtbar_fuer === "Aufgabenplanung" ||
-                w.sichtbar_fuer === "Fachschaft"),
+              istWunschSichtbarFuerSchulleitung(w.sichtbar_fuer),
           )
           .map((w) => {
             const p = personById.get(w.person_id);
@@ -1223,8 +985,7 @@ export function berechneAufgabenGvpWorkspace(
               person_id: w.person_id,
               kuerzel: p?.kuerzel ?? w.person_id,
               name: p?.name ?? w.person_id,
-              richtung: w.richtung,
-              sichtbar_fuer: w.sichtbar_fuer,
+              ...waehle(w, ["richtung", "sichtbar_fuer"]),
             };
           })
       : [];
@@ -1249,12 +1010,7 @@ export function berechneAufgabenGvpWorkspace(
 
     if (aktiv && pflichtQualIds.length > 0 && (alleQualifiziertenPersonen.length < 2 || (baldigAbgang && reserve.length === 0))) {
       for (const v of vorausList.filter((x) => x.pflicht)) {
-        const qualCount = abzug.personen.filter(
-          (p) =>
-            aktivePersonIds.has(p.person_id) &&
-            !p.ist_platzhalter &&
-            gueltigeQualsByPerson.get(p.person_id)?.has(v.qualifikation_id),
-        ).length;
+        const qualCount = qualifiziertePersonen([v.qualifikation_id]).length;
         fortbildungsbedarf.push({
           aufgabe_id: a.aufgabe_id,
           aufgabe_bezeichnung: a.bezeichnung,
@@ -1280,12 +1036,7 @@ export function berechneAufgabenGvpWorkspace(
     const parent = a.uebergeordnete_aufgabe_id ? aufgabeById.get(a.uebergeordnete_aufgabe_id) : undefined;
 
     knotenAlle.push({
-      aufgabe_id: a.aufgabe_id,
-      bezeichnung: a.bezeichnung,
-      art: a.art,
-      funktionsart: a.funktionsart,
-      gvp_bereich: a.gvp_bereich,
-      gvp_sortierung: a.gvp_sortierung,
+      ...waehle(a, ["aufgabe_id", "bezeichnung", "art", "funktionsart", "gvp_bereich", "gvp_sortierung"]),
       aufgabenbeschreibung: a.aufgabenbeschreibung ?? null,
       uebergeordnete_aufgabe_id: a.uebergeordnete_aufgabe_id ?? null,
       uebergeordnete_bezeichnung: parent?.bezeichnung ?? null,
@@ -1322,26 +1073,13 @@ export function berechneAufgabenGvpWorkspace(
   }
 
   const aktiveKnoten = knotenAlle.filter((k) => k.aktiv);
-  const inaktiveKnoten = knotenAlle
-    .filter((k) => !k.aktiv)
-    .sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de"));
+  const inaktiveKnoten = knotenAlle.filter((k) => !k.aktiv).sort(nachText((k) => k.bezeichnung));
 
   // Nach GVP-Bereichen gruppieren
-  const gruppeMap = new Map<string, GvpAufgabeKnoten[]>();
-  for (const k of aktiveKnoten) {
-    const bereich = normalizeBereich(k.gvp_bereich);
-    const arr = gruppeMap.get(bereich) ?? [];
-    arr.push(k);
-    gruppeMap.set(bereich, arr);
-  }
-  const bereiche: GvpBereichGruppe[] = [...gruppeMap.entries()]
-    .sort((a, b) => bereichSortOrder(a[0]) - bereichSortOrder(b[0]) || a[0].localeCompare(b[0], "de"))
+  const bereiche: GvpBereichGruppe[] = [...gruppiere(aktiveKnoten, (k) => normalizeBereich(k.gvp_bereich))]
+    .sort(nachBereich)
     .map(([bereich, list]) => {
-      const sorted = [...list].sort(
-        (a, b) =>
-          (a.gvp_sortierung ?? 9999) - (b.gvp_sortierung ?? 9999) ||
-          a.bezeichnung.localeCompare(b.bezeichnung, "de"),
-      );
+      const sorted = [...list].sort(nachGvpSortierung);
       return {
         bereich,
         aufgaben: sorted,
@@ -1379,19 +1117,13 @@ export function berechneAufgabenGvpWorkspace(
       const leitungen = klEinsaetze
         .filter((e) => e.detail === klasse)
         .map((e) => ({
-          einsatz_id: e.einsatz_id,
-          person_id: e.person_id,
-          kuerzel: e.kuerzel,
-          name: e.name,
-          rolle: e.rolle,
-          anrechnungsstunden_ch: e.anrechnungsstunden_ch,
+          ...waehle(e, ["einsatz_id", "person_id", "kuerzel", "name", "rolle", "anrechnungsstunden_ch"]),
           unterrichtet_klasse: persInKlasse.has(e.person_id),
-          beginnt_am: e.beginnt_am,
-          endet_am: e.endet_am,
+          ...waehle(e, ["beginnt_am", "endet_am"]),
         }));
-      const hatLeitung = leitungen.some((l) => !l.rolle.toLowerCase().includes("vertret"));
-      const hatStellv = leitungen.some((l) => l.rolle.toLowerCase().includes("vertret"));
-      const ohneUnterricht = leitungen.filter((l) => !l.rolle.toLowerCase().includes("vertret") && !l.unterrichtet_klasse);
+      const hatLeitung = leitungen.some((l) => !istVertretungsrolle(l.rolle));
+      const hatStellv = leitungen.some((l) => istVertretungsrolle(l.rolle));
+      const ohneUnterricht = leitungen.filter((l) => !istVertretungsrolle(l.rolle) && !l.unterrichtet_klasse);
       const warnung = !hatLeitung
         ? "Keine Klassenleitung eingetragen"
         : ohneUnterricht.length > 0 && persInKlasse.size > 0
@@ -1409,21 +1141,10 @@ export function berechneAufgabenGvpWorkspace(
 
   // Anrechnungsbilanz je Topf (Hauptentwurf Abschnitt 5)
   const topfKeys = ["Anrechnungsstunden der Schule", "Leitungszeit", "zweckgebunden", "Ohne Topf"] as const;
-  const topfBuckets = new Map<
-    string,
-    Map<
-      string,
-      {
-        aufgabe_id: string;
-        bezeichnung: string;
-        gvp_bereich: string | null;
-        vorgesehen_ch: Centihours;
-        vergeben_ch: Centihours;
-        traeger_kuerzel: Set<string>;
-      }
-    >
-  >();
-  for (const tk of topfKeys) topfBuckets.set(tk, new Map());
+  interface TopfPosition extends Omit<AnrechnungTopfBilanz["positionen"][number], "traeger_kuerzel"> {
+    traeger_kuerzel: Set<string>;
+  }
+  const topfBuckets = new Map<string, Map<string, TopfPosition>>(topfKeys.map((tk) => [tk, new Map()]));
 
   const normTopf = (t: string | null | undefined): string => {
     const v = (t ?? "").trim();
@@ -1432,36 +1153,26 @@ export function berechneAufgabenGvpWorkspace(
     return "Ohne Topf";
   };
 
+  const topfPosition = (k: GvpAufgabeKnoten, topf: string | null): TopfPosition => {
+    const bucket = topfBuckets.get(normTopf(topf))!;
+    const entry = bucket.get(k.aufgabe_id) ?? {
+      ...waehle(k, ["aufgabe_id", "bezeichnung", "gvp_bereich"]),
+      vorgesehen_ch: 0,
+      vergeben_ch: 0,
+      traeger_kuerzel: new Set<string>(),
+    };
+    bucket.set(k.aufgabe_id, entry);
+    return entry;
+  };
   for (const k of aktiveKnoten) {
     if (k.anrechnung_vorgesehen_ch > 0) {
-      const tk = normTopf(k.anrechnung_aus);
-      const bucket = topfBuckets.get(tk)!;
-      const entry = bucket.get(k.aufgabe_id) ?? {
-        aufgabe_id: k.aufgabe_id,
-        bezeichnung: k.bezeichnung,
-        gvp_bereich: k.gvp_bereich,
-        vorgesehen_ch: 0,
-        vergeben_ch: 0,
-        traeger_kuerzel: new Set<string>(),
-      };
-      entry.vorgesehen_ch += k.anrechnung_vorgesehen_ch;
-      bucket.set(k.aufgabe_id, entry);
+      topfPosition(k, k.anrechnung_aus).vorgesehen_ch += k.anrechnung_vorgesehen_ch;
     }
     for (const t of k.traeger) {
       if (t.anrechnung_anteil_ch <= 0) continue;
-      const tk = normTopf(t.anrechnung_aus ?? k.anrechnung_aus);
-      const bucket = topfBuckets.get(tk)!;
-      const entry = bucket.get(k.aufgabe_id) ?? {
-        aufgabe_id: k.aufgabe_id,
-        bezeichnung: k.bezeichnung,
-        gvp_bereich: k.gvp_bereich,
-        vorgesehen_ch: 0,
-        vergeben_ch: 0,
-        traeger_kuerzel: new Set<string>(),
-      };
+      const entry = topfPosition(k, t.anrechnung_aus ?? k.anrechnung_aus);
       entry.vergeben_ch += t.anrechnung_anteil_ch;
       entry.traeger_kuerzel.add(t.kuerzel);
-      bucket.set(k.aufgabe_id, entry);
     }
   }
 
@@ -1469,14 +1180,7 @@ export function berechneAufgabenGvpWorkspace(
     .map((topf) => {
       const bucket = topfBuckets.get(topf)!;
       const positionen = [...bucket.values()]
-        .map((p) => ({
-          aufgabe_id: p.aufgabe_id,
-          bezeichnung: p.bezeichnung,
-          gvp_bereich: p.gvp_bereich,
-          vorgesehen_ch: p.vorgesehen_ch,
-          vergeben_ch: p.vergeben_ch,
-          traeger_kuerzel: [...p.traeger_kuerzel].sort((a, b) => a.localeCompare(b, "de")),
-        }))
+        .map((p) => ({ ...p, traeger_kuerzel: [...p.traeger_kuerzel].sort((a, b) => a.localeCompare(b, "de")) }))
         .sort((a, b) => b.vergeben_ch - a.vergeben_ch || b.vorgesehen_ch - a.vorgesehen_ch || a.bezeichnung.localeCompare(b.bezeichnung, "de"));
       const vorgesehen = positionen.reduce((s, p) => s + p.vorgesehen_ch, 0);
       const vergeben = positionen.reduce((s, p) => s + p.vergeben_ch, 0);
@@ -1486,15 +1190,13 @@ export function berechneAufgabenGvpWorkspace(
           : topf === "Leitungszeit"
             ? plan.leitungszeit_ch
             : null;
-      const restVorg = budget !== null ? budget - vorgesehen : null;
-      const restVerg = budget !== null ? budget - vergeben : null;
       return {
         topf,
         budget_ch: budget,
         vorgesehen_ch: vorgesehen,
         vergeben_ch: vergeben,
-        rest_gegen_vorgesehen_ch: restVorg,
-        rest_gegen_vergeben_ch: restVerg,
+        rest_gegen_vorgesehen_ch: budget !== null ? budget - vorgesehen : null,
+        rest_gegen_vergeben_ch: budget !== null ? budget - vergeben : null,
         ueberschritten: budget !== null && (vergeben > budget || vorgesehen > budget),
         positionen,
       };
@@ -1514,18 +1216,10 @@ export function berechneAufgabenGvpWorkspace(
               ? "teilweise"
               : "gedeckt";
       return {
-        ziel_id: z.ziel_id,
-        bezeichnung: z.bezeichnung,
-        beschlossen_am: z.beschlossen_am,
-        gueltig_bis: z.gueltig_bis,
+        ...waehle(z, ["ziel_id", "bezeichnung", "beschlossen_am", "gueltig_bis"]),
         status,
         aufgaben: verknuepft.map((k) => ({
-          aufgabe_id: k.aufgabe_id,
-          bezeichnung: k.bezeichnung,
-          soll_personen: k.soll_personen,
-          ist_personen: k.ist_personen,
-          anrechnung_vorgesehen_ch: k.anrechnung_vorgesehen_ch,
-          anrechnung_vergeben_ch: k.anrechnung_vergeben_ch,
+          ...waehle(k, DECKUNG_FELDER),
           traeger_kuerzel: k.traeger.filter((t) => t.wirksam_am_stichtag).map((t) => t.kuerzel),
         })),
         summe_anrechnung_vorgesehen_ch: verknuepft.reduce((s, k) => s + k.anrechnung_vorgesehen_ch, 0),
@@ -1616,10 +1310,7 @@ export function berechneAufgabenGvpWorkspace(
 
   // Rechtliche Prüfliste abgleichen (P2-e: nur Bezeichnung + Fundstelle prüfen, nicht langen Beschreibungstext wie „Beratung der Schulleitung“)
   const pruefliste: RechtlichePrueflisteStatus[] = RECHTLICHE_PRUEFLISTE.map((eintrag) => {
-    const treffer = aktiveKnoten.filter((k) => {
-      const hay = `${k.bezeichnung} ${k.fundstelle ?? ""}`.toLowerCase();
-      return eintrag.suchmuster.some((m) => hay.includes(m.toLowerCase()));
-    });
+    const treffer = aktiveKnoten.filter((k) => passtZuPruefliste(eintrag, k));
     const status: RechtlichePrueflisteStatus["status"] =
       treffer.length === 0
         ? "fehlt"
@@ -1629,11 +1320,7 @@ export function berechneAufgabenGvpWorkspace(
     return {
       eintrag,
       status,
-      treffer_aufgaben: treffer.map((t) => ({
-        aufgabe_id: t.aufgabe_id,
-        bezeichnung: t.bezeichnung,
-        ist_personen: t.ist_personen,
-      })),
+      treffer_aufgaben: treffer.map((t) => waehle(t, ["aufgabe_id", "bezeichnung", "ist_personen"])),
     };
   });
 
@@ -1641,53 +1328,52 @@ export function berechneAufgabenGvpWorkspace(
   const personenMuster = bauePersonenTextMuster(abzug);
   const personenVerdachtMuster = bauePersonenVerdachtMuster(abzug);
   const vorabPruefung: GvpPruefHinweis[] = [];
+  const melde = (
+    code: string,
+    schwere: GvpPruefHinweis["schwere"],
+    k: GvpAufgabeKnoten | null,
+    titel: string,
+    detail: string,
+  ) => vorabPruefung.push({ code, schwere, ...(k ? { aufgabe_id: k.aufgabe_id } : {}), titel, detail });
   for (const k of aktiveKnoten) {
     if (!k.gvp_bereich) {
-      vorabPruefung.push({
-        code: "OHNE_GVP_BEREICH",
-        schwere: "warnung",
-        aufgabe_id: k.aufgabe_id,
-        titel: `Ohne GVP-Bereich: ${k.bezeichnung}`,
-        detail: "Die Aufgabe ist noch keinem Bereich nach BASS 21-02 Nr. 7 zugeordnet.",
-      });
+      melde(
+        "OHNE_GVP_BEREICH", "warnung", k,
+        `Ohne GVP-Bereich: ${k.bezeichnung}`,
+        "Die Aufgabe ist noch keinem Bereich nach BASS 21-02 Nr. 7 zugeordnet.",
+      );
     }
     if (
       (k.funktionsart?.includes("Funktionsstelle") || k.funktionsart === "Schulleitungsmitglied") &&
       !(k.aufgabenbeschreibung ?? "").trim()
     ) {
-      vorabPruefung.push({
-        code: "FUNKTIONSSTELLE_OHNE_BESCHREIBUNG",
-        schwere: "warnung",
-        aufgabe_id: k.aufgabe_id,
-        titel: `Funktionsstelle ohne Beschreibung: ${k.bezeichnung}`,
-        detail: "Für Funktionsstellen sollte eine sachliche Aufgabenbeschreibung im GVP stehen.",
-      });
+      melde(
+        "FUNKTIONSSTELLE_OHNE_BESCHREIBUNG", "warnung", k,
+        `Funktionsstelle ohne Beschreibung: ${k.bezeichnung}`,
+        "Für Funktionsstellen sollte eine sachliche Aufgabenbeschreibung im GVP stehen.",
+      );
     }
     if (k.zustaende.unbesetzt && (k.herkunft === "Rechtspflicht" || k.art === "Beauftragung mit Rechtspflicht")) {
-      vorabPruefung.push({
-        code: "PFLICHTFUNKTION_UNBESETZT",
-        schwere: "warnung",
-        aufgabe_id: k.aufgabe_id,
-        titel: `Unbesetzte Pflichtfunktion: ${k.bezeichnung}`,
-        detail: k.nn_rueckfall
+      melde(
+        "PFLICHTFUNKTION_UNBESETZT", "warnung", k,
+        `Unbesetzte Pflichtfunktion: ${k.bezeichnung}`,
+        k.nn_rueckfall
           ? `Aktuell N. N. (Rückfallzuständigkeit: ${k.nn_rueckfall.bezeichnung} – ${k.nn_rueckfall.traeger_text}).`
           : "Aktuell N. N. ohne hinterlegte Rückfallzuständigkeit.",
-      });
+      );
     }
     if (
       k.baldig_abgang_traeger &&
       k.traeger.some((t) => t.wirksam_am_stichtag && (t.rolle === "Leitung" || t.rolle === "Inhaber"))
     ) {
-      vorabPruefung.push({
-        code: "LEITUNG_BALD_ABGANG",
-        schwere: "hinweis",
-        aufgabe_id: k.aufgabe_id,
-        titel: `Baldiger Abgang in Leitungsrolle: ${k.bezeichnung}`,
-        detail: `Betroffen: ${k.traeger
+      melde(
+        "LEITUNG_BALD_ABGANG", "hinweis", k,
+        `Baldiger Abgang in Leitungsrolle: ${k.bezeichnung}`,
+        `Betroffen: ${k.traeger
           .filter((t) => t.wirksam_am_stichtag && t.abgang_voraussichtlich && t.abgang_voraussichtlich <= in18Monaten)
           .map((t) => `${t.kuerzel} (${t.abgang_voraussichtlich})`)
           .join(", ")}.`,
-      });
+      );
     }
     // P1-6 / A-1 / P2-c / P2-5: Personenbezogene Freitexte & Bindestrich-Verdacht für Ausgabe 1 melden
     const felderMitText: Array<[string, string]> = [
@@ -1702,46 +1388,39 @@ export function berechneAufgabenGvpWorkspace(
         felderMitText.find(([, txt]) => findePersonenNennungenImText(txt, personenMuster).length > 0) ??
         felderMitText[0]!;
       const vorschau = bereinigeTextFuerStrukturAusgabe(betroffenesFeld[1], personenMuster) ?? betroffenesFeld[1];
-      vorabPruefung.push({
-        code: "PERSONENDATEN_IN_FREITEXT",
-        schwere: "warnung",
-        aufgabe_id: k.aufgabe_id,
-        titel: `Name oder Kürzel im Freitext: ${k.bezeichnung}`,
-        detail: `Gefunden: ${freitextTreffer.slice(0, 4).join(", ")} (${betroffenesFeld[0]}). Vorschau Ausgabe 1: „${vorschau.slice(0, 140)}“. Bitte für sauberen Struktur-GVP sachlich formulieren.`,
-      });
+      melde(
+        "PERSONENDATEN_IN_FREITEXT", "warnung", k,
+        `Name oder Kürzel im Freitext: ${k.bezeichnung}`,
+        `Gefunden: ${freitextTreffer.slice(0, 4).join(", ")} (${betroffenesFeld[0]}). Vorschau Ausgabe 1: „${vorschau.slice(0, 140)}“. Bitte für sauberen Struktur-GVP sachlich formulieren.`,
+      );
     } else {
       const verdachtTreffer = findePersonenNennungenImText(rawFreitext, personenVerdachtMuster);
       if (verdachtTreffer.length > 0) {
-        vorabPruefung.push({
-          code: "PERSONENDATEN_VERDACHT_IN_FREITEXT",
-          schwere: "warnung",
-          aufgabe_id: k.aufgabe_id,
-          titel: `Verdacht auf Personenname (Bindestrich-Wort): ${k.bezeichnung}`,
-          detail: `Möglicher Personenname in zusammengesetztem Wort gefunden (${verdachtTreffer.slice(0, 4).join(", ")}). Zusammengesetzte Wörter werden nicht automatisch geschwärzt – bitte vor Veröffentlichung von Ausgabe 1 prüfen.`,
-        });
+        melde(
+          "PERSONENDATEN_VERDACHT_IN_FREITEXT", "warnung", k,
+          `Verdacht auf Personenname (Bindestrich-Wort): ${k.bezeichnung}`,
+          `Möglicher Personenname in zusammengesetztem Wort gefunden (${verdachtTreffer.slice(0, 4).join(", ")}). Zusammengesetzte Wörter werden nicht automatisch geschwärzt – bitte vor Veröffentlichung von Ausgabe 1 prüfen.`,
+        );
       }
     }
   }
   // P1-5: Deaktivierte Aufgaben mit noch zugeordneten Anrechnungsstunden transparent melden
   for (const k of inaktiveKnoten) {
     if (k.anrechnung_vergeben_ch > 0) {
-      vorabPruefung.push({
-        code: "INAKTIVE_AUFGABE_MIT_ANRECHNUNG",
-        schwere: "warnung",
-        aufgabe_id: k.aufgabe_id,
-        titel: `Deaktivierte Aufgabe mit Rest-Anrechnung: ${k.bezeichnung}`,
-        detail: `${(k.anrechnung_vergeben_ch / 100).toFixed(1)} Std. sind noch auf einer deaktivierten Aufgabe eingetragen (nicht in Bilanz und Soll gezählt). Bitte Einsätze prüfen oder entfernen.`,
-      });
+      melde(
+        "INAKTIVE_AUFGABE_MIT_ANRECHNUNG", "warnung", k,
+        `Deaktivierte Aufgabe mit Rest-Anrechnung: ${k.bezeichnung}`,
+        `${(k.anrechnung_vergeben_ch / 100).toFixed(1)} Std. sind noch auf einer deaktivierten Aufgabe eingetragen (nicht in Bilanz und Soll gezählt). Bitte Einsätze prüfen oder entfernen.`,
+      );
     }
   }
   for (const tb of anrechnungsbilanz) {
     if (tb.ueberschritten) {
-      vorabPruefung.push({
-        code: "ANRECHNUNGSTOPF_UEBERSCHRITTEN",
-        schwere: "warnung",
-        titel: `Topf überschritten: ${tb.topf}`,
-        detail: `Budget ${(tb.budget_ch ?? 0) / 100} Std., vorgesehen ${tb.vorgesehen_ch / 100} Std., vergeben ${tb.vergeben_ch / 100} Std.`,
-      });
+      melde(
+        "ANRECHNUNGSTOPF_UEBERSCHRITTEN", "warnung", null,
+        `Topf überschritten: ${tb.topf}`,
+        `Budget ${(tb.budget_ch ?? 0) / 100} Std., vorgesehen ${tb.vorgesehen_ch / 100} Std., vergeben ${tb.vergeben_ch / 100} Std.`,
+      );
     }
   }
 
@@ -1760,43 +1439,28 @@ export function berechneAufgabenGvpWorkspace(
       let diff: GvpFassungDiffEintrag[] = [];
       if (idx > 0) {
         try {
-          const prev = JSON.parse(alleFassungen[idx - 1]!.abzug_json) as GvpFassungAbzug;
-          const cur = JSON.parse(f.abzug_json) as GvpFassungAbzug;
-          diff = berechneGvpFassungsDiff(prev, cur);
+          diff = berechneGvpFassungsDiff(JSON.parse(alleFassungen[idx - 1]!.abzug_json), JSON.parse(f.abzug_json));
         } catch {
           diff = [];
         }
       }
       return {
-        fassung_id: f.fassung_id,
-        plan_id: f.plan_id,
-        versionsnummer: f.versionsnummer,
-        stand: f.stand,
+        ...waehle(f, ["fassung_id", "plan_id", "versionsnummer", "stand"]),
         erstellt_am: f.erstellt_am ?? null,
-        geprueft_am: f.geprueft_am,
-        benehmen_am: f.benehmen_am,
-        genehmigung_am: f.genehmigung_am,
-        aktenzeichen: f.aktenzeichen,
-        bemerkung: f.bemerkung,
+        ...waehle(f, NACHWEIS_FELDER),
         diff_zur_vorfassung: diff,
       };
     })
     .reverse();
 
+  const zaehle = (bedingung: (k: GvpAufgabeKnoten) => boolean) => aktiveKnoten.filter(bedingung).length;
   const partnerPlanObj = plan.partner_plan_id
     ? (abzug.planstaende.find((p) => p.plan_id === plan.partner_plan_id) ?? null)
     : null;
 
   return {
     plan: {
-      plan_id: plan.plan_id,
-      halbjahr: plan.halbjahr,
-      art: plan.art,
-      gilt_ab: plan.gilt_ab,
-      gilt_bis: plan.gilt_bis,
-      anrechnungskontingent_ch: plan.anrechnungskontingent_ch,
-      leitungszeit_ch: plan.leitungszeit_ch,
-      partner_plan_id: plan.partner_plan_id,
+      ...waehle(plan, WORKSPACE_PLAN_FELDER),
       partner_gilt_ab: partnerPlanObj && partnerPlanObj.gilt_ab > plan.gilt_bis ? partnerPlanObj.gilt_ab : null,
     },
     schreibgeschuetzt: plan.art === "abgeschlossen" || plan.art === "Variante",
@@ -1805,27 +1469,23 @@ export function berechneAufgabenGvpWorkspace(
     gvp_anrechnung_kollegium: gvpAnrechnungKollegium,
     zaehler: {
       gesamt_aktiv: aktiveKnoten.length,
-      unbesetzt: aktiveKnoten.filter((k) => k.zustaende.unbesetzt).length,
-      allein_besetzt: aktiveKnoten.filter((k) => k.zustaende.allein_besetzt).length,
-      ohne_vertretung: aktiveKnoten.filter((k) => k.zustaende.ohne_vertretung).length,
-      ohne_zweite_qualifizierte_person: aktiveKnoten.filter((k) => k.zustaende.ohne_zweite_qualifizierte_person).length,
-      rechtspflicht: aktiveKnoten.filter((k) => k.herkunft === "Rechtspflicht" || k.art === "Beauftragung mit Rechtspflicht").length,
-      schulprogramm: aktiveKnoten.filter((k) => k.ziel_id !== null).length,
+      unbesetzt: zaehle((k) => k.zustaende.unbesetzt),
+      allein_besetzt: zaehle((k) => k.zustaende.allein_besetzt),
+      ohne_vertretung: zaehle((k) => k.zustaende.ohne_vertretung),
+      ohne_zweite_qualifizierte_person: zaehle((k) => k.zustaende.ohne_zweite_qualifizierte_person),
+      rechtspflicht: zaehle((k) => k.herkunft === "Rechtspflicht" || k.art === "Beauftragung mit Rechtspflicht"),
+      schulprogramm: zaehle((k) => k.ziel_id !== null),
       schulprogramm_ungedeckt: schulprogramm.filter((z) => z.status === "ungedeckt_ohne_aufgabe" || z.status === "ungedeckt_unbesetzt").length,
       inaktiv: inaktiveKnoten.length,
     },
     bereiche,
     inaktive_aufgaben: inaktiveKnoten,
     alle_aufgaben_optionen: aktiveKnoten
-      .map((k) => ({ aufgabe_id: k.aufgabe_id, bezeichnung: k.bezeichnung, gvp_bereich: k.gvp_bereich }))
-      .sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de")),
+      .map((k) => waehle(k, ["aufgabe_id", "bezeichnung", "gvp_bereich"]))
+      .sort(nachText((k) => k.bezeichnung)),
     personen_optionen: abzug.personen
       .map((p) => ({
-        person_id: p.person_id,
-        kuerzel: p.kuerzel,
-        name: p.name,
-        vorname: p.vorname,
-        ist_platzhalter: p.ist_platzhalter,
+        ...waehle(p, [...PERSON_KURZ, "ist_platzhalter"]),
         ruecksprache_bis: rueckspracheByPerson.get(p.person_id) ?? null,
       }))
       .sort((a, b) => a.kuerzel.localeCompare(b.kuerzel, "de")),
@@ -1862,21 +1522,21 @@ export function berechneGvpFassungsDiff(
   const altMap = new Map(vorher.aufgaben.map((a) => [a.aufgabe_id, a]));
   const neuMap = new Map(nachher.aufgaben.map((a) => [a.aufgabe_id, a]));
   const diffs: GvpFassungDiffEintrag[] = [];
+  type Eintrag = GvpFassungAbzug["aufgaben"][number];
+  const melde = (a: Eintrag, art: GvpFassungDiffEintrag["art"], details: string[]) =>
+    diffs.push({ ...waehle(a, ["aufgabe_id", "bezeichnung", "gvp_bereich"]), art, details });
+  const traegerText = (a: Eintrag) =>
+    a.traeger
+      .map((t) => `${t.kuerzel} (${t.rolle}${t.detail ? `/${t.detail}` : ""})`)
+      .sort()
+      .join(", ");
+  const anrechnungSumme = (a: Eintrag) => a.traeger.reduce((s, t) => s + t.anrechnungsstunden_ch, 0);
 
   for (const [id, neu] of neuMap.entries()) {
     const alt = altMap.get(id);
     if (!alt) {
-      diffs.push({
-        aufgabe_id: id,
-        bezeichnung: neu.bezeichnung,
-        gvp_bereich: neu.gvp_bereich,
-        art: "neu",
-        details: [
-          `Neu aufgenommen (${neu.gvp_bereich ?? "ohne Bereich"}, Träger: ${
-            neu.traeger.map((t) => t.kuerzel).join(", ") || "N. N."
-          })`,
-        ],
-      });
+      const traeger = neu.traeger.map((t) => t.kuerzel).join(", ") || "N. N.";
+      melde(neu, "neu", [`Neu aufgenommen (${neu.gvp_bereich ?? "ohne Bereich"}, Träger: ${traeger})`]);
       continue;
     }
     const details: string[] = [];
@@ -1889,43 +1549,21 @@ export function berechneGvpFassungsDiff(
     if ((alt.aufgabenbeschreibung ?? "") !== (neu.aufgabenbeschreibung ?? "")) {
       details.push("Aufgabenbeschreibung aktualisiert");
     }
-    const altTraeger = alt.traeger
-      .map((t) => `${t.kuerzel} (${t.rolle}${t.detail ? `/${t.detail}` : ""})`)
-      .sort()
-      .join(", ");
-    const neuTraeger = neu.traeger
-      .map((t) => `${t.kuerzel} (${t.rolle}${t.detail ? `/${t.detail}` : ""})`)
-      .sort()
-      .join(", ");
+    const altTraeger = traegerText(alt);
+    const neuTraeger = traegerText(neu);
     if (altTraeger !== neuTraeger) {
       details.push(`Zuständigkeit: ${altTraeger || "N. N."} → ${neuTraeger || "N. N."}`);
     }
-    const altAnr = alt.traeger.reduce((s, t) => s + t.anrechnungsstunden_ch, 0);
-    const neuAnr = neu.traeger.reduce((s, t) => s + t.anrechnungsstunden_ch, 0);
+    const altAnr = anrechnungSumme(alt);
+    const neuAnr = anrechnungSumme(neu);
     if (altAnr !== neuAnr) {
       details.push(`Anrechnung vergeben: ${(altAnr / 100).toFixed(1)} → ${(neuAnr / 100).toFixed(1)} Std.`);
     }
-    if (details.length > 0) {
-      diffs.push({
-        aufgabe_id: id,
-        bezeichnung: neu.bezeichnung,
-        gvp_bereich: neu.gvp_bereich,
-        art: "geaendert",
-        details,
-      });
-    }
+    if (details.length > 0) melde(neu, "geaendert", details);
   }
 
   for (const [id, alt] of altMap.entries()) {
-    if (!neuMap.has(id)) {
-      diffs.push({
-        aufgabe_id: id,
-        bezeichnung: alt.bezeichnung,
-        gvp_bereich: alt.gvp_bereich,
-        art: "entfallen",
-        details: ["Aufgabe nicht mehr aktiv im GVP"],
-      });
-    }
+    if (!neuMap.has(id)) melde(alt, "entfallen", ["Aufgabe nicht mehr aktiv im GVP"]);
   }
 
   return diffs.sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de"));
@@ -1943,7 +1581,6 @@ export function baueGvpFassungAbzug(
     throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
   }
   const einstellung = abzug.schule_einstellung;
-  const alleAufgaben = ws.bereiche.flatMap((b) => b.aufgaben);
   return {
     schema: "fachwerk-gvp-fassung.v1",
     plan_id: ws.plan.plan_id,
@@ -1953,53 +1590,15 @@ export function baueGvpFassungAbzug(
     uebungsdaten_aktiv: Boolean(einstellung?.uebungsdaten_aktiv),
     stand: standIso,
     versionsnummer,
-    toepfe: {
-      anrechnungskontingent_ch: ws.plan.anrechnungskontingent_ch,
-      leitungszeit_ch: ws.plan.leitungszeit_ch,
-    },
-    aufgaben: alleAufgaben.map((k) => ({
-      aufgabe_id: k.aufgabe_id,
-      bezeichnung: k.bezeichnung,
-      art: k.art,
-      funktionsart: k.funktionsart,
-      gvp_bereich: k.gvp_bereich,
-      gvp_sortierung: k.gvp_sortierung,
-      aufgabenbeschreibung: k.aufgabenbeschreibung,
-      uebergeordnete_aufgabe_id: k.uebergeordnete_aufgabe_id,
-      uebergeordnete_bezeichnung: k.uebergeordnete_bezeichnung,
-      fundstelle: k.fundstelle,
-      besetzung_durch: k.besetzung_durch,
-      herkunft: k.herkunft,
-      soll_personen: k.soll_personen,
-      soll_vertretung: k.soll_vertretung,
-      anrechnung_vorgesehen_ch: k.anrechnung_vorgesehen_ch,
-      anrechnung_aus: k.anrechnung_aus,
-      nn_rueckfall_text: k.nn_rueckfall ? `${k.nn_rueckfall.bezeichnung} (${k.nn_rueckfall.traeger_text})` : null,
-      besetzungsvorgang: k.besetzungsvorgang
-        ? {
-            status: k.besetzungsvorgang.status,
-            ausschreibung_am: k.besetzungsvorgang.ausschreibung_am,
-            besetzt_ab: k.besetzungsvorgang.besetzt_ab,
-            uebergabe_bis: k.besetzungsvorgang.uebergabe_bis,
-            notiz: k.besetzungsvorgang.notiz,
-          }
-        : null,
-      traeger: k.traeger.map((t) => ({
-        person_id: t.person_id,
-        kuerzel: t.kuerzel,
-        name: t.name,
-        vorname: t.vorname,
-        rolle: t.rolle,
-        detail: t.detail,
-        anrechnungsstunden_ch: t.anrechnungsstunden_ch,
-        anrechnung_anteil_ch: t.anrechnung_anteil_ch,
-        anrechnung_aus: t.anrechnung_aus,
-        beginnt_am: t.beginnt_am,
-        endet_am: t.endet_am,
-        befristet_bis: t.befristet_bis,
-        wirksam_am_stichtag: t.wirksam_am_stichtag,
+    toepfe: waehle(ws.plan, ["anrechnungskontingent_ch", "leitungszeit_ch"]),
+    aufgaben: ws.bereiche
+      .flatMap((b) => b.aufgaben)
+      .map((k) => ({
+        ...waehle(k, FASSUNG_AUFGABE_FELDER),
+        nn_rueckfall_text: k.nn_rueckfall ? `${k.nn_rueckfall.bezeichnung} (${k.nn_rueckfall.traeger_text})` : null,
+        besetzungsvorgang: k.besetzungsvorgang ? waehle(k.besetzungsvorgang, FASSUNG_VORGANG_FELDER) : null,
+        traeger: k.traeger.map((t) => waehle(t, FASSUNG_TRAEGER_FELDER)),
       })),
-    })),
   };
 }
 

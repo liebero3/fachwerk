@@ -48,16 +48,6 @@ import { berechnePersonenblatt } from "./stufe1a.ts";
 import { istFormaleQualifikation, lokalesDatumDe } from "./stufe3-helfer.ts";
 import { Fachfehler, istGueltigesIsoDatum } from "./validierung.ts";
 
-export function istWunschSichtbarFuerSchulleitung(sichtbarFuer: string | null | undefined): boolean {
-  return (
-    sichtbarFuer === "nur Schulleitung" ||
-    sichtbarFuer === "auch Aufgabenplanung" ||
-    sichtbarFuer === "auch die eigene Fachschaft" ||
-    sichtbarFuer === "Aufgabenplanung" ||
-    sichtbarFuer === "Fachschaft"
-  );
-}
-
 export function normalisiereWunschSichtbarkeit(raw: string | null | undefined): WunschSichtbarkeit {
   if (raw === "auch Aufgabenplanung" || raw === "Aufgabenplanung") return "auch Aufgabenplanung";
   if (raw === "auch die eigene Fachschaft" || raw === "Fachschaft") return "auch die eigene Fachschaft";

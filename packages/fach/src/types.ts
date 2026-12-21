@@ -29,11 +29,15 @@ export interface FachRec {
   aktiv: boolean;
 }
 
-export interface PersonRec {
+/** Namensangaben, mit denen eine Person in Listen erscheint. */
+export interface PersonKurz {
   person_id: string;
   kuerzel: string;
   name: string;
   vorname: string;
+}
+
+export interface PersonRec extends PersonKurz {
   personalgruppe: string;
   dienstherr: string;
   status: string | null;
