@@ -66,10 +66,8 @@ export default async function UvPage({
   const parsedSchritt = Number.parseInt(sp.schritt ?? "", 10);
   const initialSchritt =
     parsedSchritt >= 1 && parsedSchritt <= 6 ? parsedSchritt : sp.lg ? 5 : ws.ist_planung ? 5 : 1;
-  const validSichten: AbgleichSicht[] = ["konflikte", "tafel", "kurse", "lehrkraefte"];
-  const initialSicht: AbgleichSicht = validSichten.includes(sp.sicht as AbgleichSicht)
-    ? (sp.sicht as AbgleichSicht)
-    : "konflikte";
+  const sichten: AbgleichSicht[] = ["konflikte", "tafel", "kurse", "lehrkraefte"];
+  const initialSicht = sichten.find((s) => s === sp.sicht) ?? "konflikte";
   const initialFachId =
     sp.fach && ws.faecher.some((f) => f.fach_id === sp.fach)
       ? sp.fach
@@ -97,11 +95,7 @@ export default async function UvPage({
         initialSicht={initialSicht}
         initialFachId={initialFachId}
         initialLgId={initialLgId}
-        planungsPlaene={planungsPlaene.map((p) => ({
-          plan_id: p.plan_id,
-          halbjahr: p.halbjahr,
-          bezeichnung: p.bezeichnung,
-        }))}
+        planungsPlaene={planungsPlaene.map(({ plan_id, halbjahr }) => ({ plan_id, halbjahr }))}
       />
     </section>
   );

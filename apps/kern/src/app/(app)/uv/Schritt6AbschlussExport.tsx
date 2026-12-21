@@ -2,9 +2,12 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type { UvFassungAenderung, UvWorkspaceDaten } from "@fachwerk/fach";
+import { Fehlermeldung, Tabelle } from "@/components/ui";
+import { useUvAktion } from "./uv-bausteine";
+
+const fassungsVorschlag = (nummer: number) => `Fassung ${nummer} (${new Date().toISOString().slice(0, 10)})`;
 
 export function Schritt6AbschlussExport({
   ws,
@@ -17,83 +20,44 @@ export function Schritt6AbschlussExport({
   kannSchreiben: boolean;
   onMutateDone: (msg: string) => void;
 }) {
-  const router = useRouter();
-  const [fassungName, setFassungName] = useState(
-    `Fassung ${ws.fassungen.length + 1} (${new Date().toISOString().slice(0, 10)})`,
-  );
+  const [fassungName, setFassungName] = useState(fassungsVorschlag(ws.fassungen.length + 1));
   const [selectedFassungId, setSelectedFassungId] = useState<string>(ws.fassungen[0]?.fassung_id ?? "");
   const [diffResult, setDiffResult] = useState<{
     fassung_bezeichnung: string;
     aenderungen: UvFassungAenderung[];
   } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const { busy, err, sendeUv } = useUvAktion(ws.plan.plan_id, onMutateDone);
 
   const darfSchreibenHaupt = kannSchreiben && !ws.ist_variante;
   const planQs = new URLSearchParams({ plan: ws.plan.plan_id });
   if (varianteId) planQs.set("variante", varianteId);
 
   async function toggleFachAbschluss(fachId: string, aktuellEntschieden: boolean) {
-    setErr(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "fachschaftsstatus_setzen",
-          plan_id: ws.plan.plan_id,
-          fach_id: fachId,
-          status: aktuellEntschieden ? "eingelesen" : "entschieden",
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "Statusänderung fehlgeschlagen.");
-        return;
-      }
-      onMutateDone(
-        aktuellEntschieden ? "Fach wieder zum Bearbeiten geöffnet." : "Fach als „entschieden“ festgeschrieben (gesperrt).",
-      );
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    await sendeUv(
+      "fachschaftsstatus_setzen",
+      { fach_id: fachId, status: aktuellEntschieden ? "eingelesen" : "entschieden" },
+      {
+        fehler: "Statusänderung fehlgeschlagen.",
+        erfolg: aktuellEntschieden
+          ? "Fach wieder zum Bearbeiten geöffnet."
+          : "Fach als „entschieden“ festgeschrieben (gesperrt).",
+      },
+    );
   }
 
   async function handleCreateFassung(e: React.FormEvent) {
     e.preventDefault();
-    setErr(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "fassung_erstellen",
-          plan_id: ws.plan.plan_id,
-          bezeichnung: fassungName,
-        }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        fassung_id?: string;
-        backup_datei?: string | null;
-        error?: string;
-      };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "UV-Fassung konnte nicht gespeichert werden.");
-        return;
-      }
-      if (json.fassung_id) setSelectedFassungId(json.fassung_id);
-      setFassungName(`Fassung ${ws.fassungen.length + 2} (${new Date().toISOString().slice(0, 10)})`);
-      onMutateDone(
-        `UV-Fassung gespeichert${json.backup_datei ? ` (Vorab-Backup: ${json.backup_datei})` : ""}.`,
-      );
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    const daten = await sendeUv<{ fassung_id?: string; backup_datei?: string | null }>(
+      "fassung_erstellen",
+      { bezeichnung: fassungName },
+      {
+        fehler: "UV-Fassung konnte nicht gespeichert werden.",
+        erfolg: (d) => `UV-Fassung gespeichert${d.backup_datei ? ` (Vorab-Backup: ${d.backup_datei})` : ""}.`,
+      },
+    );
+    if (!daten) return;
+    if (daten.fassung_id) setSelectedFassungId(daten.fassung_id);
+    setFassungName(fassungsVorschlag(ws.fassungen.length + 2));
   }
 
   async function handleLoadDiff(fId: string) {
@@ -102,45 +66,20 @@ export function Schritt6AbschlussExport({
       setDiffResult(null);
       return;
     }
-    setErr(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "fassung_diff",
-          plan_id: ws.plan.plan_id,
-          fassung_id: fId,
-          variante_id: varianteId,
-        }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        diff?: { fassung_bezeichnung: string; aenderungen: UvFassungAenderung[] };
-        error?: string;
-      };
-      if (!res.ok || !json.ok || !json.diff) {
-        setErr(json.error || "Änderungsliste konnte nicht berechnet werden.");
-        return;
-      }
-      setDiffResult(json.diff);
-    } finally {
-      setBusy(false);
-    }
+    const daten = await sendeUv<{ diff: NonNullable<typeof diffResult> }>(
+      "fassung_diff",
+      { fassung_id: fId, variante_id: varianteId },
+      { fehler: "Änderungsliste konnte nicht berechnet werden." },
+    );
+    if (daten) setDiffResult(daten.diff);
   }
 
-  const exportBaseQs = new URLSearchParams(planQs);
   const deltaQs = new URLSearchParams(planQs);
   if (selectedFassungId) deltaQs.set("seit_fassung", selectedFassungId);
 
   return (
     <div className="space-y-5">
-      {err && (
-        <div role="alert" className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900">
-          {err}
-        </div>
-      )}
+      <Fehlermeldung text={err} />
 
       {/* 1. Schrittweise je Fach festschreiben & Rückmeldeblätter */}
       <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
@@ -155,18 +94,17 @@ export function Schritt6AbschlussExport({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-            <thead className="bg-slate-50 text-slate-600">
-              <tr>
-                <th className="px-2.5 py-2">Fach</th>
-                <th className="px-2.5 py-2 text-right">Ist / Soll</th>
-                <th className="px-2.5 py-2 text-right">Unbesetzt</th>
-                <th className="px-2.5 py-2 text-right">Konflikte</th>
-                <th className="px-2.5 py-2">Status</th>
-                <th className="px-2.5 py-2 text-right">Aktionen</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
+          <Tabelle
+            zelle="px-2.5 py-2"
+            kopf={[
+              "Fach",
+              ["Ist / Soll", "text-right"],
+              ["Unbesetzt", "text-right"],
+              ["Konflikte", "text-right"],
+              "Status",
+              ["Aktionen", "text-right"],
+            ]}
+          >
               {ws.faecher.map((f) => {
                 const entschieden = f.status === "entschieden";
                 return (
@@ -227,8 +165,7 @@ export function Schritt6AbschlussExport({
                   </tr>
                 );
               })}
-            </tbody>
-          </table>
+          </Tabelle>
         </div>
       </div>
 
@@ -334,20 +271,21 @@ export function Schritt6AbschlussExport({
             Sofort nutzbar ohne separates Portal (Schutzklasse 1, ohne Geburtsdaten, mit Entwurf-/Übungsdaten-Hinweis).
           </p>
           <div className="flex flex-wrap gap-2 text-xs">
-            <Link
-              href={`/uv/druck?typ=einsatzmitteilung&${exportBaseQs.toString()}`}
-              target="_blank"
-              className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
-            >
-              Einsatzmitteilungen (alle Lehrkräfte)
-            </Link>
-            <Link
-              href={`/uv/druck?typ=klassenuebersicht&${exportBaseQs.toString()}`}
-              target="_blank"
-              className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
-            >
-              Übersicht je Klasse
-            </Link>
+            {(
+              [
+                ["einsatzmitteilung", "Einsatzmitteilungen (alle Lehrkräfte)"],
+                ["klassenuebersicht", "Übersicht je Klasse"],
+              ] as const
+            ).map(([typ, text]) => (
+              <Link
+                key={typ}
+                href={`/uv/druck?typ=${typ}&${planQs.toString()}`}
+                target="_blank"
+                className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
+              >
+                {text}
+              </Link>
+            ))}
           </div>
         </div>
 
@@ -361,13 +299,13 @@ export function Schritt6AbschlussExport({
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <a
-              href={`/api/uv/export?${exportBaseQs.toString()}&format=xlsx`}
+              href={`/api/uv/export?${planQs.toString()}&format=xlsx`}
               className="rounded bg-emerald-800 px-3 py-1.5 font-semibold text-white hover:bg-emerald-900"
             >
               Übergabeliste komplett (.xlsx)
             </a>
             <a
-              href={`/api/uv/export?${exportBaseQs.toString()}&format=csv`}
+              href={`/api/uv/export?${planQs.toString()}&format=csv`}
               className="rounded border border-emerald-400 bg-white px-3 py-1.5 font-medium text-emerald-950 hover:bg-emerald-50"
             >
               Übergabeliste (.csv)
