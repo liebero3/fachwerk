@@ -1,21 +1,59 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
-import type { FachbilanzZeile, FachDetailDaten } from "@fachwerk/fach";
+import type {
+  AusschreibungsGrundlagenDaten,
+  FachbilanzZeile,
+  FachDetailDaten,
+  MehrjahresVorschauDaten,
+} from "@fachwerk/fach";
 import { PersonenSchublade } from "@/components/PersonenSchublade";
+import { Tabelle } from "@/components/ui";
+import { ZeilenKnopf } from "@/components/ui-formular";
+import { AMPEL, AMPEL_RANG, nachDringlichkeit } from "./ampel";
+import { AusschreibungPanel } from "./AusschreibungPanel";
+import { MehrjahresVorschauPanel } from "./MehrjahresVorschauPanel";
+import { Knopf, Marke, rechts, Umschalter } from "../uv/uv-bausteine";
 
-interface FachListeItem {
-  fach_id: string;
-  fach_kuerzel: string;
-  fach_bezeichnung: string;
-  soll_ch: number;
-  ist_ch: number;
-  fachfremd_ch: number;
-  unbesetzt_ch: number;
-  ampel: "kritisch" | "hinweis" | "ok";
+type Reiter = "bilanz" | "vorschau" | "ausschreibung";
+
+const PERSONEN_ZELLE = "px-2.5 py-2 text-slate-600";
+const STUNDEN_ZELLE = "px-3 py-2 text-right font-mono";
+
+/** Gemeinsamer Teil einer Lehrkraftzeile in „eingesetzt“ und „zusätzlich qualifiziert“. */
+interface Lehrkraft {
+  person_id: string;
+  kuerzel: string;
+  name: string;
+  rang_sek1: string | null;
+  rang_sek2: string | null;
+  andere_faecher: Array<{ kuerzel: string; stunden_ch: number }>;
+}
+
+function qualifikation(p: Lehrkraft): string {
+  return [p.rang_sek2 && `Sek II: ${p.rang_sek2}`, p.rang_sek1 && `Sek I: ${p.rang_sek1}`]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function andereFaecher(p: Lehrkraft): string {
+  return p.andere_faecher.map((a) => `${a.kuerzel} ${formatHours(a.stunden_ch)}`).join(" · ");
+}
+
+function Lehrkraftname({ p }: { p: Lehrkraft }) {
+  return (
+    <ZeilenKnopf className="text-left hover:underline">
+      <span className="font-mono font-semibold text-slate-900">{p.kuerzel}</span>{" "}
+      <span className="text-slate-700">{p.name}</span>
+    </ZeilenKnopf>
+  );
+}
+
+/** Stunden, die ab 0 auffallen sollen (fachfremd, unbesetzt). */
+function Auffaellig({ ch, farbe }: { ch: number; farbe: string }) {
+  return <span className={ch > 0 ? `font-semibold ${farbe}` : "text-slate-400"}>{formatHours(ch)}</span>;
 }
 
 export function FaecherWorkspace({
@@ -25,79 +63,54 @@ export function FaecherWorkspace({
   selectedFachId,
   fachDetail,
   activeTab,
-  extraTabContent,
+  vorschau,
+  ausschreibung,
 }: {
   planId: string;
   varianteId?: string | null;
   bilanzZeilen: FachbilanzZeile[];
   selectedFachId: string | null;
   fachDetail: FachDetailDaten | null;
-  activeTab: "bilanz" | "vorschau" | "ausschreibung";
-  extraTabContent?: React.ReactNode;
+  activeTab: Reiter;
+  /** Nur für den jeweils geöffneten Reiter berechnet. */
+  vorschau: MehrjahresVorschauDaten | null;
+  ausschreibung: AusschreibungsGrundlagenDaten | null;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [ampelFilter, setAmpelFilter] = useState<"alle" | "kritisch" | "hinweis">("alle");
   const [query, setQuery] = useState("");
   const [drawerPersonId, setDrawerPersonId] = useState<string | null>(null);
-  const [drawerShowAbgang, setDrawerShowAbgang] = useState(false);
 
   // Fächer über Sek I + Sek II für die linke Fachliste verdichten (Ausnahmen zuerst)
-  const fachListe = useMemo<FachListeItem[]>(() => {
-    const map = new Map<string, FachListeItem>();
-    const prio = { kritisch: 0, hinweis: 1, ok: 2 };
+  const fachListe = useMemo(() => {
+    const map = new Map<string, FachbilanzZeile>();
     for (const z of bilanzZeilen) {
-      const prev = map.get(z.fach_id);
-      if (!prev) {
-        map.set(z.fach_id, {
-          fach_id: z.fach_id,
-          fach_kuerzel: z.fach_kuerzel,
-          fach_bezeichnung: z.fach_bezeichnung,
-          soll_ch: z.soll_ch,
-          ist_ch: z.ist_ch,
-          fachfremd_ch: z.fachfremd_ch,
-          unbesetzt_ch: z.unbesetzt_ch,
-          ampel: z.ampel,
-        });
-      } else {
-        prev.soll_ch += z.soll_ch;
-        prev.ist_ch += z.ist_ch;
-        prev.fachfremd_ch += z.fachfremd_ch;
-        prev.unbesetzt_ch += z.unbesetzt_ch;
-        if (prio[z.ampel] < prio[prev.ampel]) prev.ampel = z.ampel;
+      const summe = map.get(z.fach_id);
+      if (!summe) {
+        map.set(z.fach_id, { ...z });
+        continue;
       }
+      summe.soll_ch += z.soll_ch;
+      summe.ist_ch += z.ist_ch;
+      summe.fachfremd_ch += z.fachfremd_ch;
+      summe.unbesetzt_ch += z.unbesetzt_ch;
+      if (AMPEL_RANG[z.ampel] < AMPEL_RANG[summe.ampel]) summe.ampel = z.ampel;
     }
     const q = query.trim().toLowerCase();
     return [...map.values()]
-      .filter((f) => (ampelFilter === "alle" ? true : f.ampel === ampelFilter))
-      .filter((f) =>
-        !q
-          ? true
-          : f.fach_kuerzel.toLowerCase().includes(q) || f.fach_bezeichnung.toLowerCase().includes(q),
-      )
-      .sort(
-        (a, b) =>
-          prio[a.ampel] - prio[b.ampel] ||
-          b.unbesetzt_ch - a.unbesetzt_ch ||
-          b.fachfremd_ch - a.fachfremd_ch ||
-          a.fach_bezeichnung.localeCompare(b.fach_bezeichnung, "de"),
-      );
+      .filter((f) => ampelFilter === "alle" || f.ampel === ampelFilter)
+      .filter((f) => f.fach_kuerzel.toLowerCase().includes(q) || f.fach_bezeichnung.toLowerCase().includes(q))
+      .sort(nachDringlichkeit);
   }, [bilanzZeilen, ampelFilter, query]);
 
-  function selectFach(fachId: string) {
+  function oeffne(fachId: string | null, tab?: Reiter, szenarioId?: string) {
     const params = new URLSearchParams(searchParams.toString());
     params.set("plan", planId);
     if (varianteId) params.set("variante", varianteId);
-    params.set("fach", fachId);
-    router.push(`/faecher?${params.toString()}`);
-  }
-
-  function selectTab(tab: "bilanz" | "vorschau" | "ausschreibung") {
-    const params = new URLSearchParams(searchParams.toString());
-    params.set("plan", planId);
-    if (varianteId) params.set("variante", varianteId);
-    if (selectedFachId) params.set("fach", selectedFachId);
-    params.set("tab", tab);
+    if (fachId) params.set("fach", fachId);
+    if (tab) params.set("tab", tab);
+    if (szenarioId) params.set("szenario", szenarioId);
     router.push(`/faecher?${params.toString()}`);
   }
 
@@ -114,45 +127,28 @@ export function FaecherWorkspace({
             aria-label="Fachliste filtern"
             className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
           />
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                ["alle", "Alle"],
-                ["kritisch", "Kritisch"],
-                ["hinweis", "Hinweis"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setAmpelFilter(id)}
-                className={`rounded px-2 py-1 text-xs font-medium ${
-                  ampelFilter === id
-                    ? "bg-slate-900 text-white"
-                    : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Umschalter
+            wert={ampelFilter}
+            onWert={setAmpelFilter}
+            optionen={[
+              ["alle", "Alle"],
+              ["kritisch", "Kritisch"],
+              ["hinweis", "Hinweis"],
+            ]}
+            className="flex flex-wrap gap-1.5"
+            knopf="px-2 py-1 text-xs"
+            sonst="border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          />
         </div>
 
         <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
           <ul className="divide-y divide-slate-100 max-h-[70vh] overflow-y-auto">
             {fachListe.map((f) => {
               const active = f.fach_id === selectedFachId;
-              const badge =
-                f.ampel === "kritisch"
-                  ? { cls: "bg-red-100 text-red-900", sym: "▲" }
-                  : f.ampel === "hinweis"
-                    ? { cls: "bg-amber-100 text-amber-950", sym: "●" }
-                    : { cls: "bg-emerald-100 text-emerald-900", sym: "✓" };
               return (
                 <li key={f.fach_id}>
-                  <button
-                    type="button"
-                    onClick={() => selectFach(f.fach_id)}
+                  <Knopf
+                    onClick={() => oeffne(f.fach_id)}
                     className={`w-full px-3 py-2.5 text-left transition ${
                       active ? "bg-slate-900 text-white" : "hover:bg-slate-50 text-slate-900"
                     }`}
@@ -161,10 +157,10 @@ export function FaecherWorkspace({
                       <div className="flex items-center gap-2">
                         <span
                           className={`inline-flex h-5 w-5 items-center justify-center rounded text-[11px] font-bold ${
-                            active ? "bg-white/20 text-white" : badge.cls
+                            active ? "bg-white/20 text-white" : AMPEL[f.ampel].farbe
                           }`}
                         >
-                          {badge.sym}
+                          {AMPEL[f.ampel].zeichen}
                         </span>
                         <span className="font-mono text-xs opacity-75">{f.fach_kuerzel}</span>
                         <span className="text-sm font-medium">{f.fach_bezeichnung}</span>
@@ -184,7 +180,7 @@ export function FaecherWorkspace({
                         {f.fachfremd_ch > 0 && `fachfremd ${formatHours(f.fachfremd_ch)} Std.`}
                       </div>
                     )}
-                  </button>
+                  </Knopf>
                 </li>
               );
             })}
@@ -232,7 +228,7 @@ export function FaecherWorkspace({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => selectTab(id)}
+                    onClick={() => oeffne(selectedFachId, id)}
                     className={`-mb-px border-b-2 px-3 py-2 text-xs font-semibold ${
                       activeTab === id
                         ? "border-slate-900 text-slate-900"
@@ -245,70 +241,44 @@ export function FaecherWorkspace({
               </div>
             </div>
 
-            {activeTab === "bilanz" ? (
+            {activeTab === "bilanz" && (
               <div className="space-y-4">
                 {/* Stufenbilanz Sek I / Sek II */}
                 <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-                  <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                    <thead className="bg-slate-50 font-semibold uppercase tracking-wide text-slate-600">
-                      <tr>
-                        <th className="px-3 py-2.5">Stufe</th>
-                        <th className="px-3 py-2.5">Status</th>
-                        <th className="px-3 py-2.5 text-right">Soll</th>
-                        <th className="px-3 py-2.5 text-right">Ist</th>
-                        <th className="px-3 py-2.5 text-right">Lehrbef.</th>
-                        <th className="px-3 py-2.5 text-right">Erlaubnis</th>
-                        <th className="px-3 py-2.5 text-right">Praxis</th>
-                        <th className="px-3 py-2.5 text-right">Fachfremd</th>
-                        <th className="px-3 py-2.5 text-right">Unbesetzt</th>
-                        <th className="px-3 py-2.5 text-right">Potenzial*</th>
+                  <Tabelle
+                    zelle="px-3 py-2.5"
+                    kopfClassName="bg-slate-50 font-semibold uppercase tracking-wide text-slate-600"
+                    kopf={[
+                      "Stufe",
+                      "Status",
+                      ...rechts("Soll", "Ist", "Lehrbef.", "Erlaubnis", "Praxis", "Fachfremd", "Unbesetzt", "Potenzial*"),
+                    ]}
+                  >
+                    {fachDetail.stufen.map((s) => (
+                      <tr key={s.aufgabe_id}>
+                        <td className="px-3 py-2 font-semibold text-slate-900">{s.stufe || "Gesamt"}</td>
+                        <td className="px-3 py-2">
+                          <span className={`rounded px-1.5 py-0.5 font-semibold ${AMPEL[s.ampel].farbe}`}>
+                            {`${AMPEL[s.ampel].zeichen} ${AMPEL[s.ampel].wort}`}
+                          </span>
+                        </td>
+                        <td className={STUNDEN_ZELLE}>{formatHours(s.soll_ch)}</td>
+                        <td className={`${STUNDEN_ZELLE} font-semibold`}>{formatHours(s.ist_ch)}</td>
+                        <td className={STUNDEN_ZELLE}>{formatHours(s.lehrbefaehigung_ch)}</td>
+                        <td className={STUNDEN_ZELLE}>{formatHours(s.unterrichtserlaubnis_ch)}</td>
+                        <td className={STUNDEN_ZELLE}>{formatHours(s.unterrichtspraxis_ch)}</td>
+                        <td className={STUNDEN_ZELLE}>
+                          <Auffaellig ch={s.fachfremd_ch} farbe="text-amber-900" />
+                        </td>
+                        <td className={STUNDEN_ZELLE}>
+                          <Auffaellig ch={s.unbesetzt_ch} farbe="text-red-800" />
+                        </td>
+                        <td className={`${STUNDEN_ZELLE} text-slate-700`}>
+                          {formatHours(s.fachpotenzial_ch)} ({s.qualifizierte_personen} Pers.)
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {fachDetail.stufen.map((s) => {
-                        const badge =
-                          s.ampel === "kritisch"
-                            ? { cls: "bg-red-100 text-red-900", label: "▲ Kritisch" }
-                            : s.ampel === "hinweis"
-                              ? { cls: "bg-amber-100 text-amber-950", label: "● Hinweis" }
-                              : { cls: "bg-emerald-100 text-emerald-900", label: "✓ Versorgt" };
-                        return (
-                          <tr key={s.aufgabe_id}>
-                            <td className="px-3 py-2 font-semibold text-slate-900">{s.stufe || "Gesamt"}</td>
-                            <td className="px-3 py-2">
-                              <span className={`rounded px-1.5 py-0.5 font-semibold ${badge.cls}`}>
-                                {badge.label}
-                              </span>
-                            </td>
-                            <td className="px-3 py-2 text-right font-mono">{formatHours(s.soll_ch)}</td>
-                            <td className="px-3 py-2 text-right font-mono font-semibold">
-                              {formatHours(s.ist_ch)}
-                            </td>
-                            <td className="px-3 py-2 text-right font-mono">{formatHours(s.lehrbefaehigung_ch)}</td>
-                            <td className="px-3 py-2 text-right font-mono">
-                              {formatHours(s.unterrichtserlaubnis_ch)}
-                            </td>
-                            <td className="px-3 py-2 text-right font-mono">
-                              {formatHours(s.unterrichtspraxis_ch)}
-                            </td>
-                            <td className="px-3 py-2 text-right font-mono">
-                              <span className={s.fachfremd_ch > 0 ? "font-semibold text-amber-900" : "text-slate-400"}>
-                                {formatHours(s.fachfremd_ch)}
-                              </span>
-                            </td>
-                            <td className="px-3 py-2 text-right font-mono">
-                              <span className={s.unbesetzt_ch > 0 ? "font-semibold text-red-800" : "text-slate-400"}>
-                                {formatHours(s.unbesetzt_ch)}
-                              </span>
-                            </td>
-                            <td className="px-3 py-2 text-right font-mono text-slate-700">
-                              {formatHours(s.fachpotenzial_ch)} ({s.qualifizierte_personen} Pers.)
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                    ))}
+                  </Tabelle>
                   <div className="border-t border-slate-100 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
                     * <strong>Hinweis Fachpotenzial:</strong> Theoretische Obergrenze aller aktiven Lehrkräfte mit
                     Lehrbefähigung/Erlaubnis – dieselben Deputatsstunden sind zugleich durch Zweitfächer und
@@ -325,71 +295,50 @@ export function FaecherWorkspace({
                     <p className="mt-2 text-xs text-slate-500">Derzeit keine Lehrkräfte im Fach eingeteilt.</p>
                   ) : (
                     <div className="mt-3 overflow-x-auto">
-                      <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                        <thead className="bg-slate-50 text-slate-600">
-                          <tr>
-                            <th className="px-2.5 py-2">Lehrkraft</th>
-                            <th className="px-2.5 py-2">Qualifikation</th>
-                            <th className="px-2.5 py-2 text-right">Im Fach</th>
-                            <th className="px-2.5 py-2">Lerngruppen</th>
-                            <th className="px-2.5 py-2">Zweitfach-Bindung</th>
-                            <th className="px-2.5 py-2 text-right">Saldo</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {fachDetail.eingesetzt.map((p) => (
-                            <tr
-                              key={p.person_id}
-                              onClick={() => {
-                                setDrawerShowAbgang(false);
-                                setDrawerPersonId(p.person_id);
-                              }}
-                              className="cursor-pointer hover:bg-slate-50"
-                            >
-                              <td className="px-2.5 py-2">
-                                <span className="font-mono font-semibold text-slate-900">{p.kuerzel}</span>{" "}
-                                <span className="text-slate-700">{p.name}</span>
-                                {p.abgang_voraussichtlich && p.abgang_sicherheit !== "rechnerisch" && (
-                                  <div className="text-[11px] font-medium text-amber-900">
-                                    Abgang {p.abgang_voraussichtlich} ({p.abgang_sicherheit})
-                                  </div>
-                                )}
-                              </td>
-                              <td className="px-2.5 py-2 text-slate-600">
-                                {p.rang_sek2 ? `Sek II: ${p.rang_sek2}` : ""}
-                                {p.rang_sek2 && p.rang_sek1 ? " · " : ""}
-                                {p.rang_sek1 ? `Sek I: ${p.rang_sek1}` : ""}
-                                {!p.rang_sek1 && !p.rang_sek2 && (
-                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-950">
-                                    fachfremd
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-2.5 py-2 text-right font-mono font-semibold text-slate-900">
-                                {formatHours(p.stunden_fach_ch)}
-                                <div className="text-[10px] font-normal text-slate-500">
-                                  Sek I {formatHours(p.stunden_sek1_ch)} · Sek II {formatHours(p.stunden_sek2_ch)}
+                      <Tabelle
+                        zelle="px-2.5 py-2"
+                        kopf={[
+                          "Lehrkraft",
+                          "Qualifikation",
+                          ...rechts("Im Fach"),
+                          "Lerngruppen",
+                          "Zweitfach-Bindung",
+                          ...rechts("Saldo"),
+                        ]}
+                      >
+                        {fachDetail.eingesetzt.map((p) => (
+                          <tr
+                            key={p.person_id}
+                            onClick={() => setDrawerPersonId(p.person_id)}
+                            className="cursor-pointer hover:bg-slate-50"
+                          >
+                            <td className="px-2.5 py-2">
+                              <Lehrkraftname p={p} />
+                              {p.abgang_voraussichtlich && p.abgang_sicherheit !== "rechnerisch" && (
+                                <div className="text-[11px] font-medium text-amber-900">
+                                  Abgang {p.abgang_voraussichtlich} ({p.abgang_sicherheit})
                                 </div>
-                              </td>
-                              <td className="px-2.5 py-2 text-slate-600">
-                                {p.lerngruppen
-                                  .map((l) => `${l.bezeichnung} (${formatHours(l.stunden_ch)})`)
-                                  .join(", ")}
-                              </td>
-                              <td className="px-2.5 py-2 text-slate-600">
-                                {p.andere_faecher.length > 0
-                                  ? p.andere_faecher
-                                      .map((a) => `${a.kuerzel} ${formatHours(a.stunden_ch)}`)
-                                      .join(" · ")
-                                  : "nur dieses Fach"}
-                              </td>
-                              <td className="px-2.5 py-2 text-right font-mono">
-                                {formatHours(p.saldo_ch, true)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                              )}
+                            </td>
+                            <td className={PERSONEN_ZELLE}>
+                              {qualifikation(p) || (
+                                <Marke farbe="gelb" form="px-1.5 py-0.5 font-semibold">fachfremd</Marke>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-mono font-semibold text-slate-900">
+                              {formatHours(p.stunden_fach_ch)}
+                              <div className="text-[10px] font-normal text-slate-500">
+                                Sek I {formatHours(p.stunden_sek1_ch)} · Sek II {formatHours(p.stunden_sek2_ch)}
+                              </div>
+                            </td>
+                            <td className={PERSONEN_ZELLE}>
+                              {p.lerngruppen.map((l) => `${l.bezeichnung} (${formatHours(l.stunden_ch)})`).join(", ")}
+                            </td>
+                            <td className={PERSONEN_ZELLE}>{andereFaecher(p) || "nur dieses Fach"}</td>
+                            <td className="px-2.5 py-2 text-right font-mono">{formatHours(p.saldo_ch, true)}</td>
+                          </tr>
+                        ))}
+                      </Tabelle>
                     </div>
                   )}
                 </div>
@@ -410,66 +359,47 @@ export function FaecherWorkspace({
                     </p>
                   ) : (
                     <div className="mt-3 overflow-x-auto">
-                      <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                        <thead className="bg-slate-50 text-slate-600">
-                          <tr>
-                            <th className="px-2.5 py-2">Lehrkraft</th>
-                            <th className="px-2.5 py-2">Qualifikation</th>
-                            <th className="px-2.5 py-2">Gebunden in anderen Fächern</th>
-                            <th className="px-2.5 py-2 text-right">Soll / Ist</th>
-                            <th className="px-2.5 py-2 text-right">Saldo</th>
+                      <Tabelle
+                        zelle="px-2.5 py-2"
+                        kopf={[
+                          "Lehrkraft",
+                          "Qualifikation",
+                          "Gebunden in anderen Fächern",
+                          ...rechts("Soll / Ist", "Saldo"),
+                        ]}
+                      >
+                        {fachDetail.zusaetzlich_qualifiziert.map((p) => (
+                          <tr
+                            key={p.person_id}
+                            onClick={() => setDrawerPersonId(p.person_id)}
+                            className="cursor-pointer hover:bg-slate-50"
+                          >
+                            <td className="px-2.5 py-2">
+                              <Lehrkraftname p={p} />
+                            </td>
+                            <td className={PERSONEN_ZELLE}>{qualifikation(p)}</td>
+                            <td className={PERSONEN_ZELLE}>{andereFaecher(p) || "kein Unterricht eingeteilt"}</td>
+                            <td className="px-2.5 py-2 text-right font-mono">
+                              {formatHours(p.unterrichtssoll_ch)} / {formatHours(p.unterricht_ist_gesamt_ch)}
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-mono">{formatHours(p.saldo_ch, true)}</td>
                           </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {fachDetail.zusaetzlich_qualifiziert.map((p) => (
-                            <tr
-                              key={p.person_id}
-                              onClick={() => {
-                                setDrawerShowAbgang(false);
-                                setDrawerPersonId(p.person_id);
-                              }}
-                              className="cursor-pointer hover:bg-slate-50"
-                            >
-                              <td className="px-2.5 py-2">
-                                <span className="font-mono font-semibold text-slate-900">{p.kuerzel}</span>{" "}
-                                <span className="text-slate-700">{p.name}</span>
-                              </td>
-                              <td className="px-2.5 py-2 text-slate-600">
-                                {p.rang_sek2 ? `Sek II: ${p.rang_sek2}` : ""}
-                                {p.rang_sek2 && p.rang_sek1 ? " · " : ""}
-                                {p.rang_sek1 ? `Sek I: ${p.rang_sek1}` : ""}
-                              </td>
-                              <td className="px-2.5 py-2 text-slate-600">
-                                {p.andere_faecher.length > 0
-                                  ? p.andere_faecher
-                                      .map((a) => `${a.kuerzel} ${formatHours(a.stunden_ch)}`)
-                                      .join(" · ")
-                                  : "kein Unterricht eingeteilt"}
-                              </td>
-                              <td className="px-2.5 py-2 text-right font-mono">
-                                {formatHours(p.unterrichtssoll_ch)} / {formatHours(p.unterricht_ist_gesamt_ch)}
-                              </td>
-                              <td className="px-2.5 py-2 text-right font-mono">
-                                {formatHours(p.saldo_ch, true)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                        ))}
+                      </Tabelle>
                     </div>
                   )}
                 </div>
               </div>
-            ) : (
-              extraTabContent ?? (
-                <div className="rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-600">
-                  Dieser Reiter wird im nächsten Schritt (Stufe 1b) freigeschaltet.{" "}
-                  <Link href={`/faecher?plan=${encodeURIComponent(planId)}&fach=${encodeURIComponent(fachDetail.fach.fach_id)}&tab=bilanz`} className="underline">
-                    Zurück zur Fachbilanz
-                  </Link>
-                </div>
-              )
             )}
+            {vorschau && (
+              <MehrjahresVorschauPanel
+                daten={vorschau}
+                planId={planId}
+                onSzenario={(szenarioId) => oeffne(vorschau.fach_id, "vorschau", szenarioId)}
+                onPerson={setDrawerPersonId}
+              />
+            )}
+            {ausschreibung && <AusschreibungPanel daten={ausschreibung} onPerson={setDrawerPersonId} />}
           </>
         )}
       </div>
@@ -478,7 +408,7 @@ export function FaecherWorkspace({
         personId={drawerPersonId}
         planId={planId}
         varianteId={varianteId}
-        initialShowAbgang={drawerShowAbgang}
+        initialShowAbgang={activeTab !== "bilanz"}
         onClose={() => setDrawerPersonId(null)}
       />
     </div>

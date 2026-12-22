@@ -1,5 +1,6 @@
 "use client";
 
+import { mitKomma } from "@/lib/anzeige";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -724,12 +725,12 @@ export function AusfallClient({
                         <ul className="mt-0.5 list-disc pl-5">
                           {h.neue_konflikte.map((k) => (
                             <li key={k.konflikt_key} className="text-amber-950">
-                              neu: {k.text}
+                              neu: {mitKomma(k.text)}
                             </li>
                           ))}
                           {h.geloeste_konflikte.map((k) => (
                             <li key={k.konflikt_key} className="text-slate-500">
-                              entfällt: {k.text}
+                              entfällt: {mitKomma(k.text)}
                             </li>
                           ))}
                           {h.neue_konflikte.length + h.geloeste_konflikte.length === 0 && (

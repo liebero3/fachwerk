@@ -1,11 +1,10 @@
 import crypto from "node:crypto";
-import path from "node:path";
+import { and, eq, getTableName } from "drizzle-orm";
+import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import {
-  aenderungsprotokoll,
   aufgabe,
   bedarf,
   besetzungsvorgang,
-  createVerifiedBackup,
   einsatz,
   eingangsprognose,
   fach,
@@ -47,6 +46,8 @@ import {
   type ImportWarnung,
 } from "@fachwerk/schema";
 import { berechneVereinbarungInhaltHash } from "@fachwerk/portal-paket";
+import { protokolliere } from "./protokoll.ts";
+import { addiere, anhaengen, aufnehmen, EBENE_ENTSCHEIDUNG, felder, legeVorabBackupAn } from "./uv-helfer.ts";
 import { Fachfehler } from "./validierung.ts";
 import type { PlanAbzug } from "./types.ts";
 
@@ -82,19 +83,47 @@ function bloomJaccard(hexA: string, hexB: string): number {
   return union === 0 ? 0 : inter / union;
 }
 
+/** SVWS-Lehrer-ID → person_id aus den bisherigen Importen. */
+function ladeSvwsPersonen(db: FachwerkDb): Map<number, string> {
+  return new Map(
+    db
+      .select()
+      .from(person_extern)
+      .all()
+      .filter((e) => e.quelle === "SVWS")
+      .map((e) => [Number(e.extern_id), e.person_id]),
+  );
+}
+
 /**
  * R8 & P2-15: Ordnet eingehende Teilgruppen derselben Klasse/Fach/Kursart über die größte
  * Schnittmenge (128-Bit-Bloom-Filter, ohne Schüler-IDs) stabil an bestehende Lerngruppen-IDs.
  * Bei Gleichstand entscheidet die bisherige Lehrkraft; bleibt ein echter Gleichstand, wird er gemeldet.
  */
 function loeseTeilgruppenZuordnung(
+  db: FachwerkDb,
   planId: string,
   eingehend: ImportPaketV1["lerngruppen"],
-  bestehend: Array<{ lerngruppe_id: string; svws_lerngruppe_id: string | null; hauptPersonIds: Set<string> }>,
   svwsPersonZuPid: Map<number, string>,
 ): { lgIdBySvwsKey: Map<string, string>; unklareBasen: string[] } {
   const lgIdBySvwsKey = new Map<string, string>();
   const unklareBasen: string[] = [];
+
+  // Bisherige Hauptlehrkräfte aus importierten Zuteilungen (ohne Doppelbesetzung)
+  const hauptPersonIds = new Map<string, Set<string>>();
+  const importierteHauptzuteilungen = db
+    .select({ lerngruppe_id: zuteilung.lerngruppe_id, person_id: zuteilung.person_id })
+    .from(zuteilung)
+    .innerJoin(lerngruppe, eq(lerngruppe.lerngruppe_id, zuteilung.lerngruppe_id))
+    .where(
+      and(
+        eq(lerngruppe.plan_id, planId),
+        eq(zuteilung.zeilenart, "importiert"),
+        eq(zuteilung.doppelbesetzung, false),
+      ),
+    )
+    .all();
+  for (const z of importierteHauptzuteilungen) aufnehmen(hauptPersonIds, z.lerngruppe_id, z.person_id);
 
   // Bestehende Teilgruppen nach Basis-Präfix gruppieren
   const altByBasis = new Map<
@@ -102,18 +131,15 @@ function loeseTeilgruppenZuordnung(
     Array<{ lerngruppe_id: string; bf: string | null; hauptPersonIds: Set<string> }>
   >();
   const prefix = `LG_${planId}_`;
-  for (const b of bestehend) {
+  for (const b of db.select().from(lerngruppe).where(eq(lerngruppe.plan_id, planId)).all()) {
     if (!b.lerngruppe_id.startsWith(prefix)) continue;
-    const rawKey = b.lerngruppe_id.slice(prefix.length);
-    const basis = extrahiereTeilgruppenBasis(rawKey);
+    const basis = extrahiereTeilgruppenBasis(b.lerngruppe_id.slice(prefix.length));
     if (!basis) continue;
-    const arr = altByBasis.get(basis) ?? [];
-    arr.push({
+    anhaengen(altByBasis, basis, {
       lerngruppe_id: b.lerngruppe_id,
       bf: extrahiereBloomFilter(b.svws_lerngruppe_id),
-      hauptPersonIds: b.hauptPersonIds,
+      hauptPersonIds: hauptPersonIds.get(b.lerngruppe_id) ?? new Set(),
     });
-    altByBasis.set(basis, arr);
   }
 
   // Eingehende Teilgruppen nach Basis-Präfix gruppieren
@@ -124,9 +150,7 @@ function loeseTeilgruppenZuordnung(
       lgIdBySvwsKey.set(lg.svws_key, `LG_${planId}_${lg.svws_key}`);
       continue;
     }
-    const arr = neuByBasis.get(basis) ?? [];
-    arr.push(lg);
-    neuByBasis.set(basis, arr);
+    anhaengen(neuByBasis, basis, lg);
   }
 
   for (const [basis, neuList] of neuByBasis.entries()) {
@@ -157,13 +181,7 @@ function loeseTeilgruppenZuordnung(
       for (let ai = 0; ai < altMitBf.length; ai++) {
         const alt = altMitBf[ai]!;
         const jaccard = bloomJaccard(neu.teilgruppen_bf!, alt.bf!);
-        let lehrerMatch = 0;
-        for (const pid of neuHauptPids) {
-          if (alt.hauptPersonIds.has(pid)) {
-            lehrerMatch = 1;
-            break;
-          }
-        }
+        const lehrerMatch = [...neuHauptPids].some((pid) => alt.hauptPersonIds.has(pid)) ? 1 : 0;
         pairs.push({ neuIdx: ni, altIdx: ai, jaccard, lehrerMatch });
       }
     }
@@ -385,9 +403,12 @@ export function erstelleImportPruefliste(
 
   let neu = 0;
   let bestehend = 0;
-  const zurKenntnis: ImportWarnung[] = [];
-  const zuEntscheiden: ImportWarnung[] = [];
-  const imSvwsBerichtigen: ImportWarnung[] = [];
+  const listen: Record<ImportWarnung["kategorie"], ImportWarnung[]> = {
+    zur_kenntnis: [],
+    zu_entscheiden: [],
+    im_svws_berichtigen: [],
+  };
+  const { zur_kenntnis: zurKenntnis, zu_entscheiden: zuEntscheiden } = listen;
 
   for (const p of paket.personen) {
     if (bekannteSvwsIds.has(String(p.svws_id)) || bekannteKuerzel.has(p.kuerzel)) {
@@ -413,11 +434,7 @@ export function erstelleImportPruefliste(
     });
   }
 
-  for (const w of paket.warnungen) {
-    if (w.kategorie === "zur_kenntnis") zurKenntnis.push(w);
-    else if (w.kategorie === "zu_entscheiden") zuEntscheiden.push(w);
-    else imSvwsBerichtigen.push(w);
-  }
+  for (const w of paket.warnungen) listen[w.kategorie].push(w);
 
   // I2 & N5 & N6 & P2-16 & R8: Geplante Zeilen, Teilgruppen-Matching & Verweise auf entfallene Lerngruppen prüfen
   const targetPlanId = paket.abschnitt.halbjahr;
@@ -427,7 +444,6 @@ export function erstelleImportPruefliste(
       plan_id: lerngruppe.plan_id,
       bezeichnung: lerngruppe.bezeichnung,
       zeilenart: lerngruppe.zeilenart,
-      svws_lerngruppe_id: lerngruppe.svws_lerngruppe_id,
     })
     .from(lerngruppe)
     .all()
@@ -436,35 +452,17 @@ export function erstelleImportPruefliste(
   const alleZutsFuerPlan = db
     .select({
       lg: zuteilung.lerngruppe_id,
-      person_id: zuteilung.person_id,
-      doppel: zuteilung.doppelbesetzung,
       zeilenart: zuteilung.zeilenart,
     })
     .from(zuteilung)
     .all()
     .filter((z) => bestehendePlanLgIds.has(z.lg));
 
-  const svwsPersonMapPreview = new Map<number, string>();
-  for (const e of db.select().from(person_extern).all()) {
-    if (e.quelle === "SVWS") svwsPersonMapPreview.set(Number(e.extern_id), e.person_id);
-  }
-  const hauptPidsByLgPreview = new Map<string, Set<string>>();
-  for (const z of alleZutsFuerPlan) {
-    if (z.zeilenart === "importiert" && !z.doppel) {
-      const s = hauptPidsByLgPreview.get(z.lg) ?? new Set<string>();
-      s.add(z.person_id);
-      hauptPidsByLgPreview.set(z.lg, s);
-    }
-  }
   const { lgIdBySvwsKey: previewLgMap, unklareBasen } = loeseTeilgruppenZuordnung(
+    db,
     targetPlanId,
     paket.lerngruppen,
-    bestehendePlanLgs.map((l) => ({
-      lerngruppe_id: l.id,
-      svws_lerngruppe_id: l.svws_lerngruppe_id,
-      hauptPersonIds: hauptPidsByLgPreview.get(l.id) ?? new Set<string>(),
-    })),
-    svwsPersonMapPreview,
+    ladeSvwsPersonen(db),
   );
   if (unklareBasen.length > 0) {
     zuEntscheiden.push({
@@ -567,8 +565,7 @@ export function erstelleImportPruefliste(
         fehlendePersonRefs += 1;
       }
       berechnetUnterricht += z.deputat_stunden_ch;
-      const k = String(z.svws_lehrer_id);
-      jeLehrerBer.set(k, (jeLehrerBer.get(k) ?? 0) + z.deputat_stunden_ch);
+      addiere(jeLehrerBer, String(z.svws_lehrer_id), z.deputat_stunden_ch);
     }
   }
   const berechnetAnrechnung = paket.anrechnungen
@@ -597,9 +594,7 @@ export function erstelleImportPruefliste(
   }
 
   return {
-    zur_kenntnis: zurKenntnis,
-    zu_entscheiden: zuEntscheiden,
-    im_svws_berichtigen: imSvwsBerichtigen,
+    ...listen,
     summenprobe: {
       ok: abweichungen.length === 0,
       paket_unterricht_ch: paket.summenprobe_quelle.unterricht_deputat_gesamt_ch,
@@ -634,6 +629,18 @@ export interface ImportUebernahmeErgebnis {
   geloesteVerweise: number;
 }
 
+/** Legt die einzige Zeile der Schuleinstellungen an bzw. aktualisiert sie (übrige Schalter bleiben unverändert). */
+function speichereSchuleinstellung(
+  conn: FachwerkConnection,
+  werte: { schulnummer: string; schulname: string; schulform: string; uebungsdaten_aktiv: boolean; stand: string },
+): void {
+  conn.db
+    .insert(schule_einstellung)
+    .values({ id: 1, ...werte })
+    .onConflictDoUpdate({ target: schule_einstellung.id, set: werte })
+    .run();
+}
+
 /**
  * Kern der SVWS-Paketübernahme – MUSS innerhalb einer laufenden `withImmediateTransaction` aufgerufen werden!
  * Ermöglicht atomare Verbund-Transaktionen (z. B. Übergang Planung → gültig inkl. Import, P0-2).
@@ -645,6 +652,9 @@ export function uebernehmeImportPaketInTransaktion(
 ): Omit<ImportUebernahmeErgebnis, "backupPath"> {
   const stand = paket.erzeugt_am.slice(0, 10);
   const planId = paket.abschnitt.halbjahr;
+  const { gilt_ab, gilt_bis } = paket.abschnitt;
+  const quelle = paket.summenprobe_quelle;
+  const herkunft = { erfasst_quelle: "SVWS-Extraktor", stand };
 
   // P2-4: Ein regulärer Import darf niemals still in einen Planstand im Status „Planung“ schreiben!
   const existingPlan = conn.sqlite
@@ -666,46 +676,69 @@ export function uebernehmeImportPaketInTransaktion(
   let geschuetzteGeplantZeilen = 0;
   let geloesteVerweise = 0;
 
+  /** I2: Prüft (und zählt), ob eine manuell geplante Zeile vorliegt, die der Import nicht überschreiben darf. */
+  const geplantPruefung = (tabelle: string, ...schluessel: string[]) => {
+    const stmt = conn.sqlite.prepare(
+      `SELECT zeilenart FROM ${tabelle} WHERE ${schluessel.map((s) => `${s} = ?`).join(" AND ")}`,
+    );
+    return (...werte: string[]): boolean => {
+      const istGeplant = (stmt.get(...werte) as { zeilenart: string } | undefined)?.zeilenart === "geplant";
+      if (istGeplant) geschuetzteGeplantZeilen += 1;
+      return istGeplant;
+    };
+  };
+
+  /** I1: Entfernt importierte Zeilen dieses Planstands, deren Schlüssel im Paket nicht mehr vorkommt. */
+  const entferneVeraltete = (tabelle: string, schluessel: string[], aktiv: Set<string>): number => {
+    const imPlan =
+      tabelle === "zuteilung"
+        ? "lerngruppe_id IN (SELECT lerngruppe_id FROM lerngruppe WHERE plan_id = ?)"
+        : "plan_id = ?";
+    const importierte = conn.sqlite
+      .prepare(
+        `SELECT rowid AS zeile, ${schluessel.join(", ")} FROM ${tabelle} WHERE ${imPlan} AND zeilenart = 'importiert'`,
+      )
+      .all(planId) as Array<Record<string, string | number>>;
+    const veraltet = importierte.filter((r) => !aktiv.has(schluessel.map((s) => r[s]).join("|")));
+    const loesche = conn.sqlite.prepare(`DELETE FROM ${tabelle} WHERE rowid = ?`);
+    for (const r of veraltet) loesche.run(r.zeile);
+    return veraltet.length;
+  };
+
+  /** Neue Aufgabe aus dem SVWS (Einfügung mit den gemeinsamen Vorgaben; Konfliktverhalten bestimmt der Aufrufer). */
+  const aufgabeAusSvws = (werte: Omit<typeof aufgabe.$inferInsert, "erfasst_quelle" | "stand">) =>
+    conn.db.insert(aufgabe).values({
+      ...werte,
+      besetzung_durch: "Schulleitung",
+      fuehrende_quelle: "SVWS",
+      aktiv: true,
+      ...herkunft,
+    });
   {
     // 0. Schuleinstellungen aktualisieren (Datenschutz-Schalter bleiben standardmäßig aus!)
-    conn.db
-      .insert(schule_einstellung)
-      .values({
-        id: 1,
-        schulnummer: paket.schule.schulnummer,
-        schulname: paket.schule.bezeichnung,
-        schulform: paket.schule.schulform,
-        uebungsdaten_aktiv: optionen?.uebungsdaten ?? false,
-        stand,
-      })
-      .onConflictDoUpdate({
-        target: schule_einstellung.id,
-        set: {
-          schulnummer: paket.schule.schulnummer,
-          schulname: paket.schule.bezeichnung,
-          schulform: paket.schule.schulform,
-          uebungsdaten_aktiv: optionen?.uebungsdaten ?? false,
-          stand,
-        },
-      })
-      .run();
+    speichereSchuleinstellung(conn, {
+      schulnummer: paket.schule.schulnummer,
+      schulname: paket.schule.bezeichnung,
+      schulform: paket.schule.schulform,
+      uebungsdaten_aktiv: optionen?.uebungsdaten ?? false,
+      stand,
+    });
 
     // 1. Planstand anlegen/aktualisieren
     conn.db
       .insert(planstand)
       .values({
         plan_id: planId,
-        halbjahr: paket.abschnitt.halbjahr,
-        gilt_ab: paket.abschnitt.gilt_ab,
-        gilt_bis: paket.abschnitt.gilt_bis,
+        halbjahr: planId,
+        gilt_ab,
+        gilt_bis,
         art: "gültig",
-        bezeichnung: `SVWS-Import ${paket.abschnitt.halbjahr}`,
-        erfasst_quelle: "SVWS-Extraktor",
-        stand,
+        bezeichnung: `SVWS-Import ${planId}`,
+        ...herkunft,
       })
       .onConflictDoUpdate({
         target: planstand.plan_id,
-        set: { gilt_ab: paket.abschnitt.gilt_ab, gilt_bis: paket.abschnitt.gilt_bis, stand },
+        set: { gilt_ab, gilt_bis, stand },
       })
       .run();
 
@@ -724,8 +757,7 @@ export function uebernehmeImportPaketInTransaktion(
             bezeichnung: f.bezeichnung,
             faechergruppe: f.faechergruppe,
             aktiv: f.sichtbar,
-            erfasst_quelle: "SVWS-Extraktor",
-            stand,
+            ...herkunft,
           })
           .onConflictDoUpdate({
             target: fach.fach_id,
@@ -733,27 +765,16 @@ export function uebernehmeImportPaketInTransaktion(
           })
           .run();
       }
+      const zuordnung = { fach_id: fid, statistik_krz: statKrz };
       conn.db
         .insert(fach_extern)
-        .values({
-          quelle: "SVWS",
-          svws_fach_krz: f.fach_krz,
-          fach_id: fid,
-          statistik_krz: statKrz,
-        })
-        .onConflictDoUpdate({
-          target: [fach_extern.quelle, fach_extern.svws_fach_krz],
-          set: { fach_id: fid, statistik_krz: statKrz },
-        })
+        .values({ quelle: "SVWS", svws_fach_krz: f.fach_krz, ...zuordnung })
+        .onConflictDoUpdate({ target: [fach_extern.quelle, fach_extern.svws_fach_krz], set: zuordnung })
         .run();
     }
 
     // 3. Personen & person_extern (I5: inkl. eintritt_schule, abgang_*, gu_id aktualisieren!)
-    const personIdBySvws = new Map<number, string>();
-    const existingExtern = conn.db.select().from(person_extern).all();
-    for (const e of existingExtern) {
-      if (e.quelle === "SVWS") personIdBySvws.set(Number(e.extern_id), e.person_id);
-    }
+    const personIdBySvws = ladeSvwsPersonen(conn.db);
 
     const selectPersonExisting = conn.sqlite.prepare(
       `SELECT abgang_voraussichtlich, abgang_art, abgang_sicherheit FROM person WHERE person_id = ?`,
@@ -773,65 +794,36 @@ export function uebernehmeImportPaketInTransaktion(
         | { abgang_voraussichtlich: string | null; abgang_art: string | null; abgang_sicherheit: string | null }
         | undefined;
       // Geplante Abgangsprognosen bleiben erhalten, solange im SVWS kein vollzogener Abgang eingetragen ist
-      const nextAbgang = p.abgang_vollzogen ?? prevP?.abgang_voraussichtlich ?? null;
-      const nextAbgangArt = p.abgang_vollzogen ? p.abgang_grund : (prevP?.abgang_art ?? p.abgang_grund);
-      const nextAbgangSich = p.abgang_vollzogen ? "feststehend" : (prevP?.abgang_sicherheit ?? null);
-
+      const stammdaten = {
+        ...felder(p, "kuerzel", "name", "vorname", "status", "amt", "eintritt_schule"),
+        abgang_voraussichtlich: p.abgang_vollzogen ?? prevP?.abgang_voraussichtlich ?? null,
+        abgang_art: p.abgang_vollzogen ? p.abgang_grund : (prevP?.abgang_art ?? p.abgang_grund),
+        abgang_sicherheit: p.abgang_vollzogen ? "feststehend" : (prevP?.abgang_sicherheit ?? null),
+        stand,
+      };
       conn.db
         .insert(person)
         .values({
           person_id: pid,
-          kuerzel: p.kuerzel,
-          name: p.name,
-          vorname: p.vorname,
+          ...stammdaten,
           personalgruppe,
           dienstherr: p.person_typ === "LEHRKRAFT" ? "Land" : "Schulträger",
-          status: p.status,
-          amt: p.amt,
-          eintritt_schule: p.eintritt_schule,
-          abgang_voraussichtlich: nextAbgang,
-          abgang_art: nextAbgangArt,
-          abgang_sicherheit: nextAbgangSich,
           ist_platzhalter: false,
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
+          ...herkunft,
         })
-        .onConflictDoUpdate({
-          target: person.person_id,
-          set: {
-            kuerzel: p.kuerzel,
-            name: p.name,
-            vorname: p.vorname,
-            status: p.status,
-            amt: p.amt,
-            eintritt_schule: p.eintritt_schule,
-            abgang_voraussichtlich: nextAbgang,
-            abgang_art: nextAbgangArt,
-            abgang_sicherheit: nextAbgangSich,
-            stand,
-          },
-        })
+        .onConflictDoUpdate({ target: person.person_id, set: stammdaten })
         .run();
 
+      const kennung = { extern_id: String(p.svws_id), gu_id: p.gu_id };
       conn.db
         .insert(person_extern)
-        .values({
-          person_id: pid,
-          quelle: "SVWS",
-          extern_id: String(p.svws_id),
-          gu_id: p.gu_id,
-        })
-        .onConflictDoUpdate({
-          target: [person_extern.person_id, person_extern.quelle],
-          set: { extern_id: String(p.svws_id), gu_id: p.gu_id },
-        })
+        .values({ person_id: pid, quelle: "SVWS", ...kennung })
+        .onConflictDoUpdate({ target: [person_extern.person_id, person_extern.quelle], set: kennung })
         .run();
     }
 
     // 4. Kapazitäten (I1: veraltete importiert entfernen; I2: zeilenart='geplant' niemals überschreiben!)
-    const selKapZeilenart = conn.sqlite.prepare(
-      `SELECT zeilenart FROM kapazitaet WHERE person_id = ? AND plan_id = ? AND gilt_ab = ?`,
-    );
+    const istGeplanteKapazitaet = geplantPruefung("kapazitaet", "person_id", "plan_id", "gilt_ab");
     const activeKapKeys = new Set<string>();
     let erwarteteImportKapNettoCh = 0;
     let geschuetzteKapCount = 0;
@@ -841,58 +833,37 @@ export function uebernehmeImportPaketInTransaktion(
       if (!pid) {
         throw new Error(`Kapazität verweist auf unbekannte SVWS-Lehrkraft ${k.svws_lehrer_id}.`);
       }
-      activeKapKeys.add(`${pid}|${paket.abschnitt.gilt_ab}`);
-      const existing = selKapZeilenart.get(pid, planId, paket.abschnitt.gilt_ab) as { zeilenart: string } | undefined;
-      if (existing?.zeilenart === "geplant") {
-        geschuetzteGeplantZeilen += 1;
+      activeKapKeys.add(`${pid}|${gilt_ab}`);
+      if (istGeplanteKapazitaet(pid, planId, gilt_ab)) {
         geschuetzteKapCount += 1;
         continue;
       }
       erwarteteImportKapNettoCh +=
         k.umfang_ch - k.ermaessigung_ch - k.abwesenheit_ch + k.mehrleistung_ch;
+      const werte = {
+        gilt_bis,
+        ...felder(k, "umfang_ch", "ermaessigung_ch", "abwesenheit_ch", "mehrleistung_ch", "einsatzstatus"),
+        stand,
+      };
       conn.db
         .insert(kapazitaet)
         .values({
           person_id: pid,
           plan_id: planId,
-          gilt_ab: paket.abschnitt.gilt_ab,
-          gilt_bis: paket.abschnitt.gilt_bis,
+          gilt_ab,
           einheit: k.einheit,
-          umfang_ch: k.umfang_ch,
-          ermaessigung_ch: k.ermaessigung_ch,
-          abwesenheit_ch: k.abwesenheit_ch,
-          mehrleistung_ch: k.mehrleistung_ch,
-          einsatzstatus: k.einsatzstatus,
           andere_schule_ch: 0,
           zeilenart: "importiert",
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
+          ...herkunft,
+          ...werte,
         })
         .onConflictDoUpdate({
           target: [kapazitaet.person_id, kapazitaet.plan_id, kapazitaet.gilt_ab],
-          set: {
-            gilt_bis: paket.abschnitt.gilt_bis,
-            umfang_ch: k.umfang_ch,
-            ermaessigung_ch: k.ermaessigung_ch,
-            abwesenheit_ch: k.abwesenheit_ch,
-            mehrleistung_ch: k.mehrleistung_ch,
-            einsatzstatus: k.einsatzstatus,
-            stand,
-          },
+          set: werte,
         })
         .run();
     }
-    const existingImpKaps = conn.sqlite
-      .prepare(`SELECT person_id, gilt_ab FROM kapazitaet WHERE plan_id = ? AND zeilenart = 'importiert'`)
-      .all(planId) as Array<{ person_id: string; gilt_ab: string }>;
-    const delKap = conn.sqlite.prepare(
-      `DELETE FROM kapazitaet WHERE person_id = ? AND plan_id = ? AND gilt_ab = ? AND zeilenart = 'importiert'`,
-    );
-    for (const ek of existingImpKaps) {
-      if (!activeKapKeys.has(`${ek.person_id}|${ek.gilt_ab}`)) {
-        delKap.run(ek.person_id, planId, ek.gilt_ab);
-      }
-    }
+    entferneVeraltete("kapazitaet", ["person_id", "gilt_ab"], activeKapKeys);
 
     // 5. Qualifikationen & person_qualifikation (I10/E5: Fremdsprachen F->F6, L->L6, S->S0/S8, PI->PL/PP)
     for (const q of paket.qualifikationen) {
@@ -917,8 +888,7 @@ export function uebernehmeImportPaketInTransaktion(
             art: q.art,
             fach_id: t.fid,
             stufe: q.stufe,
-            erfasst_quelle: "SVWS-Extraktor",
-            stand,
+            ...herkunft,
           })
           .onConflictDoNothing()
           .run();
@@ -938,8 +908,7 @@ export function uebernehmeImportPaketInTransaktion(
             person_id: pid,
             qualifikation_id: qid,
             nachweis: q.art === "Lehrbefähigung" ? "Zeugnis" : "Zertifikat",
-            erfasst_quelle: "SVWS-Extraktor",
-            stand,
+            ...herkunft,
           })
           .onConflictDoNothing()
           .run();
@@ -947,32 +916,26 @@ export function uebernehmeImportPaketInTransaktion(
     }
 
     // 6. Jahrgangsgerüst & klasse_extern (I1/I2)
-    const selJgZeilenart = conn.sqlite.prepare(
-      `SELECT zeilenart FROM jahrgangsgeruest WHERE plan_id = ? AND jahrgang = ?`,
-    );
+    const istGeplanterJahrgang = geplantPruefung("jahrgangsgeruest", "plan_id", "jahrgang");
     const activeJgs = new Set<string>();
     conn.sqlite.prepare(`DELETE FROM klasse_extern WHERE plan_id = ?`).run(planId);
     for (const jg of paket.jahrgaenge) {
       activeJgs.add(jg.jahrgang);
-      const exJg = selJgZeilenart.get(planId, jg.jahrgang) as { zeilenart: string } | undefined;
-      if (exJg?.zeilenart === "geplant") {
-        geschuetzteGeplantZeilen += 1;
-      } else {
+      if (!istGeplanterJahrgang(planId, jg.jahrgang)) {
+        const werte = { ...felder(jg, "schuelerzahl", "zuege"), stand };
         conn.db
           .insert(jahrgangsgeruest)
           .values({
             plan_id: planId,
             jahrgang: jg.jahrgang,
-            schuelerzahl: jg.schuelerzahl,
-            zuege: jg.zuege,
+            ...werte,
             grundlage: "Ist",
             zeilenart: "importiert",
-            erfasst_quelle: "SVWS-Extraktor",
-            stand,
+            ...herkunft,
           })
           .onConflictDoUpdate({
             target: [jahrgangsgeruest.plan_id, jahrgangsgeruest.jahrgang],
-            set: { schuelerzahl: jg.schuelerzahl, zuege: jg.zuege, stand },
+            set: werte,
           })
           .run();
       }
@@ -981,59 +944,20 @@ export function uebernehmeImportPaketInTransaktion(
           .insert(klasse_extern)
           .values({
             plan_id: planId,
-            klassen_kuerzel: kl.klassen_kuerzel,
             jahrgang: jg.jahrgang,
-            svws_klasse_id: kl.svws_klasse_id,
-            vklasse_kuerzel: kl.vklasse_kuerzel,
+            ...felder(kl, "klassen_kuerzel", "svws_klasse_id", "vklasse_kuerzel"),
           })
           .onConflictDoNothing()
           .run();
       }
     }
-    const existingImpJgs = conn.sqlite
-      .prepare(`SELECT jahrgang FROM jahrgangsgeruest WHERE plan_id = ? AND zeilenart = 'importiert'`)
-      .all(planId) as Array<{ jahrgang: string }>;
-    const delJg = conn.sqlite.prepare(
-      `DELETE FROM jahrgangsgeruest WHERE plan_id = ? AND jahrgang = ? AND zeilenart = 'importiert'`,
-    );
-    for (const ej of existingImpJgs) {
-      if (!activeJgs.has(ej.jahrgang)) {
-        delJg.run(planId, ej.jahrgang);
-      }
-    }
+    entferneVeraltete("jahrgangsgeruest", ["jahrgang"], activeJgs);
 
     // 7. Lerngruppen, Unterrichtsaufgaben, Zuteilungen & Bedarf (I1 Bereinigung + I2 Schutz + E8 Scheingruppen + R8 Teilgruppen-Matching)
-    const selLgZeilenart = conn.sqlite.prepare(`SELECT zeilenart FROM lerngruppe WHERE lerngruppe_id = ?`);
-    const selZutZeilenart = conn.sqlite.prepare(
-      `SELECT zeilenart FROM zuteilung WHERE lerngruppe_id = ? AND person_id = ? AND ebene = ? AND gilt_ab = ?`,
-    );
-    const bestehendeTgLgs = conn.sqlite
-      .prepare(`SELECT lerngruppe_id, svws_lerngruppe_id FROM lerngruppe WHERE plan_id = ?`)
-      .all(planId) as Array<{ lerngruppe_id: string; svws_lerngruppe_id: string | null }>;
-    const bestehendeTgZuts = conn.sqlite
-      .prepare(
-        `SELECT z.lerngruppe_id, z.person_id
-         FROM zuteilung z
-         JOIN lerngruppe l ON l.lerngruppe_id = z.lerngruppe_id
-         WHERE l.plan_id = ? AND z.zeilenart = 'importiert' AND z.doppelbesetzung = 0`,
-      )
-      .all(planId) as Array<{ lerngruppe_id: string; person_id: string }>;
-    const hauptPidsByLgImp = new Map<string, Set<string>>();
-    for (const row of bestehendeTgZuts) {
-      const s = hauptPidsByLgImp.get(row.lerngruppe_id) ?? new Set<string>();
-      s.add(row.person_id);
-      hauptPidsByLgImp.set(row.lerngruppe_id, s);
-    }
-    const { lgIdBySvwsKey } = loeseTeilgruppenZuordnung(
-      planId,
-      paket.lerngruppen,
-      bestehendeTgLgs.map((l) => ({
-        lerngruppe_id: l.lerngruppe_id,
-        svws_lerngruppe_id: l.svws_lerngruppe_id,
-        hauptPersonIds: hauptPidsByLgImp.get(l.lerngruppe_id) ?? new Set<string>(),
-      })),
-      personIdBySvws,
-    );
+    const istGeplanteLerngruppe = geplantPruefung("lerngruppe", "lerngruppe_id");
+    const zuteilungsSchluessel = ["lerngruppe_id", "person_id", "ebene", "gilt_ab"];
+    const istGeplanteZuteilung = geplantPruefung("zuteilung", ...zuteilungsSchluessel);
+    const { lgIdBySvwsKey } = loeseTeilgruppenZuordnung(conn.db, planId, paket.lerngruppen, personIdBySvws);
 
     const activeLgIds = new Set<string>();
     const activeZutKeys = new Set<string>();
@@ -1054,71 +978,43 @@ export function uebernehmeImportPaketInTransaktion(
             bezeichnung: statKrz,
             faechergruppe: "",
             aktiv: true,
-            erfasst_quelle: "SVWS-Extraktor",
-            stand,
+            ...herkunft,
           })
           .onConflictDoNothing()
           .run();
       }
       const stufeKey = lg.stufe === "Sek I" ? "SEK1" : "SEK2";
       const aid = `A_U_${statKrz}_${stufeKey}`;
-      conn.db
-        .insert(aufgabe)
-        .values({
-          aufgabe_id: aid,
-          bezeichnung: `Unterricht ${statKrz} ${lg.stufe}`,
-          art: "Unterricht",
-          fach_id: fid,
-          stufe: lg.stufe,
-          besetzung_durch: "Schulleitung",
-          fuehrende_quelle: "SVWS",
-          aktiv: true,
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
-        })
+      aufgabeAusSvws({
+        aufgabe_id: aid,
+        bezeichnung: `Unterricht ${statKrz} ${lg.stufe}`,
+        art: "Unterricht",
+        fach_id: fid,
+        stufe: lg.stufe,
+      })
         .onConflictDoNothing()
         .run();
 
       const lgId = lgIdBySvwsKey.get(lg.svws_key) ?? `LG_${planId}_${lg.svws_key}`;
-      const storedSvwsLgId = lg.teilgruppen_bf ? `${lg.svws_key}|BF:${lg.teilgruppen_bf}` : lg.svws_key;
       activeLgIds.add(lgId);
-      const exLg = selLgZeilenart.get(lgId) as { zeilenart: string } | undefined;
-      if (exLg?.zeilenart === "geplant") {
-        geschuetzteGeplantZeilen += 1;
-      } else {
+      if (!istGeplanteLerngruppe(lgId)) {
+        const werte = {
+          ...felder(lg, "bezeichnung", "kursart", "wochenstunden_ch", "schuelerzahl", "gilt_in"),
+          svws_lerngruppe_id: lg.teilgruppen_bf ? `${lg.svws_key}|BF:${lg.teilgruppen_bf}` : lg.svws_key,
+          stand,
+        };
         conn.db
           .insert(lerngruppe)
           .values({
             lerngruppe_id: lgId,
             plan_id: planId,
             aufgabe_id: aid,
-            jahrgang: lg.jahrgang,
-            bezeichnung: lg.bezeichnung,
-            kursart: lg.kursart,
-            wochenstunden_ch: lg.wochenstunden_ch,
-            schuelerzahl: lg.schuelerzahl,
-            gilt_in: lg.gilt_in,
-            kooperation: lg.kooperation,
-            schiene: lg.schiene,
+            ...felder(lg, "jahrgang", "kooperation", "schiene", "svws_kurzbez", "klassen_kuerzel"),
             zeilenart: "importiert",
-            svws_lerngruppe_id: storedSvwsLgId,
-            svws_kurzbez: lg.svws_kurzbez,
-            klassen_kuerzel: lg.klassen_kuerzel,
-            erfasst_quelle: "SVWS-Extraktor",
-            stand,
+            ...herkunft,
+            ...werte,
           })
-          .onConflictDoUpdate({
-            target: lerngruppe.lerngruppe_id,
-            set: {
-              bezeichnung: lg.bezeichnung,
-              kursart: lg.kursart,
-              wochenstunden_ch: lg.wochenstunden_ch,
-              schuelerzahl: lg.schuelerzahl,
-              gilt_in: lg.gilt_in,
-              svws_lerngruppe_id: storedSvwsLgId,
-              stand,
-            },
-          })
+          .onConflictDoUpdate({ target: lerngruppe.lerngruppe_id, set: werte })
           .run();
       }
 
@@ -1136,42 +1032,31 @@ export function uebernehmeImportPaketInTransaktion(
             `Zuteilung in Lerngruppe ${lg.bezeichnung} verweist auf unbekannte SVWS-Lehrkraft ${z.svws_lehrer_id}.`,
           );
         }
-        const ebene = "Entscheidung der Schulleitung";
-        const zKey = `${lgId}|${pid}|${ebene}|${paket.abschnitt.gilt_ab}`;
-        activeZutKeys.add(zKey);
-
-        const exZut = selZutZeilenart.get(lgId, pid, ebene, paket.abschnitt.gilt_ab) as
-          | { zeilenart: string }
-          | undefined;
-        if (exZut?.zeilenart === "geplant") {
-          geschuetzteGeplantZeilen += 1;
+        const ebene = EBENE_ENTSCHEIDUNG;
+        activeZutKeys.add(`${lgId}|${pid}|${ebene}|${gilt_ab}`);
+        if (istGeplanteZuteilung(lgId, pid, ebene, gilt_ab)) {
           geschuetzteZutCount += 1;
           continue;
         }
+        const werte = {
+          gilt_bis,
+          ...felder(z, "wochenstunden_ch", "deputat_stunden_ch", "doppelbesetzung"),
+          stand,
+        };
         conn.db
           .insert(zuteilung)
           .values({
             lerngruppe_id: lgId,
             person_id: pid,
             ebene,
-            gilt_ab: paket.abschnitt.gilt_ab,
-            gilt_bis: paket.abschnitt.gilt_bis,
-            wochenstunden_ch: z.wochenstunden_ch,
-            deputat_stunden_ch: z.deputat_stunden_ch,
-            doppelbesetzung: z.doppelbesetzung,
+            gilt_ab,
             zeilenart: "importiert",
-            erfasst_quelle: "SVWS-Extraktor",
-            stand,
+            ...herkunft,
+            ...werte,
           })
           .onConflictDoUpdate({
             target: [zuteilung.lerngruppe_id, zuteilung.person_id, zuteilung.ebene, zuteilung.gilt_ab],
-            set: {
-              gilt_bis: paket.abschnitt.gilt_bis,
-              wochenstunden_ch: z.wochenstunden_ch,
-              deputat_stunden_ch: z.deputat_stunden_ch,
-              doppelbesetzung: z.doppelbesetzung,
-              stand,
-            },
+            set: werte,
           })
           .run();
         zuteilungCount += 1;
@@ -1179,23 +1064,7 @@ export function uebernehmeImportPaketInTransaktion(
     }
 
     // I1: Veraltete importierte Zuteilungen dieses Planstands entfernen (z. B. nach Lehrkraftwechsel im SVWS)
-    const existingImpZuts = conn.sqlite
-      .prepare(
-        `SELECT z.lerngruppe_id, z.person_id, z.ebene, z.gilt_ab
-         FROM zuteilung z
-         JOIN lerngruppe l ON l.lerngruppe_id = z.lerngruppe_id
-         WHERE l.plan_id = ? AND z.zeilenart = 'importiert'`,
-      )
-      .all(planId) as Array<{ lerngruppe_id: string; person_id: string; ebene: string; gilt_ab: string }>;
-    const delZut = conn.sqlite.prepare(
-      `DELETE FROM zuteilung WHERE lerngruppe_id = ? AND person_id = ? AND ebene = ? AND gilt_ab = ? AND zeilenart = 'importiert'`,
-    );
-    for (const ez of existingImpZuts) {
-      if (!activeZutKeys.has(`${ez.lerngruppe_id}|${ez.person_id}|${ez.ebene}|${ez.gilt_ab}`)) {
-        delZut.run(ez.lerngruppe_id, ez.person_id, ez.ebene, ez.gilt_ab);
-        entfernteVeralteteZuteilungen += 1;
-      }
-    }
+    entfernteVeralteteZuteilungen = entferneVeraltete("zuteilung", zuteilungsSchluessel, activeZutKeys);
 
     // I1 & N6: Veraltete importierte Lerngruppen dieses Planstands entfernen (vorab FK-Verweise sauber lösen!)
     const existingImpLgs = conn.sqlite
@@ -1228,47 +1097,27 @@ export function uebernehmeImportPaketInTransaktion(
     }
 
     // Bedarf aktualisieren (I1/I2)
-    const selBedarfZeilenart = conn.sqlite.prepare(
-      `SELECT zeilenart FROM bedarf WHERE aufgabe_id = ? AND plan_id = ?`,
-    );
+    const istGeplanterBedarf = geplantPruefung("bedarf", "aufgabe_id", "plan_id");
     const activeBedarfIds = new Set<string>();
     for (const [aid, info] of bedarfSumme.entries()) {
       activeBedarfIds.add(aid);
-      const exB = selBedarfZeilenart.get(aid, planId) as { zeilenart: string } | undefined;
-      if (exB?.zeilenart === "geplant") {
-        geschuetzteGeplantZeilen += 1;
-        continue;
-      }
+      if (istGeplanterBedarf(aid, planId)) continue;
+      const werte = { soll_stunden_ch: info.std, berechnung: `SVWS-Ist aus ${info.cnt} Lerngruppen`, stand };
       conn.db
         .insert(bedarf)
         .values({
           aufgabe_id: aid,
           plan_id: planId,
-          soll_stunden_ch: info.std,
           herkunft: "Stundentafel",
           sicherheit: "feststehend",
-          berechnung: `SVWS-Ist aus ${info.cnt} Lerngruppen`,
           zeilenart: "importiert",
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
+          ...herkunft,
+          ...werte,
         })
-        .onConflictDoUpdate({
-          target: [bedarf.aufgabe_id, bedarf.plan_id],
-          set: { soll_stunden_ch: info.std, berechnung: `SVWS-Ist aus ${info.cnt} Lerngruppen`, stand },
-        })
+        .onConflictDoUpdate({ target: [bedarf.aufgabe_id, bedarf.plan_id], set: werte })
         .run();
     }
-    const existingImpBedarfe = conn.sqlite
-      .prepare(`SELECT aufgabe_id FROM bedarf WHERE plan_id = ? AND zeilenart = 'importiert'`)
-      .all(planId) as Array<{ aufgabe_id: string }>;
-    const delBedarf = conn.sqlite.prepare(
-      `DELETE FROM bedarf WHERE aufgabe_id = ? AND plan_id = ? AND zeilenart = 'importiert'`,
-    );
-    for (const eb of existingImpBedarfe) {
-      if (!activeBedarfIds.has(eb.aufgabe_id)) {
-        delBedarf.run(eb.aufgabe_id, planId);
-      }
-    }
+    entferneVeraltete("bedarf", ["aufgabe_id"], activeBedarfIds);
 
     // 8. Einsätze aus SVWS: Klassenleitungen, Anrechnungen (ohne 945) und Schulfunktionen (I1 + I2 + I3)
     const selEinsatzExisting = conn.sqlite.prepare(
@@ -1278,15 +1127,10 @@ export function uebernehmeImportPaketInTransaktion(
     const activeEinsatzKeys = new Set<string>();
     let geschuetzteAnrCount = 0;
 
-    const upsertImportEinsatz = (row: {
-      person_id: string;
-      aufgabe_id: string;
-      rolle: string;
-      detail: string;
-      anrechnungsstunden_ch: number;
-      anrechnung_aus: string | null;
-      isAnrechnung?: boolean;
-    }) => {
+    const upsertImportEinsatz = (
+      row: Pick<typeof einsatz.$inferInsert, "person_id" | "aufgabe_id"> & { rolle: string; detail: string },
+      anrechnung?: { anrechnungsstunden_ch: number; anrechnung_aus: string },
+    ) => {
       const key = `${row.person_id}|${row.aufgabe_id}|${row.rolle}|${row.detail}`;
       activeEinsatzKeys.add(key);
       const ex = selEinsatzExisting.get(row.person_id, row.aufgabe_id, planId, row.rolle, row.detail) as
@@ -1294,30 +1138,22 @@ export function uebernehmeImportPaketInTransaktion(
         | undefined;
       if (ex?.zeilenart === "geplant") {
         geschuetzteGeplantZeilen += 1;
-        if (row.isAnrechnung) geschuetzteAnrCount += 1;
+        if (anrechnung) geschuetzteAnrCount += 1;
         return;
       }
+      const werte = { ...(anrechnung ?? { anrechnungsstunden_ch: 0, anrechnung_aus: null }), stand };
       if (ex) {
-        conn.sqlite
-          .prepare(
-            `UPDATE einsatz SET anrechnungsstunden_ch = ?, anrechnung_aus = ?, stand = ? WHERE einsatz_id = ?`,
-          )
-          .run(row.anrechnungsstunden_ch, row.anrechnung_aus, stand, ex.einsatz_id);
+        conn.db.update(einsatz).set(werte).where(eq(einsatz.einsatz_id, ex.einsatz_id)).run();
       } else {
         conn.db
           .insert(einsatz)
           .values({
             einsatz_id: newId("E"),
-            person_id: row.person_id,
-            aufgabe_id: row.aufgabe_id,
             plan_id: planId,
-            anrechnungsstunden_ch: row.anrechnungsstunden_ch,
-            anrechnung_aus: row.anrechnung_aus,
-            rolle: row.rolle,
-            detail: row.detail,
+            ...row,
             zeilenart: "importiert",
-            erfasst_quelle: "SVWS-Extraktor",
-            stand,
+            ...herkunft,
+            ...werte,
           })
           .run();
       }
@@ -1325,21 +1161,14 @@ export function uebernehmeImportPaketInTransaktion(
 
     // 8a. Klassenleitungen
     if (paket.klassenleitungen.length > 0) {
-      conn.db
-        .insert(aufgabe)
-        .values({
-          aufgabe_id: "A_GVP_KL",
-          bezeichnung: "Klassenleitung (Sekundarstufe I)",
-          art: "Klassenleitung",
-          funktionsart: "dauerhaft übertragen",
-          gvp_bereich: "1.3 Stufenkoordination",
-          gvp_sortierung: 100,
-          besetzung_durch: "Schulleitung",
-          fuehrende_quelle: "SVWS",
-          aktiv: true,
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
-        })
+      aufgabeAusSvws({
+        aufgabe_id: "A_GVP_KL",
+        bezeichnung: "Klassenleitung (Sekundarstufe I)",
+        art: "Klassenleitung",
+        funktionsart: "dauerhaft übertragen",
+        gvp_bereich: "1.3 Stufenkoordination",
+        gvp_sortierung: 100,
+      })
         .onConflictDoNothing()
         .run();
       for (const kl of paket.klassenleitungen) {
@@ -1350,8 +1179,6 @@ export function uebernehmeImportPaketInTransaktion(
           aufgabe_id: "A_GVP_KL",
           rolle: kl.rolle,
           detail: kl.klassen_kuerzel,
-          anrechnungsstunden_ch: 0,
-          anrechnung_aus: null,
         });
       }
     }
@@ -1379,30 +1206,18 @@ export function uebernehmeImportPaketInTransaktion(
     }
     for (const item of anrAgg.values()) {
       const aid = `A_ANR_SVWS_${item.grund}`;
-      conn.db
-        .insert(aufgabe)
-        .values({
-          aufgabe_id: aid,
-          bezeichnung: `SVWS-Anrechnung Schlüssel ${item.grund}`,
-          art: "Anrechnung",
-          asd_anrechnungsgrund: item.grund,
-          besetzung_durch: "Schulleitung",
-          fuehrende_quelle: "SVWS",
-          aktiv: true,
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
-        })
+      aufgabeAusSvws({
+        aufgabe_id: aid,
+        bezeichnung: `SVWS-Anrechnung Schlüssel ${item.grund}`,
+        art: "Anrechnung",
+        asd_anrechnungsgrund: item.grund,
+      })
         .onConflictDoNothing()
         .run();
-      upsertImportEinsatz({
-        person_id: item.pid,
-        aufgabe_id: aid,
-        rolle: "Inhaber",
-        detail: item.grund,
-        anrechnungsstunden_ch: item.stundenCh,
-        anrechnung_aus: item.topf,
-        isAnrechnung: true,
-      });
+      upsertImportEinsatz(
+        { person_id: item.pid, aufgabe_id: aid, rolle: "Inhaber", detail: item.grund },
+        { anrechnungsstunden_ch: item.stundenCh, anrechnung_aus: item.topf },
+      );
       anrechnungCount += 1;
     }
 
@@ -1410,114 +1225,63 @@ export function uebernehmeImportPaketInTransaktion(
     for (const fn of paket.funktionen) {
       if (fn.zuordnungen.length === 0) continue;
       const aid = `A_FN_SVWS_${fn.svws_funktion_id}`;
-      conn.db
-        .insert(aufgabe)
-        .values({
-          aufgabe_id: aid,
-          bezeichnung: fn.bezeichnung,
-          art: "Funktion",
-          svws_funktion_id: fn.svws_funktion_id,
-          besetzung_durch: "Schulleitung",
-          fuehrende_quelle: "SVWS",
-          aktiv: true,
-          erfasst_quelle: "SVWS-Extraktor",
-          stand,
-        })
-        .onConflictDoUpdate({
-          target: aufgabe.aufgabe_id,
-          set: { bezeichnung: fn.bezeichnung, stand },
-        })
+      aufgabeAusSvws({
+        aufgabe_id: aid,
+        bezeichnung: fn.bezeichnung,
+        art: "Funktion",
+        svws_funktion_id: fn.svws_funktion_id,
+      })
+        .onConflictDoUpdate({ target: aufgabe.aufgabe_id, set: { bezeichnung: fn.bezeichnung, stand } })
         .run();
       for (const lid of fn.zuordnungen) {
         const pid = personIdBySvws.get(lid);
         if (!pid) continue;
-        upsertImportEinsatz({
-          person_id: pid,
-          aufgabe_id: aid,
-          rolle: "Leitung",
-          detail: "",
-          anrechnungsstunden_ch: 0,
-          anrechnung_aus: null,
-        });
+        upsertImportEinsatz({ person_id: pid, aufgabe_id: aid, rolle: "Leitung", detail: "" });
         funktionCount += 1;
       }
     }
 
     // I1: Veraltete importierte Einsätze dieses Planstands entfernen
-    const existingImpEinsaetze = conn.sqlite
-      .prepare(
-        `SELECT einsatz_id, person_id, aufgabe_id, rolle, detail
-         FROM einsatz WHERE plan_id = ? AND zeilenart = 'importiert'`,
-      )
-      .all(planId) as Array<{
-      einsatz_id: string;
-      person_id: string;
-      aufgabe_id: string;
-      rolle: string;
-      detail: string;
-    }>;
-    const delEinsatz = conn.sqlite.prepare(
-      `DELETE FROM einsatz WHERE einsatz_id = ? AND zeilenart = 'importiert'`,
-    );
-    for (const ee of existingImpEinsaetze) {
-      if (!activeEinsatzKeys.has(`${ee.person_id}|${ee.aufgabe_id}|${ee.rolle}|${ee.detail}`)) {
-        delEinsatz.run(ee.einsatz_id);
-      }
-    }
+    entferneVeraltete("einsatz", ["person_id", "aufgabe_id", "rolle", "detail"], activeEinsatzKeys);
 
     // 9. I4: Echte Post-Write-Summenprobe INNERHALB der Transaktion (rollt bei Abweichung atomar zurück!)
+    const pruefeSumme = (probe: string, sollName: string, sollCh: number, summeSql: string) => {
+      const { s: dbCh } = conn.sqlite.prepare(summeSql).get(planId) as { s: number };
+      if (Math.abs(dbCh - sollCh) > 1) {
+        throw new Error(
+          `Post-Write-${probe} fehlgeschlagen: DB=${dbCh / 100} Std. vs. ${sollName}=${sollCh / 100} Std.`,
+        );
+      }
+    };
     if (geschuetzteZutCount === 0) {
-      const dbUnterricht =
-        (
-          conn.sqlite
-            .prepare(
-              `SELECT COALESCE(SUM(z.deputat_stunden_ch), 0) AS s
-               FROM zuteilung z
-               JOIN lerngruppe l ON l.lerngruppe_id = z.lerngruppe_id
-               WHERE l.plan_id = ? AND z.zeilenart = 'importiert'`,
-            )
-            .get(planId) as { s: number }
-        )?.s ?? 0;
-      if (Math.abs(dbUnterricht - paket.summenprobe_quelle.unterricht_deputat_gesamt_ch) > 1) {
-        throw new Error(
-          `Post-Write-Summenprobe Unterricht fehlgeschlagen: DB=${dbUnterricht / 100} Std. vs. Quelle=${paket.summenprobe_quelle.unterricht_deputat_gesamt_ch / 100} Std.`,
-        );
-      }
+      pruefeSumme(
+        "Summenprobe Unterricht",
+        "Quelle",
+        quelle.unterricht_deputat_gesamt_ch,
+        `SELECT COALESCE(SUM(z.deputat_stunden_ch), 0) AS s
+         FROM zuteilung z
+         JOIN lerngruppe l ON l.lerngruppe_id = z.lerngruppe_id
+         WHERE l.plan_id = ? AND z.zeilenart = 'importiert'`,
+      );
     }
-
     if (geschuetzteAnrCount === 0) {
-      const dbAnrechnung =
-        (
-          conn.sqlite
-            .prepare(
-              `SELECT COALESCE(SUM(anrechnungsstunden_ch), 0) AS s
-               FROM einsatz
-               WHERE plan_id = ? AND zeilenart = 'importiert' AND aufgabe_id LIKE 'A_ANR_SVWS_%'`,
-            )
-            .get(planId) as { s: number }
-        )?.s ?? 0;
-      if (Math.abs(dbAnrechnung - paket.summenprobe_quelle.anrechnung_gesamt_ohne_945_ch) > 1) {
-        throw new Error(
-          `Post-Write-Summenprobe Anrechnung fehlgeschlagen: DB=${dbAnrechnung / 100} Std. vs. Quelle=${paket.summenprobe_quelle.anrechnung_gesamt_ohne_945_ch / 100} Std.`,
-        );
-      }
+      pruefeSumme(
+        "Summenprobe Anrechnung",
+        "Quelle",
+        quelle.anrechnung_gesamt_ohne_945_ch,
+        `SELECT COALESCE(SUM(anrechnungsstunden_ch), 0) AS s
+         FROM einsatz
+         WHERE plan_id = ? AND zeilenart = 'importiert' AND aufgabe_id LIKE 'A_ANR_SVWS_%'`,
+      );
     }
-
     if (geschuetzteKapCount === 0) {
-      const dbKapNetto =
-        (
-          conn.sqlite
-            .prepare(
-              `SELECT COALESCE(SUM(umfang_ch - ermaessigung_ch - abwesenheit_ch + mehrleistung_ch), 0) AS s
-               FROM kapazitaet WHERE plan_id = ? AND zeilenart = 'importiert'`,
-            )
-            .get(planId) as { s: number }
-        )?.s ?? 0;
-      if (Math.abs(dbKapNetto - erwarteteImportKapNettoCh) > 1) {
-        throw new Error(
-          `Post-Write-Kapazitätsprobe fehlgeschlagen: DB=${dbKapNetto / 100} Std. vs. Paket=${erwarteteImportKapNettoCh / 100} Std.`,
-        );
-      }
+      pruefeSumme(
+        "Kapazitätsprobe",
+        "Paket",
+        erwarteteImportKapNettoCh,
+        `SELECT COALESCE(SUM(umfang_ch - ermaessigung_ch - abwesenheit_ch + mehrleistung_ch), 0) AS s
+         FROM kapazitaet WHERE plan_id = ? AND zeilenart = 'importiert'`,
+      );
     }
     const fkErrors = conn.sqlite.pragma("foreign_key_check") as unknown[];
     if (fkErrors.length > 0) {
@@ -1525,7 +1289,7 @@ export function uebernehmeImportPaketInTransaktion(
     }
   }
 
-  // 9. Stufe 3 Sekretariatsliste „Im SVWS zu berichtigen“ synchronisieren & behobene automatisch abhaken (P2-2, P2-3)
+  // 10. Stufe 3 Sekretariatsliste „Im SVWS zu berichtigen“ synchronisieren & behobene automatisch abhaken (P2-2, P2-3)
   const aktiveSvwsSchluessel = new Set<string>();
   const jetztIso = new Date().toISOString();
   const existingByKey = new Map(
@@ -1582,19 +1346,15 @@ export function uebernehmeImportPaketInTransaktion(
 
     // P2-3: Wiederöffnen nach manuellem Erledigt protokollieren
     if (prev && prev.status === "erledigt") {
-      conn.db
-        .insert(aenderungsprotokoll)
-        .values({
-          log_id: newId("LOG"),
-          zeitpunkt: jetztIso,
-          benutzer_kennung: "SVWS-Import",
-          tabelle: "svws_berichtigung",
-          datensatz_id: prev.berichtigung_id,
-          aktion: "svws_berichtigung_wiedergeoeffnet_import",
-          alt_wert_json: JSON.stringify({ status: prev.status, erledigt_von: prev.erledigt_von }),
-          neu_wert_json: JSON.stringify({ status: "offen", code: w.code }),
-        })
-        .run();
+      protokolliere(conn, {
+        zeitpunkt: jetztIso,
+        benutzer_kennung: "SVWS-Import",
+        tabelle: "svws_berichtigung",
+        datensatz_id: prev.berichtigung_id,
+        aktion: "svws_berichtigung_wiedergeoeffnet_import",
+        alt: { status: prev.status, erledigt_von: prev.erledigt_von },
+        neu: { status: "offen", code: w.code },
+      });
     }
   }
   const updBerErledigt = conn.sqlite.prepare(
@@ -1605,19 +1365,15 @@ export function uebernehmeImportPaketInTransaktion(
   for (const row of existingByKey.values()) {
     if (row.status === "offen" && !aktiveSvwsSchluessel.has(row.schluessel)) {
       updBerErledigt.run(jetztIso, row.berichtigung_id);
-      conn.db
-        .insert(aenderungsprotokoll)
-        .values({
-          log_id: newId("LOG"),
-          zeitpunkt: jetztIso,
-          benutzer_kennung: "SVWS-Import",
-          tabelle: "svws_berichtigung",
-          datensatz_id: row.berichtigung_id,
-          aktion: "svws_berichtigung_auto_erledigt",
-          alt_wert_json: JSON.stringify({ status: "offen" }),
-          neu_wert_json: JSON.stringify({ status: "erledigt", erledigt_von: "Auto-Abgleich Folgeimport" }),
-        })
-        .run();
+      protokolliere(conn, {
+        zeitpunkt: jetztIso,
+        benutzer_kennung: "SVWS-Import",
+        tabelle: "svws_berichtigung",
+        datensatz_id: row.berichtigung_id,
+        aktion: "svws_berichtigung_auto_erledigt",
+        alt: { status: "offen" },
+        neu: { status: "erledigt", erledigt_von: "Auto-Abgleich Folgeimport" },
+      });
     }
   }
 
@@ -1641,24 +1397,25 @@ export function uebernehmeImportPaket(
   paket: ImportPaketV1,
   optionen?: { backupDir?: string; uebungsdaten?: boolean },
 ): ImportUebernahmeErgebnis {
-  let backupPath: string | null = null;
-  if (conn.dbPath !== ":memory:" && optionen?.backupDir) {
-    const ts = new Date().toISOString().replace(/[:.]/g, "-");
-    const target = path.join(optionen.backupDir, `vor-import-${ts}.sqlite`);
-    const res = createVerifiedBackup(conn.sqlite, target);
-    backupPath = res.backupPath;
-  }
-
+  const backupPath = legeVorabBackupAn(conn, optionen?.backupDir, "vor-import");
   const kern = withImmediateTransaction(conn.sqlite, () =>
-    uebernehmeImportPaketInTransaktion(conn, paket, {
-      uebungsdaten: optionen?.uebungsdaten,
-    }),
+    uebernehmeImportPaketInTransaktion(conn, paket, { uebungsdaten: optionen?.uebungsdaten }),
   );
+  return { ...kern, backupPath };
+}
 
-  return {
-    ...kern,
-    backupPath,
-  };
+type JsonZeile = Record<string, unknown>;
+
+function texte<K extends string>(r: JsonZeile, ...namen: K[]): Record<K, string> {
+  return Object.fromEntries(namen.map((n) => [n, String(r[n])])) as Record<K, string>;
+}
+
+function optionaleTexte<K extends string>(r: JsonZeile, ...namen: K[]): Record<K, string | null> {
+  return Object.fromEntries(namen.map((n) => [n, r[n] ?? null])) as Record<K, string | null>;
+}
+
+function stunden(wert: unknown): number {
+  return toCentihours(Number(wert ?? 0));
 }
 
 /** Importiert die komplette synthetische Musterschule (musterschule.json) in die SQLite-Datenbank. */
@@ -1666,9 +1423,24 @@ export function importiereMusterschuleJson(
   conn: FachwerkConnection,
   raw: Record<string, unknown>,
 ): { planstaende: number; personen: number; lerngruppen: number } {
-  const data = raw as Record<string, Array<Record<string, unknown>>>;
+  const data = raw as Record<string, JsonZeile[]>;
   const meta = (raw.meta ?? {}) as Record<string, string>;
   const stand = meta.stand ?? "2026-10-15";
+
+  /** Überträgt alle JSON-Zeilen einer Tabelle; `quelle` gilt, wenn die Zeile keine eigene Herkunft nennt. */
+  const uebernimm = <T extends SQLiteTable>(
+    tabelle: T,
+    quelle: string,
+    abbildung: (r: JsonZeile) => Omit<T["$inferInsert"], "erfasst_quelle" | "stand">,
+  ) => {
+    for (const r of data[getTableName(tabelle)] ?? []) {
+      const herkunft = { erfasst_quelle: String(r.erfasst_quelle ?? quelle), stand: String(r.stand ?? stand) };
+      conn.db
+        .insert(tabelle)
+        .values({ ...abbildung(r), ...herkunft } as T["$inferInsert"])
+        .run();
+    }
+  };
 
   withImmediateTransaction(conn.sqlite, () => {
     // Vorhandene Fachdaten zurücksetzen (Auth-Tabellen bleiben unberührt!)
@@ -1711,50 +1483,24 @@ export function importiereMusterschuleJson(
       conn.sqlite.exec(`DELETE FROM "${tbl}"`);
     }
 
-    conn.db
-      .insert(schule_einstellung)
-      .values({
-        id: 1,
-        schulnummer: "999001",
-        schulname: "Muster-Gymnasium Weststadt",
-        schulform: "GY",
-        uebungsdaten_aktiv: true,
-        stand,
-      })
-      .onConflictDoUpdate({
-        target: schule_einstellung.id,
-        set: {
-          schulnummer: "999001",
-          schulname: "Muster-Gymnasium Weststadt",
-          schulform: "GY",
-          uebungsdaten_aktiv: true,
-          stand,
-        },
-      })
-      .run();
+    speichereSchuleinstellung(conn, {
+      schulnummer: "999001",
+      schulname: "Muster-Gymnasium Weststadt",
+      schulform: "GY",
+      uebungsdaten_aktiv: true,
+      stand,
+    });
 
     // Planstände zuerst ohne Selbstbezüge, danach partner_plan_id/basis_plan_id setzen
-    for (const p of data.planstand ?? []) {
-      conn.db
-        .insert(planstand)
-        .values({
-          plan_id: String(p.plan_id),
-          halbjahr: String(p.halbjahr),
-          gilt_ab: String(p.gilt_ab),
-          gilt_bis: String(p.gilt_bis),
-          art: String(p.art),
-          basis_plan_id: null,
-          partner_plan_id: null,
-          bezeichnung: String(p.bezeichnung),
-          anrechnungskontingent_ch: toCentihours(Number(p.anrechnungskontingent_std ?? 0)),
-          leitungszeit_ch: toCentihours(Number(p.leitungszeit_std ?? 0)),
-          stellen_soll_ch: toCentihours(Number(p.stellen_soll_std ?? 0)),
-          svws_planungsabschnitt_id: (p.svws_planungsabschnitt_id as number | null) ?? null,
-          erfasst_quelle: String(p.erfasst_quelle ?? "Musterschule"),
-          stand: String(p.stand ?? stand),
-        })
-        .run();
-    }
+    uebernimm(planstand, "Musterschule", (p) => ({
+      ...texte(p, "plan_id", "halbjahr", "gilt_ab", "gilt_bis", "art", "bezeichnung"),
+      basis_plan_id: null,
+      partner_plan_id: null,
+      anrechnungskontingent_ch: stunden(p.anrechnungskontingent_std),
+      leitungszeit_ch: stunden(p.leitungszeit_std),
+      stellen_soll_ch: stunden(p.stellen_soll_std),
+      svws_planungsabschnitt_id: (p.svws_planungsabschnitt_id as number | null) ?? null,
+    }));
     const updPlan = conn.sqlite.prepare(
       `UPDATE planstand SET basis_plan_id = ?, partner_plan_id = ? WHERE plan_id = ?`,
     );
@@ -1764,331 +1510,136 @@ export function importiereMusterschuleJson(
       }
     }
 
-    for (const s of data.prognoseszenario ?? []) {
-      conn.db
-        .insert(prognoseszenario)
-        .values({
-          szenario_id: String(s.szenario_id),
-          bezeichnung: String(s.bezeichnung),
-          beschreibung: (s.beschreibung as string | null) ?? null,
-          ist_standard: Boolean(s.ist_standard),
-          kurs_max_gk: Number(s.kurs_max_gk ?? 28),
-          kurs_max_lk: Number(s.kurs_max_lk ?? 24),
-          erfasst_quelle: String(s.erfasst_quelle ?? "Musterschule"),
-          stand: String(s.stand ?? stand),
-        })
-        .run();
-    }
-    for (const ep of data.eingangsprognose ?? []) {
-      conn.db
-        .insert(eingangsprognose)
-        .values({
-          szenario_id: String(ep.szenario_id),
-          schuljahr: String(ep.schuljahr),
-          zuege: Number(ep.zuege),
-          schuelerzahl: Number(ep.schuelerzahl),
-          grundlage: String(ep.grundlage),
-          erfasst_quelle: String(ep.erfasst_quelle ?? "Musterschule"),
-          stand: String(ep.stand ?? stand),
-        })
-        .run();
-    }
-    for (const ua of data.uebergangsannahme ?? []) {
-      conn.db
-        .insert(uebergangsannahme)
-        .values({
-          szenario_id: String(ua.szenario_id),
-          ziel_jahrgang: String(ua.ziel_jahrgang),
-          verbleib_faktor: Number(ua.verbleib_faktor),
-          zuzug_extern: Number(ua.zuzug_extern),
-          grundlage: String(ua.grundlage),
-          erfasst_quelle: String(ua.erfasst_quelle ?? "Musterschule"),
-          stand: String(ua.stand ?? stand),
-        })
-        .run();
-    }
-    for (const f of data.fach ?? []) {
-      conn.db
-        .insert(fach)
-        .values({
-          fach_id: String(f.fach_id),
-          kuerzel: String(f.kuerzel),
-          bezeichnung: String(f.bezeichnung),
-          faechergruppe: String(f.faechergruppe ?? ""),
-          aktiv: Boolean(f.aktiv ?? true),
-          erfasst_quelle: String(f.erfasst_quelle ?? "Musterschule"),
-          stand: String(f.stand ?? stand),
-        })
-        .run();
-    }
-    for (const p of data.person ?? []) {
-      conn.db
-        .insert(person)
-        .values({
-          person_id: String(p.person_id),
-          kuerzel: String(p.kuerzel),
-          name: String(p.name),
-          vorname: String(p.vorname ?? ""),
-          geburtsdatum: (p.geburtsdatum as string | null) ?? null,
-          personalgruppe: String(p.personalgruppe),
-          dienstherr: String(p.dienstherr),
-          lehramt: (p.lehramt as string | null) ?? null,
-          status: (p.status as string | null) ?? null,
-          amt: (p.amt as string | null) ?? null,
-          eintritt_schule: (p.eintritt_schule as string | null) ?? null,
-          befristet_bis: (p.befristet_bis as string | null) ?? null,
-          abgang_voraussichtlich: (p.abgang_voraussichtlich as string | null) ?? null,
-          abgang_art: (p.abgang_art as string | null) ?? null,
-          abgang_sicherheit: (p.abgang_sicherheit as string | null) ?? null,
-          ist_platzhalter: Boolean(p.ist_platzhalter ?? false),
-          erfasst_quelle: String(p.erfasst_quelle ?? "Musterschule"),
-          stand: String(p.stand ?? stand),
-        })
-        .run();
-    }
-    for (const k of data.kapazitaet ?? []) {
-      conn.db
-        .insert(kapazitaet)
-        .values({
-          person_id: String(k.person_id),
-          plan_id: String(k.plan_id),
-          gilt_ab: String(k.gilt_ab),
-          gilt_bis: String(k.gilt_bis),
-          einheit: String(k.einheit),
-          umfang_ch: toCentihours(Number(k.umfang_std ?? 0)),
-          ermaessigung_ch: toCentihours(Number(k.ermaessigung_std ?? 0)),
-          abwesenheit_ch: toCentihours(Number(k.abwesenheit_std ?? 0)),
-          mehrleistung_ch: toCentihours(Number(k.mehrleistung_std ?? 0)),
-          einsatzstatus: String(k.einsatzstatus),
-          andere_schule_ch: toCentihours(Number(k.andere_schule_std ?? 0)),
-          zeilenart: String(k.zeilenart ?? "importiert"),
-          erfasst_quelle: String(k.erfasst_quelle ?? "Musterschule"),
-          stand: String(k.stand ?? stand),
-        })
-        .run();
-    }
-    for (const q of data.qualifikation ?? []) {
-      conn.db
-        .insert(qualifikation)
-        .values({
-          qualifikation_id: String(q.qualifikation_id),
-          bezeichnung: String(q.bezeichnung),
-          art: String(q.art),
-          fach_id: (q.fach_id as string | null) ?? null,
-          stufe: (q.stufe as string | null) ?? null,
-          erfasst_quelle: String(q.erfasst_quelle ?? "Musterschule"),
-          stand: String(q.stand ?? stand),
-        })
-        .run();
-    }
-    for (const pq of data.person_qualifikation ?? []) {
-      conn.db
-        .insert(person_qualifikation)
-        .values({
-          id: `PQ_${pq.person_id}_${pq.qualifikation_id}`,
-          person_id: String(pq.person_id),
-          qualifikation_id: String(pq.qualifikation_id),
-          nachweis: String(pq.nachweis),
-          erworben_am: (pq.erworben_am as string | null) ?? null,
-          gueltig_bis: (pq.gueltig_bis as string | null) ?? null,
-          erfasst_quelle: String(pq.erfasst_quelle ?? "Musterschule"),
-          stand: String(pq.stand ?? stand),
-        })
-        .run();
-    }
-    for (const z of data.schulprogrammziel ?? []) {
-      conn.db
-        .insert(schulprogrammziel)
-        .values({
-          ziel_id: String(z.ziel_id),
-          bezeichnung: String(z.bezeichnung),
-          beschlossen_am: (z.beschlossen_am as string | null) ?? null,
-          gueltig_bis: (z.gueltig_bis as string | null) ?? null,
-          erfasst_quelle: String(z.erfasst_quelle ?? "Musterschule"),
-          stand: String(z.stand ?? stand),
-        })
-        .run();
-    }
+    uebernimm(prognoseszenario, "Musterschule", (s) => ({
+      ...texte(s, "szenario_id", "bezeichnung"),
+      ...optionaleTexte(s, "beschreibung"),
+      ist_standard: Boolean(s.ist_standard),
+      kurs_max_gk: Number(s.kurs_max_gk ?? 28),
+      kurs_max_lk: Number(s.kurs_max_lk ?? 24),
+    }));
+    uebernimm(eingangsprognose, "Musterschule", (ep) => ({
+      ...texte(ep, "szenario_id", "schuljahr", "grundlage"),
+      zuege: Number(ep.zuege),
+      schuelerzahl: Number(ep.schuelerzahl),
+    }));
+    uebernimm(uebergangsannahme, "Musterschule", (ua) => ({
+      ...texte(ua, "szenario_id", "ziel_jahrgang", "grundlage"),
+      verbleib_faktor: Number(ua.verbleib_faktor),
+      zuzug_extern: Number(ua.zuzug_extern),
+    }));
+    uebernimm(fach, "Musterschule", (f) => ({
+      ...texte(f, "fach_id", "kuerzel", "bezeichnung"),
+      faechergruppe: String(f.faechergruppe ?? ""),
+      aktiv: Boolean(f.aktiv ?? true),
+    }));
+    uebernimm(person, "Musterschule", (p) => ({
+      ...texte(p, "person_id", "kuerzel", "name", "personalgruppe", "dienstherr"),
+      ...optionaleTexte(p, "geburtsdatum", "lehramt", "status", "amt", "eintritt_schule", "befristet_bis"),
+      ...optionaleTexte(p, "abgang_voraussichtlich", "abgang_art", "abgang_sicherheit"),
+      vorname: String(p.vorname ?? ""),
+      ist_platzhalter: Boolean(p.ist_platzhalter ?? false),
+    }));
+    uebernimm(kapazitaet, "Musterschule", (k) => ({
+      ...texte(k, "person_id", "plan_id", "gilt_ab", "gilt_bis", "einheit", "einsatzstatus"),
+      umfang_ch: stunden(k.umfang_std),
+      ermaessigung_ch: stunden(k.ermaessigung_std),
+      abwesenheit_ch: stunden(k.abwesenheit_std),
+      mehrleistung_ch: stunden(k.mehrleistung_std),
+      andere_schule_ch: stunden(k.andere_schule_std),
+      zeilenart: String(k.zeilenart ?? "importiert"),
+    }));
+    uebernimm(qualifikation, "Musterschule", (q) => ({
+      ...texte(q, "qualifikation_id", "bezeichnung", "art"),
+      ...optionaleTexte(q, "fach_id", "stufe"),
+    }));
+    uebernimm(person_qualifikation, "Musterschule", (pq) => ({
+      ...texte(pq, "person_id", "qualifikation_id", "nachweis"),
+      ...optionaleTexte(pq, "erworben_am", "gueltig_bis"),
+      id: `PQ_${pq.person_id}_${pq.qualifikation_id}`,
+    }));
+    uebernimm(schulprogrammziel, "Musterschule", (z) => ({
+      ...texte(z, "ziel_id", "bezeichnung"),
+      ...optionaleTexte(z, "beschlossen_am", "gueltig_bis"),
+    }));
     // Aufgaben zuerst ohne Selbstbezug, danach uebergeordnete_aufgabe_id
-    for (const a of data.aufgabe ?? []) {
-      conn.db
-        .insert(aufgabe)
-        .values({
-          aufgabe_id: String(a.aufgabe_id),
-          bezeichnung: String(a.bezeichnung),
-          art: String(a.art),
-          funktionsart: (a.funktionsart as string | null) ?? null,
-          gvp_bereich: (a.gvp_bereich as string | null) ?? null,
-          gvp_sortierung: (a.gvp_sortierung as number | null) ?? null,
-          aufgabenbeschreibung: (a.aufgabenbeschreibung as string | null) ?? null,
-          uebergeordnete_aufgabe_id: null,
-          fach_id: (a.fach_id as string | null) ?? null,
-          stufe: (a.stufe as string | null) ?? null,
-          ziel_id: (a.ziel_id as string | null) ?? null,
-          fundstelle: (a.fundstelle as string | null) ?? null,
-          besetzung_durch: (a.besetzung_durch as string | null) ?? null,
-          asd_anrechnungsgrund: (a.asd_anrechnungsgrund as string | null) ?? null,
-          fuehrende_quelle: String(a.fuehrende_quelle ?? "Werkzeug"),
-          svws_funktion_id: (a.svws_funktion_id as number | null) ?? null,
-          aktiv: Boolean(a.aktiv ?? true),
-          erfasst_quelle: String(a.erfasst_quelle ?? "Musterschule"),
-          stand: String(a.stand ?? stand),
-        })
-        .run();
-    }
+    uebernimm(aufgabe, "Musterschule", (a) => ({
+      ...texte(a, "aufgabe_id", "bezeichnung", "art"),
+      ...optionaleTexte(a, "funktionsart", "gvp_bereich", "aufgabenbeschreibung", "fach_id", "stufe"),
+      ...optionaleTexte(a, "ziel_id", "fundstelle", "besetzung_durch", "asd_anrechnungsgrund"),
+      gvp_sortierung: (a.gvp_sortierung as number | null) ?? null,
+      uebergeordnete_aufgabe_id: null,
+      fuehrende_quelle: String(a.fuehrende_quelle ?? "Werkzeug"),
+      svws_funktion_id: (a.svws_funktion_id as number | null) ?? null,
+      aktiv: Boolean(a.aktiv ?? true),
+    }));
     const updAufg = conn.sqlite.prepare(`UPDATE aufgabe SET uebergeordnete_aufgabe_id = ? WHERE aufgabe_id = ?`);
     for (const a of data.aufgabe ?? []) {
       if (a.uebergeordnete_aufgabe_id) updAufg.run(a.uebergeordnete_aufgabe_id, a.aufgabe_id);
     }
 
-    for (const v of data.voraussetzung ?? []) {
-      conn.db
-        .insert(voraussetzung)
-        .values({
-          aufgabe_id: String(v.aufgabe_id),
-          qualifikation_id: String(v.qualifikation_id),
-          pflicht: Boolean(v.pflicht ?? true),
-          erfasst_quelle: String(v.erfasst_quelle ?? "Musterschule"),
-          stand: String(v.stand ?? stand),
-        })
-        .run();
-    }
-    for (const b of data.bedarf ?? []) {
-      conn.db
-        .insert(bedarf)
-        .values({
-          aufgabe_id: String(b.aufgabe_id),
-          plan_id: String(b.plan_id),
-          soll_stunden_ch: toCentihours(Number(b.soll_stunden ?? 0)),
-          soll_personen: (b.soll_personen as number | null) ?? null,
-          soll_vertretung: (b.soll_vertretung as number | null) ?? null,
-          anrechnung_vorgesehen_ch: toCentihours(Number(b.anrechnung_vorgesehen ?? 0)),
-          anrechnung_aus: (b.anrechnung_aus as string | null) ?? null,
-          herkunft: String(b.herkunft ?? "Stundentafel"),
-          sicherheit: String(b.sicherheit ?? "feststehend"),
-          berechnung: (b.berechnung as string | null) ?? null,
-          zeilenart: String(b.zeilenart ?? "importiert"),
-          erfasst_quelle: String(b.erfasst_quelle ?? "Musterschule"),
-          stand: String(b.stand ?? stand),
-        })
-        .run();
-    }
-    for (const st of data.stundentafel ?? []) {
-      conn.db
-        .insert(stundentafel)
-        .values({
-          aufgabe_id: String(st.aufgabe_id),
-          jahrgang: String(st.jahrgang),
-          gueltig_ab: String(st.gueltig_ab),
-          wochenstunden_ch: toCentihours(Number(st.wochenstunden)),
-          halbjahre: String(st.halbjahre ?? "beide"),
-          erfasst_quelle: String(st.erfasst_quelle ?? "Musterschule"),
-          stand: String(st.stand ?? stand),
-        })
-        .run();
-    }
-    for (const jg of data.jahrgangsgeruest ?? []) {
-      conn.db
-        .insert(jahrgangsgeruest)
-        .values({
-          plan_id: String(jg.plan_id),
-          jahrgang: String(jg.jahrgang),
-          schuelerzahl: Number(jg.schuelerzahl),
-          zuege: (jg.zuege as number | null) ?? null,
-          grundlage: String(jg.grundlage),
-          zeilenart: String(jg.zeilenart ?? "importiert"),
-          erfasst_quelle: String(jg.erfasst_quelle ?? "Musterschule"),
-          stand: String(jg.stand ?? stand),
-        })
-        .run();
-    }
-    for (const e of data.einsatz ?? []) {
-      conn.db
-        .insert(einsatz)
-        .values({
-          einsatz_id: String(e.einsatz_id),
-          person_id: String(e.person_id),
-          aufgabe_id: String(e.aufgabe_id),
-          plan_id: String(e.plan_id),
-          unterrichtsstunden_ch: toCentihours(Number(e.unterrichtsstunden ?? 0)),
-          doppelbesetzung_ch: toCentihours(Number(e.doppelbesetzung_std ?? 0)),
-          anrechnungsstunden_ch: toCentihours(Number(e.anrechnungsstunden ?? 0)),
-          anrechnung_aus: (e.anrechnung_aus as string | null) ?? null,
-          rolle: String(e.rolle),
-          detail: String(e.detail ?? ""),
-          beginnt_am: (e.beginnt_am as string | null) ?? null,
-          endet_am: (e.endet_am as string | null) ?? null,
-          zeilenart: String(e.zeilenart ?? "geplant"),
-          erfasst_quelle: String(e.erfasst_quelle ?? "Musterschule"),
-          stand: String(e.stand ?? stand),
-        })
-        .run();
-    }
+    uebernimm(voraussetzung, "Musterschule", (v) => ({
+      ...texte(v, "aufgabe_id", "qualifikation_id"),
+      pflicht: Boolean(v.pflicht ?? true),
+    }));
+    uebernimm(bedarf, "Musterschule", (b) => ({
+      ...texte(b, "aufgabe_id", "plan_id"),
+      ...optionaleTexte(b, "anrechnung_aus", "berechnung"),
+      soll_stunden_ch: stunden(b.soll_stunden),
+      soll_personen: (b.soll_personen as number | null) ?? null,
+      soll_vertretung: (b.soll_vertretung as number | null) ?? null,
+      anrechnung_vorgesehen_ch: stunden(b.anrechnung_vorgesehen),
+      herkunft: String(b.herkunft ?? "Stundentafel"),
+      sicherheit: String(b.sicherheit ?? "feststehend"),
+      zeilenart: String(b.zeilenart ?? "importiert"),
+    }));
+    uebernimm(stundentafel, "Musterschule", (st) => ({
+      ...texte(st, "aufgabe_id", "jahrgang", "gueltig_ab"),
+      wochenstunden_ch: toCentihours(Number(st.wochenstunden)),
+      halbjahre: String(st.halbjahre ?? "beide"),
+    }));
+    uebernimm(jahrgangsgeruest, "Musterschule", (jg) => ({
+      ...texte(jg, "plan_id", "jahrgang", "grundlage"),
+      schuelerzahl: Number(jg.schuelerzahl),
+      zuege: (jg.zuege as number | null) ?? null,
+      zeilenart: String(jg.zeilenart ?? "importiert"),
+    }));
+    uebernimm(einsatz, "Musterschule", (e) => ({
+      ...texte(e, "einsatz_id", "person_id", "aufgabe_id", "plan_id", "rolle"),
+      ...optionaleTexte(e, "anrechnung_aus", "beginnt_am", "endet_am"),
+      unterrichtsstunden_ch: stunden(e.unterrichtsstunden),
+      doppelbesetzung_ch: stunden(e.doppelbesetzung_std),
+      anrechnungsstunden_ch: stunden(e.anrechnungsstunden),
+      detail: String(e.detail ?? ""),
+      zeilenart: String(e.zeilenart ?? "geplant"),
+    }));
     // Lerngruppen zuerst ohne vorgaenger_id, danach Selbstbezug setzen
-    for (const g of data.lerngruppe ?? []) {
-      conn.db
-        .insert(lerngruppe)
-        .values({
-          lerngruppe_id: String(g.lerngruppe_id),
-          plan_id: String(g.plan_id),
-          aufgabe_id: String(g.aufgabe_id),
-          jahrgang: String(g.jahrgang),
-          bezeichnung: String(g.bezeichnung),
-          kursart: String(g.kursart),
-          wochenstunden_ch: toCentihours(Number(g.wochenstunden)),
-          schuelerzahl: (g.schuelerzahl as number | null) ?? null,
-          gilt_in: String(g.gilt_in ?? "beide"),
-          kooperation: String(g.kooperation ?? "nein"),
-          kooperationsschule: (g.kooperationsschule as string | null) ?? null,
-          schiene: (g.schiene as string | null) ?? null,
-          vorgaenger_id: null,
-          zeilenart: String(g.zeilenart ?? "importiert"),
-          svws_lerngruppe_id: (g.svws_lerngruppe_id as string | null) ?? null,
-          erfasst_quelle: String(g.erfasst_quelle ?? "Musterschule"),
-          stand: String(g.stand ?? stand),
-        })
-        .run();
-    }
+    uebernimm(lerngruppe, "Musterschule", (g) => ({
+      ...texte(g, "lerngruppe_id", "plan_id", "aufgabe_id", "jahrgang", "bezeichnung", "kursart"),
+      ...optionaleTexte(g, "kooperationsschule", "schiene", "svws_lerngruppe_id"),
+      wochenstunden_ch: toCentihours(Number(g.wochenstunden)),
+      schuelerzahl: (g.schuelerzahl as number | null) ?? null,
+      gilt_in: String(g.gilt_in ?? "beide"),
+      kooperation: String(g.kooperation ?? "nein"),
+      vorgaenger_id: null,
+      zeilenart: String(g.zeilenart ?? "importiert"),
+    }));
     const updLg = conn.sqlite.prepare(`UPDATE lerngruppe SET vorgaenger_id = ? WHERE lerngruppe_id = ?`);
     for (const g of data.lerngruppe ?? []) {
       if (g.vorgaenger_id) updLg.run(g.vorgaenger_id, g.lerngruppe_id);
     }
 
-    for (const w of data.wunsch ?? []) {
-      conn.db
-        .insert(wunsch)
-        .values({
-          wunsch_id: String(w.wunsch_id),
-          person_id: String(w.person_id),
-          fach_id: (w.fach_id as string | null) ?? null,
-          aufgabe_id: (w.aufgabe_id as string | null) ?? null,
-          lerngruppe_id: (w.lerngruppe_id as string | null) ?? null,
-          qualifikation_id: (w.qualifikation_id as string | null) ?? null,
-          richtung: String(w.richtung),
-          stufe: (w.stufe as string | null) ?? null,
-          jahrgang: (w.jahrgang as string | null) ?? null,
-          stunden_von_ch: w.stunden_von != null ? toCentihours(Number(w.stunden_von)) : null,
-          stunden_bis_ch: w.stunden_bis != null ? toCentihours(Number(w.stunden_bis)) : null,
-          ab_halbjahr: (w.ab_halbjahr as string | null) ?? null,
-          text_inhalt: (w.text as string | null) ?? null,
-          erfasst_am: String(w.erfasst_am),
-          verfaellt_am: String(w.verfaellt_am),
-          sichtbar_fuer: String(w.sichtbar_fuer),
-          erfasst_quelle: String(w.erfasst_quelle ?? "Selbstauskunft"),
-          stand: String(w.stand ?? stand),
-        })
-        .run();
-    }
+    uebernimm(wunsch, "Selbstauskunft", (w) => ({
+      ...texte(w, "wunsch_id", "person_id", "richtung", "erfasst_am", "verfaellt_am", "sichtbar_fuer"),
+      ...optionaleTexte(w, "fach_id", "aufgabe_id", "lerngruppe_id", "qualifikation_id", "stufe", "jahrgang"),
+      ...optionaleTexte(w, "ab_halbjahr"),
+      stunden_von_ch: w.stunden_von != null ? toCentihours(Number(w.stunden_von)) : null,
+      stunden_bis_ch: w.stunden_bis != null ? toCentihours(Number(w.stunden_bis)) : null,
+      text_inhalt: (w.text as string | null) ?? null,
+    }));
     for (const vb of data.vereinbarung ?? []) {
       const vbObj = {
-        person_id: String(vb.person_id),
-        aufgabe_id: String(vb.aufgabe_id),
-        ziel: String(vb.ziel),
-        unterstuetzung: String(vb.unterstuetzung),
-        termin: (vb.termin as string | null) ?? null,
-        status: String(vb.status),
-        gespraech_am: String(vb.gespraech_am),
-        ruecksprache_bis: (vb.ruecksprache_bis as string | null) ?? null,
+        ...texte(vb, "person_id", "aufgabe_id", "ziel", "unterstuetzung", "status", "gespraech_am"),
+        ...optionaleTexte(vb, "termin", "ruecksprache_bis"),
       };
       const vonBeiden = Boolean(vb.von_beiden_bestaetigt);
       conn.db
@@ -2105,86 +1656,31 @@ export function importiereMusterschuleJson(
         })
         .run();
     }
-    for (const fr of data.fachrahmen ?? []) {
-      conn.db
-        .insert(fachrahmen)
-        .values({
-          person_id: String(fr.person_id),
-          plan_id: String(fr.plan_id),
-          fach_id: String(fr.fach_id),
-          stufe: String(fr.stufe ?? "alle"),
-          stunden_soll_ch: toCentihours(Number(fr.stunden_soll)),
-          toleranz_ch: toCentihours(Number(fr.toleranz_std ?? 1.0)),
-          erfasst_quelle: String(fr.erfasst_quelle ?? "Schulleitung"),
-          stand: String(fr.stand ?? stand),
-        })
-        .run();
-    }
-    for (const fs of data.fachschaftsstatus ?? []) {
-      conn.db
-        .insert(fachschaftsstatus)
-        .values({
-          plan_id: String(fs.plan_id),
-          fach_id: String(fs.fach_id),
-          status: String(fs.status),
-          eingereicht_am: (fs.eingereicht_am as string | null) ?? null,
-          quelle_formular: (fs.quelle_formular as string | null) ?? null,
-          erfasst_quelle: String(fs.erfasst_quelle ?? "Schulleitung"),
-          stand: String(fs.stand ?? stand),
-        })
-        .run();
-    }
-    for (const z of data.zuteilung ?? []) {
-      conn.db
-        .insert(zuteilung)
-        .values({
-          lerngruppe_id: String(z.lerngruppe_id),
-          person_id: String(z.person_id),
-          ebene: String(z.ebene),
-          gilt_ab: String(z.gilt_ab),
-          gilt_bis: String(z.gilt_bis),
-          wochenstunden_ch: toCentihours(Number(z.wochenstunden)),
-          deputat_stunden_ch: toCentihours(Number(z.deputat_stunden)),
-          doppelbesetzung: Boolean(z.doppelbesetzung ?? false),
-          zeilenart: String(z.zeilenart ?? "importiert"),
-          erfasst_quelle: String(z.erfasst_quelle ?? "Musterschule"),
-          stand: String(z.stand ?? stand),
-        })
-        .run();
-    }
-    for (const bv of data.besetzungsvorgang ?? []) {
-      conn.db
-        .insert(besetzungsvorgang)
-        .values({
-          vorgang_id: String(bv.vorgang_id),
-          aufgabe_id: String(bv.aufgabe_id),
-          plan_id: String(bv.plan_id),
-          status: String(bv.status),
-          ausschreibung_am: (bv.ausschreibung_am as string | null) ?? null,
-          besetzt_ab: (bv.besetzt_ab as string | null) ?? null,
-          uebergabe_bis: (bv.uebergabe_bis as string | null) ?? null,
-          notiz: (bv.notiz as string | null) ?? null,
-          erfasst_quelle: String(bv.erfasst_quelle ?? "Schulleitung"),
-          stand: String(bv.stand ?? stand),
-        })
-        .run();
-    }
-    for (const va of data.variante_aenderung ?? []) {
-      conn.db
-        .insert(variante_aenderung)
-        .values({
-          aenderung_id: String(va.aenderung_id),
-          variante_plan_id: String(va.variante_plan_id),
-          ziel_tabelle: String(va.ziel_tabelle),
-          ziel_id: String(va.ziel_id),
-          aktion: String(va.aktion),
-          payload_json: String(va.payload_json),
-          erstellt_am: String(va.erstellt_am ?? stand),
-          erfasst_quelle: String(va.erfasst_quelle ?? "Schulleitung"),
-          stand: String(va.stand ?? stand),
-        })
-        .run();
-    }
+    uebernimm(fachrahmen, "Schulleitung", (fr) => ({
+      ...texte(fr, "person_id", "plan_id", "fach_id"),
+      stufe: String(fr.stufe ?? "alle"),
+      stunden_soll_ch: toCentihours(Number(fr.stunden_soll)),
+      toleranz_ch: toCentihours(Number(fr.toleranz_std ?? 1.0)),
+    }));
+    uebernimm(fachschaftsstatus, "Schulleitung", (fs) => ({
+      ...texte(fs, "plan_id", "fach_id", "status"),
+      ...optionaleTexte(fs, "eingereicht_am", "quelle_formular"),
+    }));
+    uebernimm(zuteilung, "Musterschule", (z) => ({
+      ...texte(z, "lerngruppe_id", "person_id", "ebene", "gilt_ab", "gilt_bis"),
+      wochenstunden_ch: toCentihours(Number(z.wochenstunden)),
+      deputat_stunden_ch: toCentihours(Number(z.deputat_stunden)),
+      doppelbesetzung: Boolean(z.doppelbesetzung ?? false),
+      zeilenart: String(z.zeilenart ?? "importiert"),
+    }));
+    uebernimm(besetzungsvorgang, "Schulleitung", (bv) => ({
+      ...texte(bv, "vorgang_id", "aufgabe_id", "plan_id", "status"),
+      ...optionaleTexte(bv, "ausschreibung_am", "besetzt_ab", "uebergabe_bis", "notiz"),
+    }));
+    uebernimm(variante_aenderung, "Schulleitung", (va) => ({
+      ...texte(va, "aenderung_id", "variante_plan_id", "ziel_tabelle", "ziel_id", "aktion", "payload_json"),
+      erstellt_am: String(va.erstellt_am ?? stand),
+    }));
   });
 
   const fkErrors = conn.sqlite.pragma("foreign_key_check") as unknown[];

@@ -2,98 +2,55 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
-import type { UvFassungAenderung, UvWorkspaceDaten } from "@fachwerk/fach";
+import type { UvFassungAenderung } from "@fachwerk/fach";
+import { Tabelle } from "@/components/ui";
+import { FACHSTATUS, heuteDe, mitKomma } from "@/lib/anzeige";
+import { Auswahl, Knopf, Marke, rechts, useUv, useUvAktion } from "./uv-bausteine";
 
-export function Schritt6AbschlussExport({
-  ws,
-  varianteId,
-  kannSchreiben,
-  onMutateDone,
-}: {
-  ws: UvWorkspaceDaten;
-  varianteId: string | null;
-  kannSchreiben: boolean;
-  onMutateDone: (msg: string) => void;
-}) {
-  const router = useRouter();
-  const [fassungName, setFassungName] = useState(
-    `Fassung ${ws.fassungen.length + 1} (${new Date().toISOString().slice(0, 10)})`,
-  );
+const fassungsVorschlag = (nummer: number) => `Fassung ${nummer} (${heuteDe()})`;
+
+interface Fassungsvergleich {
+  fassung_bezeichnung: string;
+  aenderungen: UvFassungAenderung[];
+}
+
+export function Schritt6AbschlussExport() {
+  const { ws, varianteId, kannSchreiben } = useUv();
+  const [fassungName, setFassungName] = useState(fassungsVorschlag(ws.fassungen.length + 1));
   const [selectedFassungId, setSelectedFassungId] = useState<string>(ws.fassungen[0]?.fassung_id ?? "");
-  const [diffResult, setDiffResult] = useState<{
-    fassung_bezeichnung: string;
-    aenderungen: UvFassungAenderung[];
-  } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [diffResult, setDiffResult] = useState<Fassungsvergleich | null>(null);
+  const { busy, sendeUv } = useUvAktion();
 
-  const darfSchreibenHaupt = kannSchreiben && !ws.ist_variante;
   const planQs = new URLSearchParams({ plan: ws.plan.plan_id });
   if (varianteId) planQs.set("variante", varianteId);
 
   async function toggleFachAbschluss(fachId: string, aktuellEntschieden: boolean) {
-    setErr(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "fachschaftsstatus_setzen",
-          plan_id: ws.plan.plan_id,
-          fach_id: fachId,
-          status: aktuellEntschieden ? "eingelesen" : "entschieden",
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "Statusänderung fehlgeschlagen.");
-        return;
-      }
-      onMutateDone(
-        aktuellEntschieden ? "Fach wieder zum Bearbeiten geöffnet." : "Fach als „entschieden“ festgeschrieben (gesperrt).",
-      );
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    await sendeUv(
+      "fachschaftsstatus_setzen",
+      { fach_id: fachId, status: aktuellEntschieden ? "eingelesen" : "entschieden" },
+      {
+        fehler: "Statusänderung fehlgeschlagen.",
+        erfolg: aktuellEntschieden
+          ? "Fach wieder zum Bearbeiten geöffnet."
+          : "Fach als „entschieden“ festgeschrieben (gesperrt).",
+      },
+    );
   }
 
   async function handleCreateFassung(e: React.FormEvent) {
     e.preventDefault();
-    setErr(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "fassung_erstellen",
-          plan_id: ws.plan.plan_id,
-          bezeichnung: fassungName,
-        }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        fassung_id?: string;
-        backup_datei?: string | null;
-        error?: string;
-      };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "UV-Fassung konnte nicht gespeichert werden.");
-        return;
-      }
-      if (json.fassung_id) setSelectedFassungId(json.fassung_id);
-      setFassungName(`Fassung ${ws.fassungen.length + 2} (${new Date().toISOString().slice(0, 10)})`);
-      onMutateDone(
-        `UV-Fassung gespeichert${json.backup_datei ? ` (Vorab-Backup: ${json.backup_datei})` : ""}.`,
-      );
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    const daten = await sendeUv<{ fassung_id?: string; backup_datei?: string | null }>(
+      "fassung_erstellen",
+      { bezeichnung: fassungName },
+      {
+        fehler: "UV-Fassung konnte nicht gespeichert werden.",
+        erfolg: (d) => `UV-Fassung gespeichert${d.backup_datei ? ` (Sicherung vorab: ${d.backup_datei})` : ""}.`,
+      },
+    );
+    if (!daten) return;
+    if (daten.fassung_id) setSelectedFassungId(daten.fassung_id);
+    setFassungName(fassungsVorschlag(ws.fassungen.length + 2));
   }
 
   async function handleLoadDiff(fId: string) {
@@ -102,46 +59,19 @@ export function Schritt6AbschlussExport({
       setDiffResult(null);
       return;
     }
-    setErr(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "fassung_diff",
-          plan_id: ws.plan.plan_id,
-          fassung_id: fId,
-          variante_id: varianteId,
-        }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        diff?: { fassung_bezeichnung: string; aenderungen: UvFassungAenderung[] };
-        error?: string;
-      };
-      if (!res.ok || !json.ok || !json.diff) {
-        setErr(json.error || "Änderungsliste konnte nicht berechnet werden.");
-        return;
-      }
-      setDiffResult(json.diff);
-    } finally {
-      setBusy(false);
-    }
+    const daten = await sendeUv<{ diff: Fassungsvergleich }>(
+      "fassung_diff",
+      { fassung_id: fId, variante_id: varianteId },
+      { fehler: "Änderungsliste konnte nicht berechnet werden." },
+    );
+    if (daten) setDiffResult(daten.diff);
   }
 
-  const exportBaseQs = new URLSearchParams(planQs);
   const deltaQs = new URLSearchParams(planQs);
   if (selectedFassungId) deltaQs.set("seit_fassung", selectedFassungId);
 
   return (
     <div className="space-y-5">
-      {err && (
-        <div role="alert" className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900">
-          {err}
-        </div>
-      )}
-
       {/* 1. Schrittweise je Fach festschreiben & Rückmeldeblätter */}
       <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
         <div>
@@ -155,80 +85,70 @@ export function Schritt6AbschlussExport({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-            <thead className="bg-slate-50 text-slate-600">
-              <tr>
-                <th className="px-2.5 py-2">Fach</th>
-                <th className="px-2.5 py-2 text-right">Ist / Soll</th>
-                <th className="px-2.5 py-2 text-right">Unbesetzt</th>
-                <th className="px-2.5 py-2 text-right">Konflikte</th>
-                <th className="px-2.5 py-2">Status</th>
-                <th className="px-2.5 py-2 text-right">Aktionen</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {ws.faecher.map((f) => {
-                const entschieden = f.status === "entschieden";
-                return (
-                  <tr key={f.fach_id}>
-                    <td className="px-2.5 py-2 font-medium text-slate-900">
-                      <span className="font-mono font-semibold mr-1.5">{f.kuerzel}</span>
-                      {f.bezeichnung}
-                    </td>
-                    <td className="px-2.5 py-2 text-right font-mono">
-                      {formatHours(f.ist_ch)} / {formatHours(f.soll_ch)} Std.
-                    </td>
-                    <td className="px-2.5 py-2 text-right font-mono">
-                      <span className={f.unbesetzt_anzahl > 0 ? "font-semibold text-red-800" : "text-slate-500"}>
-                        {f.unbesetzt_anzahl}
-                      </span>
-                    </td>
-                    <td className="px-2.5 py-2 text-right font-mono">
-                      <span className={f.konflikte_anzahl > 0 ? "font-semibold text-amber-900" : "text-slate-500"}>
-                        {f.konflikte_anzahl}
-                      </span>
-                    </td>
-                    <td className="px-2.5 py-2">
-                      <span
-                        className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                          entschieden
-                            ? "bg-emerald-100 text-emerald-900"
-                            : "bg-slate-100 text-slate-700"
-                        }`}
+          <Tabelle
+            zelle="px-2.5 py-2"
+            kopf={["Fach", ...rechts("Ist / Soll", "Unbesetzt", "Konflikte"), "Status", ...rechts("Aktionen")]}
+          >
+            {ws.faecher.map((f) => {
+              const entschieden = f.status === "entschieden";
+              return (
+                <tr key={f.fach_id}>
+                  <td className="px-2.5 py-2 font-medium text-slate-900">
+                    <span className="font-mono font-semibold mr-1.5">{f.kuerzel}</span>
+                    {f.bezeichnung}
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono">
+                    {formatHours(f.ist_ch)} / {formatHours(f.soll_ch)} Std.
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono">
+                    <span className={f.unbesetzt_anzahl > 0 ? "font-semibold text-red-800" : "text-slate-500"}>
+                      {f.unbesetzt_anzahl}
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono">
+                    <span className={f.konflikte_anzahl > 0 ? "font-semibold text-amber-900" : "text-slate-500"}>
+                      {f.konflikte_anzahl}
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2">
+                    <span
+                      className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                        entschieden
+                          ? "bg-emerald-100 text-emerald-900"
+                          : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {FACHSTATUS[f.status] ?? f.status}
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2 text-right">
+                    <div className="inline-flex items-center gap-1.5">
+                      <Link
+                        href={`/uv/druck?typ=rueckmeldung&plan=${encodeURIComponent(ws.plan.plan_id)}&fach=${encodeURIComponent(f.fach_id)}`}
+                        target="_blank"
+                        className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-50"
                       >
-                        {entschieden ? "🔒 Entschieden" : f.status}
-                      </span>
-                    </td>
-                    <td className="px-2.5 py-2 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <Link
-                          href={`/uv/druck?typ=rueckmeldung&plan=${encodeURIComponent(ws.plan.plan_id)}&fach=${encodeURIComponent(f.fach_id)}`}
-                          target="_blank"
-                          className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                        Rückmeldeblatt
+                      </Link>
+                      {kannSchreiben && (
+                        <Knopf
+                          disabled={busy}
+                          onClick={() => toggleFachAbschluss(f.fach_id, entschieden)}
+                          className={`rounded px-2.5 py-1 font-medium ${
+                            entschieden
+                              ? "border border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100"
+                              : "bg-emerald-700 text-white hover:bg-emerald-800"
+                          }`}
                         >
-                          Rückmeldeblatt
-                        </Link>
-                        {darfSchreibenHaupt && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => toggleFachAbschluss(f.fach_id, entschieden)}
-                            className={`rounded px-2.5 py-1 font-medium ${
-                              entschieden
-                                ? "border border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100"
-                                : "bg-emerald-700 text-white hover:bg-emerald-800"
-                            }`}
-                          >
-                            {entschieden ? "Wieder öffnen" : "Abschließen"}
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                          {entschieden ? "Wieder öffnen" : "Abschließen"}
+                        </Knopf>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </Tabelle>
         </div>
       </div>
 
@@ -240,12 +160,11 @@ export function Schritt6AbschlussExport({
               2. Benannte UV-Fassungen & Änderungsliste ({ws.fassungen.length})
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Eine UV-Fassung hält den aktuellen Stand (inkl. automatischem <code>VACUUM INTO</code>-Vorab-Backup)
-              fest. Spätere Nachbesserungen aus Stundenplan-Rückkopplung oder Ausfällen erscheinen automatisch als
+              Eine UV-Fassung hält den aktuellen Stand fest; vorher legt Fachwerk automatisch eine Sicherung an. Spätere Nachbesserungen aus Stundenplan-Rückkopplung oder Ausfällen erscheinen automatisch als
               Änderungsliste seit der letzten Fassung.
             </p>
           </div>
-          {darfSchreibenHaupt && (
+          {kannSchreiben && (
             <form onSubmit={handleCreateFassung} className="flex flex-wrap items-center gap-2 text-xs">
               <input
                 type="text"
@@ -254,6 +173,7 @@ export function Schritt6AbschlussExport({
                 value={fassungName}
                 onChange={(e) => setFassungName(e.target.value)}
                 placeholder="z. B. Fassung 1 vom 20.06."
+                aria-label="Name der neuen UV-Fassung"
                 className="w-56 rounded border border-slate-300 px-2.5 py-1.5"
               />
               <button
@@ -273,28 +193,25 @@ export function Schritt6AbschlussExport({
               <label htmlFor="fassung-diff-select" className="font-medium text-slate-700">
                 Vergleiche aktuellen Stand mit Fassung:
               </label>
-              <select
+              <Auswahl
                 id="fassung-diff-select"
-                value={selectedFassungId}
-                onChange={(e) => void handleLoadDiff(e.target.value)}
+                wert={selectedFassungId}
+                onWert={(fassungId) => void handleLoadDiff(fassungId)}
+                leer="— Fassung wählen —"
+                optionen={ws.fassungen.map((vf) => [
+                  vf.fassung_id,
+                  `${vf.bezeichnung} (${vf.erstellt_am.slice(0, 16).replace("T", " ")})`,
+                ])}
                 className="rounded border border-slate-300 bg-white px-2.5 py-1"
-              >
-                <option value="">— Fassung wählen —</option>
-                {ws.fassungen.map((vf) => (
-                  <option key={vf.fassung_id} value={vf.fassung_id}>
-                    {vf.bezeichnung} ({vf.erstellt_am.slice(0, 16).replace("T", " ")})
-                  </option>
-                ))}
-              </select>
+              />
               {selectedFassungId && (
-                <button
-                  type="button"
+                <Knopf
                   disabled={busy}
                   onClick={() => void handleLoadDiff(selectedFassungId)}
                   className="rounded border border-slate-300 px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
                 >
                   Änderungsliste berechnen
-                </button>
+                </Knopf>
               )}
             </div>
 
@@ -311,11 +228,11 @@ export function Schritt6AbschlussExport({
                       <li key={`${a.lerngruppe_id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
                         <div>
                           <span className="font-mono font-semibold text-slate-900">{a.fach_kuerzel}</span>{" "}
-                          <strong>{a.bezeichnung}</strong> (Jg. {a.jahrgang}): {a.detail}
+                          <strong>{a.bezeichnung}</strong> (Jg. {a.jahrgang}): {mitKomma(a.detail)}
                         </div>
-                        <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-blue-900">
+                        <Marke farbe="blau" form="px-1.5 py-0.5 text-[10px] font-semibold uppercase">
                           {a.typ}
-                        </span>
+                        </Marke>
                       </li>
                     ))}
                   </ul>
@@ -331,43 +248,46 @@ export function Schritt6AbschlussExport({
         <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
           <h2 className="text-sm font-semibold text-slate-900">3. Druckausgaben für Schule & Kollegium</h2>
           <p className="text-xs text-slate-600">
-            Sofort nutzbar ohne separates Portal (Schutzklasse 1, ohne Geburtsdaten, mit Entwurf-/Übungsdaten-Hinweis).
+            Zum Drucken oder als PDF, ohne Geburtsdaten. Entwürfe und Übungsdaten sind auf dem Blatt gekennzeichnet.
           </p>
           <div className="flex flex-wrap gap-2 text-xs">
-            <Link
-              href={`/uv/druck?typ=einsatzmitteilung&${exportBaseQs.toString()}`}
-              target="_blank"
-              className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
-            >
-              Einsatzmitteilungen (alle Lehrkräfte)
-            </Link>
-            <Link
-              href={`/uv/druck?typ=klassenuebersicht&${exportBaseQs.toString()}`}
-              target="_blank"
-              className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
-            >
-              Übersicht je Klasse
-            </Link>
+            {(
+              [
+                ["einsatzmitteilung", "Einsatzmitteilungen (alle Lehrkräfte)"],
+                ["klassenuebersicht", "Übersicht je Klasse"],
+              ] as const
+            ).map(([typ, text]) => (
+              <Link
+                key={typ}
+                href={`/uv/druck?typ=${typ}&${planQs.toString()}`}
+                target="_blank"
+                className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
+              >
+                {text}
+              </Link>
+            ))}
           </div>
         </div>
 
         <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
           <h2 className="text-sm font-semibold text-slate-900">
-            4. Weg 1: Übergabeliste für SVWS / SchILD & Rückkontrolle
+            4. Übergabeliste für SVWS / SchILD & Rückkontrolle
           </h2>
           <p className="text-xs text-slate-700">
-            Strukturiert in exakter SVWS-Pflegereihenfolge (1. Klassenleitungen · 2. Kurse · 3. Klassenverband für
-            Gruppenprozess · 4. Änderungsliste). Danach über den <strong>Rückkontroll-Import</strong> abnehmen.
+            In der Reihenfolge der Eingabe im SVWS: 1. Klassenleitungen · 2. Kurse · 3. Unterricht im Klassenverband ·
+            4. Änderungsliste. Danach zeigt der <strong>Rückkontroll-Import</strong>, ob alles richtig angekommen ist.
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <a
-              href={`/api/uv/export?${exportBaseQs.toString()}&format=xlsx`}
+              href={`/api/uv/export?${planQs.toString()}&format=xlsx`}
+              download
               className="rounded bg-emerald-800 px-3 py-1.5 font-semibold text-white hover:bg-emerald-900"
             >
               Übergabeliste komplett (.xlsx)
             </a>
             <a
-              href={`/api/uv/export?${exportBaseQs.toString()}&format=csv`}
+              href={`/api/uv/export?${planQs.toString()}&format=csv`}
+              download
               className="rounded border border-emerald-400 bg-white px-3 py-1.5 font-medium text-emerald-950 hover:bg-emerald-50"
             >
               Übergabeliste (.csv)
@@ -375,9 +295,10 @@ export function Schritt6AbschlussExport({
             {selectedFassungId && (
               <a
                 href={`/api/uv/export?${deltaQs.toString()}&format=xlsx`}
+                download
                 className="rounded border border-blue-300 bg-blue-50 px-3 py-1.5 font-medium text-blue-950 hover:bg-blue-100"
               >
-                Nur Delta seit Fassung (.xlsx)
+                Nur Änderungen seit Fassung (.xlsx)
               </a>
             )}
             <Link

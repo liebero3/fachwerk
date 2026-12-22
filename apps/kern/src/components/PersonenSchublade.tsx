@@ -1,23 +1,34 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { PersonenblattDaten } from "@fachwerk/fach";
+import type { AbgangsvorschauAnsicht } from "@/lib/abgangsvorschau";
+import { kopfrechnungText, mitKomma, nameVorname, saldoFarbe } from "@/lib/anzeige";
+import { sendeJson } from "@/lib/api-client";
+import { useDialog } from "@/lib/dialog";
+import { Fehlermeldung } from "./ui";
+import { Knopf, umschalter } from "./ui-formular";
 
-interface AbgangsvorschauApi {
-  person_id: string;
-  unterricht: Array<{ aufgabe_id: string; bezeichnung: string; stunden_ch: number }>;
-  aufgaben: Array<{
-    aufgabe_id: string;
-    bezeichnung: string;
-    rolle: string;
-    anrechnung_ch: number;
-    weitere_traeger_labels: string[];
-    qualifizierte_reserve_labels: string[];
-    interessierte_labels: string[];
-    einzelabhaengig_ohne_reserve: boolean;
-  }>;
+/** Abschnitt mit Überschrift; `leer` erscheint anstelle der Liste, wenn nichts eingetragen ist. */
+function Abschnitt({
+  titel,
+  leer,
+  liste = "mt-2 divide-y divide-slate-100 rounded border border-slate-200 text-xs",
+  children,
+}: {
+  titel: ReactNode;
+  leer: string | false;
+  liste?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div>
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{titel}</h3>
+      {leer ? <p className="mt-1 text-xs text-slate-500">{leer}</p> : <ul className={liste}>{children}</ul>}
+    </div>
+  );
 }
 
 export function PersonenSchublade({
@@ -36,7 +47,7 @@ export function PersonenSchublade({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [blatt, setBlatt] = useState<PersonenblattDaten | null>(null);
-  const [abgang, setAbgang] = useState<AbgangsvorschauApi | null>(null);
+  const [abgang, setAbgang] = useState<AbgangsvorschauAnsicht | null>(null);
   const [showAbgang, setShowAbgang] = useState(initialShowAbgang);
 
   useEffect(() => {
@@ -56,42 +67,30 @@ export function PersonenSchublade({
     const params = new URLSearchParams({ plan: planId, abgangsvorschau: "1" });
     if (varianteId) params.set("variante", varianteId);
 
-    fetch(`/api/personen/${encodeURIComponent(personId)}?${params.toString()}`, {
-      signal: ctrl.signal,
-    })
-      .then(async (res) => {
-        const data = (await res.json()) as {
-          ok?: boolean;
-          blatt?: PersonenblattDaten;
-          abgangsvorschau?: AbgangsvorschauApi;
-          error?: string;
-        };
-        if (!res.ok || !data.blatt) {
-          throw new Error(data.error || "Personenblatt konnte nicht geladen werden.");
-        }
-        setBlatt(data.blatt);
-        setAbgang(data.abgangsvorschau ?? null);
-      })
-      .catch((err) => {
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        setError(err instanceof Error ? err.message : "Fehler beim Laden.");
-      })
-      .finally(() => setLoading(false));
+    void sendeJson<{ blatt?: PersonenblattDaten; abgangsvorschau?: AbgangsvorschauAnsicht }>(
+      `/api/personen/${encodeURIComponent(personId)}?${params.toString()}`,
+      null,
+      { method: "GET", signal: ctrl.signal, fallback: "Personenblatt konnte nicht geladen werden." },
+    ).then((r) => {
+      if (ctrl.signal.aborted) return;
+      setLoading(false);
+      if (!r.ok) {
+        setBlatt(null);
+        setError(r.error);
+        return;
+      }
+      setBlatt(r.data.blatt ?? null);
+      setAbgang(r.data.abgangsvorschau ?? null);
+    });
 
     return () => ctrl.abort();
   }, [personId, planId, varianteId]);
 
-  useEffect(() => {
-    if (!personId) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [personId, onClose]);
+  const ref = useDialog(personId !== null, onClose);
 
   if (!personId) return null;
 
+  const kr = blatt?.kopfrechnung;
   const vollQs = new URLSearchParams({ plan: planId });
   if (varianteId) vollQs.set("variante", varianteId);
   const vollHref = `/kollegium/${encodeURIComponent(personId)}?${vollQs.toString()}`;
@@ -102,10 +101,12 @@ export function PersonenSchublade({
       onClick={onClose}
     >
       <aside
+        ref={ref}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label="Personenblatt-Schublade"
-        className="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl"
+        aria-label="Personenblatt"
+        className="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
@@ -117,8 +118,7 @@ export function PersonenSchublade({
                     {blatt.person.kuerzel}
                   </span>
                   <span className="text-base font-semibold text-slate-900">
-                    {blatt.person.name}
-                    {blatt.person.vorname ? `, ${blatt.person.vorname}` : ""}
+                    {nameVorname(blatt.person)}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500">
@@ -146,23 +146,18 @@ export function PersonenSchublade({
             >
               Vollansicht / Druck
             </Link>
-            <button
-              type="button"
+            <Knopf
               onClick={onClose}
               className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
             >
               Schließen
-            </button>
+            </Knopf>
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {loading && <p className="text-sm text-slate-500">Lade Personenblatt…</p>}
-          {error && (
-            <div role="alert" className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-900">
-              {error}
-            </div>
-          )}
+          <Fehlermeldung text={error} className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-900" />
 
           {blatt && (
             <>
@@ -171,22 +166,14 @@ export function PersonenSchublade({
                 <button
                   type="button"
                   onClick={() => setShowAbgang(false)}
-                  className={`rounded px-3 py-1.5 text-xs font-medium ${
-                    !showAbgang
-                      ? "bg-slate-900 text-white"
-                      : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                  }`}
+                  className={umschalter(!showAbgang, "px-3 py-1.5 text-xs font-medium")}
                 >
                   Übersicht & Einsätze
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowAbgang(true)}
-                  className={`rounded px-3 py-1.5 text-xs font-medium ${
-                    showAbgang
-                      ? "bg-amber-800 text-white"
-                      : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                  }`}
+                  className={umschalter(showAbgang, "px-3 py-1.5 text-xs font-medium", "bg-amber-800 text-white")}
                 >
                   Abgangsvorschau simulieren
                 </button>
@@ -195,52 +182,27 @@ export function PersonenSchublade({
               {!showAbgang ? (
                 <>
                   {/* Kopfrechnung */}
-                  {blatt.kopfrechnung && (
+                  {kr && (
                     <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs">
                       <div className="font-semibold text-slate-700">
-                        Kopfrechnung ({blatt.kopfrechnung.einheit})
+                        Kopfrechnung ({kr.einheit})
                       </div>
-                      {blatt.kopfrechnung.einheit === "Unterrichtsstunden" ? (
+                      {kr.einheit === "Unterrichtsstunden" ? (
                         <div className="mt-1.5 space-y-1 font-mono text-slate-800">
                           <div>
-                            {formatHours(blatt.kopfrechnung.umfang_ch)} Pflicht
-                            {blatt.kopfrechnung.ermaessigung_ch > 0 &&
-                              ` − ${formatHours(blatt.kopfrechnung.ermaessigung_ch)} Erm.`}
-                            {blatt.kopfrechnung.abwesenheit_ch > 0 &&
-                              ` − ${formatHours(blatt.kopfrechnung.abwesenheit_ch)} Abw.`}
-                            {blatt.kopfrechnung.andere_schule_ch > 0 &&
-                              ` − ${formatHours(blatt.kopfrechnung.andere_schule_ch)} Abord.`}
-                            {blatt.kopfrechnung.mehrleistung_ch > 0 &&
-                              ` + ${formatHours(blatt.kopfrechnung.mehrleistung_ch)} Mehrl.`}
-                            {blatt.kopfrechnung.anrechnung_ch > 0 &&
-                              ` − ${formatHours(blatt.kopfrechnung.anrechnung_ch)} Anr.`}{" "}
-                            = <strong>{formatHours(blatt.kopfrechnung.unterrichtssoll_ch)} Std. Soll</strong>
+                            {formatHours(kr.umfang_ch)} Pflicht
+                            {kopfrechnungText(kr)} = <strong>{formatHours(kr.unterrichtssoll_ch)} Std. Soll</strong>
                           </div>
                           <div>
                             Ist:{" "}
-                            <strong>
-                              {formatHours(
-                                blatt.kopfrechnung.unterricht_ist_ch + blatt.kopfrechnung.doppelbesetzung_ch,
-                              )}{" "}
-                              Std.
-                            </strong>{" "}
+                            <strong>{formatHours(kr.unterricht_ist_ch + kr.doppelbesetzung_ch)} Std.</strong>{" "}
                             · Saldo:{" "}
-                            <strong
-                              className={
-                                Math.abs(blatt.kopfrechnung.saldo_ch) > 300
-                                  ? "text-red-800"
-                                  : Math.abs(blatt.kopfrechnung.saldo_ch) > 100
-                                    ? "text-amber-900"
-                                    : "text-emerald-800"
-                              }
-                            >
-                              {formatHours(blatt.kopfrechnung.saldo_ch, true)} Std.
-                            </strong>
+                            <strong className={saldoFarbe(kr.saldo_ch)}>{formatHours(kr.saldo_ch, true)} Std.</strong>
                           </div>
                         </div>
                       ) : (
                         <div className="mt-1 font-mono text-slate-800">
-                          {formatHours(blatt.kopfrechnung.umfang_ch)} Zeitstunden
+                          {formatHours(kr.umfang_ch)} Zeitstunden
                         </div>
                       )}
                     </div>
@@ -253,7 +215,7 @@ export function PersonenSchublade({
                     <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
                       {blatt.wechsel_im_halbjahr && blatt.wechsel_hinweis && (
                         <div>
-                          <strong>Wechsel im Halbjahr:</strong> {blatt.wechsel_hinweis}
+                          <strong>Wechsel im Halbjahr:</strong> {mitKomma(blatt.wechsel_hinweis)}
                         </div>
                       )}
                       {blatt.person.befristet_bis && (
@@ -272,75 +234,63 @@ export function PersonenSchublade({
                   )}
 
                   {/* Unterricht */}
-                  <div>
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Unterricht ({blatt.unterricht.length} Lerngruppen)
-                    </h3>
-                    {blatt.unterricht.length === 0 ? (
-                      <p className="mt-1 text-xs text-slate-500">Keine Unterrichtszuteilungen im Planstand.</p>
-                    ) : (
-                      <ul className="mt-2 divide-y divide-slate-100 rounded border border-slate-200 text-xs">
-                        {blatt.unterricht.map((u) => (
-                          <li
-                            key={`${u.lerngruppe_id}-${u.ebene}-${u.gilt_ab}`}
-                            className="flex items-center justify-between gap-2 px-3 py-2"
-                          >
-                            <div>
-                              <span className="font-semibold text-slate-900">
-                                {u.fach_kuerzel} {u.bezeichnung}
-                              </span>{" "}
-                              <span className="text-slate-500">
-                                ({u.kursart}, {u.stufe})
-                              </span>
-                              {u.rang === "fachfremd" && (
-                                <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950">
-                                  fachfremd
-                                </span>
-                              )}
-                              {!u.wirksam_zum_beginn && (
-                                <span className="ml-1.5 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-900">
-                                  ab {u.gilt_ab}
-                                </span>
-                              )}
-                            </div>
-                            <span className="font-mono font-semibold text-slate-900">
-                              {formatHours(u.deputat_stunden_ch)} Std.
+                  <Abschnitt
+                    titel={<>Unterricht ({blatt.unterricht.length} Lerngruppen)</>}
+                    leer={blatt.unterricht.length === 0 && "Keine Unterrichtszuteilungen im Planstand."}
+                  >
+                    {blatt.unterricht.map((u) => (
+                      <li
+                        key={`${u.lerngruppe_id}-${u.ebene}-${u.gilt_ab}`}
+                        className="flex items-center justify-between gap-2 px-3 py-2"
+                      >
+                        <div>
+                          <span className="font-semibold text-slate-900">
+                            {u.fach_kuerzel} {u.bezeichnung}
+                          </span>{" "}
+                          <span className="text-slate-500">
+                            ({u.kursart}, {u.stufe})
+                          </span>
+                          {u.rang === "fachfremd" && (
+                            <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950">
+                              fachfremd
                             </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
+                          )}
+                          {!u.wirksam_zum_beginn && (
+                            <span className="ml-1.5 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-900">
+                              ab {u.gilt_ab}
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono font-semibold text-slate-900">
+                          {formatHours(u.deputat_stunden_ch)} Std.
+                        </span>
+                      </li>
+                    ))}
+                  </Abschnitt>
 
                   {/* Aufgaben */}
-                  <div>
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Aufgaben außerhalb des Unterrichts ({blatt.aufgaben.length})
-                    </h3>
-                    {blatt.aufgaben.length === 0 ? (
-                      <p className="mt-1 text-xs text-slate-500">Keine weiteren Aufgaben eingetragen.</p>
-                    ) : (
-                      <ul className="mt-2 divide-y divide-slate-100 rounded border border-slate-200 text-xs">
-                        {blatt.aufgaben.map((a) => (
-                          <li key={a.einsatz_id} className="flex items-center justify-between gap-2 px-3 py-2">
-                            <div>
-                              <div className="font-medium text-slate-900">{a.bezeichnung}</div>
-                              <div className="text-slate-500">
-                                {a.rolle}
-                                {a.detail ? ` · ${a.detail}` : ""}
-                                {a.anrechnung_aus ? ` · Topf: ${a.anrechnung_aus}` : ""}
-                              </div>
-                            </div>
-                            <span className="font-mono text-slate-800">
-                              {a.anrechnungsstunden_ch > 0
-                                ? `${formatHours(a.anrechnungsstunden_ch)} Anr.`
-                                : "0,0"}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
+                  <Abschnitt
+                    titel={<>Aufgaben außerhalb des Unterrichts ({blatt.aufgaben.length})</>}
+                    leer={blatt.aufgaben.length === 0 && "Keine weiteren Aufgaben eingetragen."}
+                  >
+                    {blatt.aufgaben.map((a) => (
+                      <li key={a.einsatz_id} className="flex items-center justify-between gap-2 px-3 py-2">
+                        <div>
+                          <div className="font-medium text-slate-900">{a.bezeichnung}</div>
+                          <div className="text-slate-500">
+                            {a.rolle}
+                            {a.detail ? ` · ${a.detail}` : ""}
+                            {a.anrechnung_aus ? ` · Topf: ${a.anrechnung_aus}` : ""}
+                          </div>
+                        </div>
+                        <span className="font-mono text-slate-800">
+                          {a.anrechnungsstunden_ch > 0
+                            ? `${formatHours(a.anrechnungsstunden_ch)} Anr.`
+                            : "0,0"}
+                        </span>
+                      </li>
+                    ))}
+                  </Abschnitt>
                 </>
               ) : (
                 /* Abgangsvorschau simulieren */
@@ -353,87 +303,68 @@ export function PersonenSchublade({
 
                   {abgang && (
                     <>
-                      <div>
-                        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                          Wegfallender Unterricht ({abgang.unterricht.length} Fach-Stufen)
-                        </h3>
-                        {abgang.unterricht.length === 0 ? (
-                          <p className="mt-1 text-xs text-slate-500">Kein Unterricht im Planstand.</p>
-                        ) : (
-                          <ul className="mt-2 divide-y divide-slate-100 rounded border border-slate-200 text-xs">
-                            {abgang.unterricht.map((u) => (
-                              <li key={u.aufgabe_id} className="flex justify-between px-3 py-2">
-                                <span className="font-medium text-slate-900">{u.bezeichnung}</span>
-                                <span className="font-mono font-semibold text-red-800">
-                                  −{formatHours(u.stunden_ch)} Std.
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
+                      <Abschnitt
+                        titel={<>Wegfallender Unterricht ({abgang.unterricht.length} Fach-Stufen)</>}
+                        leer={abgang.unterricht.length === 0 && "Kein Unterricht im Planstand."}
+                      >
+                        {abgang.unterricht.map((u) => (
+                          <li key={u.aufgabe_id} className="flex justify-between px-3 py-2">
+                            <span className="font-medium text-slate-900">{u.bezeichnung}</span>
+                            <span className="font-mono font-semibold text-red-800">
+                              −{formatHours(u.stunden_ch)} Std.
+                            </span>
+                          </li>
+                        ))}
+                      </Abschnitt>
 
-                      <div>
-                        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                          Betroffene Sonderaufgaben ({abgang.aufgaben.length})
-                        </h3>
-                        {abgang.aufgaben.length === 0 ? (
-                          <p className="mt-1 text-xs text-slate-500">Keine Sonderaufgaben im Planstand.</p>
-                        ) : (
-                          <ul className="mt-2 space-y-2 text-xs">
-                            {abgang.aufgaben.map((a) => (
-                              <li
-                                key={a.aufgabe_id}
-                                className={`rounded border p-3 ${
-                                  a.einzelabhaengig_ohne_reserve
-                                    ? "border-red-300 bg-red-50/70"
-                                    : "border-slate-200 bg-white"
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-semibold text-slate-900">{a.bezeichnung}</span>
-                                  {a.einzelabhaengig_ohne_reserve ? (
-                                    <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-900">
-                                      ▲ Einzelabhängig ohne Reserve
-                                    </span>
-                                  ) : (
-                                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
-                                      Abgesichert / Reserve vorhanden
-                                    </span>
-                                  )}
+                      <Abschnitt
+                        titel={<>Betroffene Sonderaufgaben ({abgang.aufgaben.length})</>}
+                        leer={abgang.aufgaben.length === 0 && "Keine Sonderaufgaben im Planstand."}
+                        liste="mt-2 space-y-2 text-xs"
+                      >
+                        {abgang.aufgaben.map((a) => (
+                          <li
+                            key={a.aufgabe_id}
+                            className={`rounded border p-3 ${
+                              a.einzelabhaengig_ohne_reserve
+                                ? "border-red-300 bg-red-50/70"
+                                : "border-slate-200 bg-white"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-slate-900">{a.bezeichnung}</span>
+                              {a.einzelabhaengig_ohne_reserve ? (
+                                <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-900">
+                                  ▲ Einzelabhängig ohne Reserve
+                                </span>
+                              ) : (
+                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
+                                  Abgesichert / Reserve vorhanden
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 text-slate-600">
+                              Rolle: {a.rolle}
+                              {a.anrechnung_ch > 0 && ` · ${formatHours(a.anrechnung_ch)} Std. Anrechnung`}
+                            </div>
+                            <div className="mt-1.5 space-y-0.5 text-slate-700">
+                              <div>
+                                Weitere Träger:{" "}
+                                <strong>{a.weitere_traeger_labels.join(", ") || "keine"}</strong>
+                              </div>
+                              <div>
+                                Qualifizierte Reserve im Haus:{" "}
+                                <strong>{a.qualifizierte_reserve_labels.join(", ") || "keine erfasst"}</strong>
+                              </div>
+                              {a.interessierte_labels.length > 0 && (
+                                <div>
+                                  Freigegebene Wünsche: <strong>{a.interessierte_labels.join(", ")}</strong>
                                 </div>
-                                <div className="mt-1 text-slate-600">
-                                  Rolle: {a.rolle}
-                                  {a.anrechnung_ch > 0 && ` · ${formatHours(a.anrechnung_ch)} Std. Anrechnung`}
-                                </div>
-                                <div className="mt-1.5 space-y-0.5 text-slate-700">
-                                  <div>
-                                    Weitere Träger:{" "}
-                                    <strong>
-                                      {a.weitere_traeger_labels.length > 0
-                                        ? a.weitere_traeger_labels.join(", ")
-                                        : "keine"}
-                                    </strong>
-                                  </div>
-                                  <div>
-                                    Qualifizierte Reserve im Haus:{" "}
-                                    <strong>
-                                      {a.qualifizierte_reserve_labels.length > 0
-                                        ? a.qualifizierte_reserve_labels.join(", ")
-                                        : "keine erfasst"}
-                                    </strong>
-                                  </div>
-                                  {a.interessierte_labels.length > 0 && (
-                                    <div>
-                                      Freigegebene Wünsche: <strong>{a.interessierte_labels.join(", ")}</strong>
-                                    </div>
-                                  )}
-                                </div>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </Abschnitt>
                     </>
                   )}
                 </div>

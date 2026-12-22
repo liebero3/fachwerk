@@ -1,4 +1,3 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   entferneVarianteDelta,
@@ -7,9 +6,8 @@ import {
   uebernehmeDeltaVariante,
   verwerfeDeltaVariante,
 } from "@fachwerk/fach";
-import { getBackupDir, getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
-import { requireSchulleitungApi } from "@/lib/session";
+import { ersteMeldung, schreibRoute, type SchreibKontext } from "@/lib/api-route";
+import { getBackupDir } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -43,81 +41,25 @@ const actionSchema = z.discriminatedUnion("aktion", [
   }),
 ]);
 
-export async function POST(
-  req: Request,
-  context: { params: Promise<{ varianteId: string }> },
-) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  const { varianteId } = await context.params;
-  const bodyRes = await readLimitedBody(req, 128 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiges JSON." }, { status: 400 });
-  }
-
-  const parsed = actionSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message || "Ungültige Eingaben." },
-      { status: 400 },
-    );
-  }
-
-  const conn = getKernConnection();
-  const userKennung = authCheck.session.user.email || authCheck.session.user.name;
-
-  try {
-    if (parsed.data.aktion === "delta_hinzufuegen") {
-      const res = speichereVarianteZuteilungDelta(conn, {
-        variante_plan_id: varianteId,
-        lerngruppe_id: parsed.data.lerngruppe_id,
-        person_id: parsed.data.person_id,
-        ersetzt_person_id: parsed.data.ersetzt_person_id ?? null,
-        gilt_ab: parsed.data.gilt_ab,
-        gilt_bis: parsed.data.gilt_bis,
-        wochenstunden_ch: parsed.data.wochenstunden_ch,
-        deputat_stunden_ch: parsed.data.deputat_stunden_ch,
-        begruendung: parsed.data.begruendung ?? null,
-        benutzer_kennung: userKennung,
-      });
-      return NextResponse.json({ ok: true, ...res });
+export const POST = schreibRoute(
+  {
+    maxBytes: 128 * 1024,
+    jsonFehler: "Ungültiges JSON.",
+    schema: actionSchema,
+    schemaFehler: ersteMeldung("Ungültige Eingaben."),
+    fehler: "Varianten-Aktion fehlgeschlagen.",
+  },
+  ({ conn, data, benutzer, params }: SchreibKontext<z.infer<typeof actionSchema>, { varianteId: string }>) => {
+    const p = { ...data, variante_plan_id: params.varianteId, benutzer_kennung: benutzer };
+    switch (p.aktion) {
+      case "delta_hinzufuegen":
+        return speichereVarianteZuteilungDelta(conn, { ...p, aktion: "set" });
+      case "delta_entfernen":
+        return entferneVarianteDelta(conn, p);
+      case "uebernehmen":
+        return uebernehmeDeltaVariante(conn, { ...p, backup_dir: getBackupDir() });
+      case "verwerfen":
+        return verwerfeDeltaVariante(conn, p);
     }
-
-    if (parsed.data.aktion === "delta_entfernen") {
-      entferneVarianteDelta(conn, {
-        variante_plan_id: varianteId,
-        aenderung_id: parsed.data.aenderung_id,
-        benutzer_kennung: userKennung,
-      });
-      return NextResponse.json({ ok: true });
-    }
-
-    if (parsed.data.aktion === "uebernehmen") {
-      const res = uebernehmeDeltaVariante(conn, {
-        variante_plan_id: varianteId,
-        backup_dir: getBackupDir(),
-        benutzer_kennung: userKennung,
-        erwartete_basis_version: parsed.data.erwartete_basis_version,
-        bestaetige_basis_aenderung: parsed.data.bestaetige_basis_aenderung,
-      });
-      return NextResponse.json({ ok: true, ...res });
-    }
-
-    const res = verwerfeDeltaVariante(conn, {
-      variante_plan_id: varianteId,
-      benutzer_kennung: userKennung,
-    });
-    return NextResponse.json({ ok: true, ...res });
-  } catch (err) {
-    return fachErrorResponse(err, "Varianten-Aktion fehlgeschlagen.");
-  }
-}
+  },
+);

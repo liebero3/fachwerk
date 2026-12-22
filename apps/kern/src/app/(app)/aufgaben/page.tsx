@@ -1,5 +1,5 @@
-import Link from "next/link";
 import { berechneAufgabenGvpWorkspace, ladePlanAbzugAusDb, lokalesDatumDe } from "@fachwerk/fach";
+import { KeinPlanstand, KontextHinweis } from "@/components/ui-formular";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -26,18 +26,9 @@ export default async function AufgabenPage({
 
   if (!ctx.plan) {
     return (
-      <div className="rounded-lg border border-slate-200 bg-white p-6">
-        <h1 className="text-xl font-semibold text-slate-900">Aufgaben & Geschäftsverteilungsplan</h1>
-        <p className="mt-2 text-sm text-slate-600">
-          Es ist noch kein Planstand vorhanden. Importieren Sie zuerst ein SVWS-Importpaket oder die Musterschule.
-        </p>
-        <Link
-          href="/import"
-          className="mt-4 inline-block rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-        >
-          Zum SVWS-Import
-        </Link>
-      </div>
+      <KeinPlanstand titel="Aufgaben & Geschäftsverteilungsplan">
+        Es ist noch kein Planstand vorhanden. Importieren Sie zuerst ein SVWS-Importpaket oder die Musterschule.
+      </KeinPlanstand>
     );
   }
 
@@ -49,11 +40,7 @@ export default async function AufgabenPage({
 
   return (
     <section className="space-y-4">
-      {ctx.kontextHinweis && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          {ctx.kontextHinweis}
-        </div>
-      )}
+      <KontextHinweis text={ctx.kontextHinweis} />
       {ctx.variante && (
         <div role="status" className="rounded-lg border border-purple-300 bg-purple-50 px-4 py-2.5 text-xs text-purple-950">
           Aufgabenkatalog und GVP gelten für den Hauptplan <strong>{ctx.plan.halbjahr}</strong> – Änderungen am
@@ -61,6 +48,7 @@ export default async function AufgabenPage({
         </div>
       )}
       <AufgabenGvpWorkspace
+        key={ctx.plan.plan_id}
         initialWorkspace={workspace}
         istVariante={Boolean(ctx.variante)}
         initialAufgabeId={sp.aufgabe ?? null}

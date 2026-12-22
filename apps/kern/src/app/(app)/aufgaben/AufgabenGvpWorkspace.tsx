@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type {
@@ -8,6 +8,25 @@ import type {
   GvpAufgabeKnoten,
   GvpTabellenZeileGeparst,
 } from "@fachwerk/fach";
+import { Rueckmeldung } from "@/components/Rueckmeldung";
+import { Tabelle } from "@/components/ui";
+import {
+  Auswahl,
+  AuswahlFeld,
+  FilterChips,
+  Knopf,
+  Marke,
+  Reiter,
+  TextBereich,
+  TextFeld,
+  ZeilenKnopf,
+  dringlichkeitFarbe,
+  type Farbe,
+  type Option,
+} from "@/components/ui-formular";
+import { sendeJson } from "@/lib/api-client";
+import { alsZahl, useAktion, useFormular } from "@/lib/formular";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { GvpAusgabeUndFassungenPanel } from "./GvpAusgabeUndFassungenPanel";
 
 const GVP_BEREICHE = [
@@ -53,27 +72,7 @@ const ANRECHNUNG_TOEPFE = [
   "zweckgebunden",
 ] as const;
 
-type TabId =
-  | "baum"
-  | "klassenleitungen"
-  | "anrechnungen"
-  | "schulprogramm"
-  | "fristen"
-  | "pruefliste"
-  | "einfuegen"
-  | "ausgabe";
-
-type FilterId =
-  | "alle"
-  | "unbesetzt"
-  | "allein"
-  | "ohne_vertretung"
-  | "ohne_zweite_qual"
-  | "rechtspflicht"
-  | "schulprogramm"
-  | "inaktiv";
-
-const VALID_TABS: readonly TabId[] = [
+const TABS = [
   "baum",
   "klassenleitungen",
   "anrechnungen",
@@ -82,9 +81,10 @@ const VALID_TABS: readonly TabId[] = [
   "pruefliste",
   "einfuegen",
   "ausgabe",
-];
+] as const;
+type TabId = (typeof TABS)[number];
 
-const VALID_FILTERS: readonly FilterId[] = [
+const FILTER = [
   "alle",
   "unbesetzt",
   "allein",
@@ -93,7 +93,103 @@ const VALID_FILTERS: readonly FilterId[] = [
   "rechtspflicht",
   "schulprogramm",
   "inaktiv",
-];
+] as const;
+type FilterId = (typeof FILTER)[number];
+
+const FILTER_PRUEFUNG: Record<FilterId, (k: GvpAufgabeKnoten) => boolean> = {
+  alle: () => true,
+  unbesetzt: (k) => k.zustaende.unbesetzt,
+  allein: (k) => k.zustaende.allein_besetzt,
+  ohne_vertretung: (k) => k.zustaende.ohne_vertretung,
+  ohne_zweite_qual: (k) => k.zustaende.ohne_zweite_qualifizierte_person,
+  rechtspflicht: (k) => k.herkunft === "Rechtspflicht" || k.art === "Beauftragung mit Rechtspflicht",
+  schulprogramm: (k) => Boolean(k.ziel_id),
+  inaktiv: (k) => !k.aktiv,
+};
+
+/** GVP-Baum nach Filter und Suchtext. */
+function filtereBereiche(ws: AufgabenGvpWorkspaceDaten, filter: FilterId, query: string) {
+  const q = query.trim().toLowerCase();
+  if (filter === "inaktiv") {
+    return [
+      {
+        bereich: "Inaktive / archivierte Aufgaben",
+        aufgaben: ws.inaktive_aufgaben.filter((k) => k.bezeichnung.toLowerCase().includes(q)),
+        summe_anrechnung_vergeben_ch: 0,
+      },
+    ];
+  }
+  const passt = (k: GvpAufgabeKnoten) =>
+    FILTER_PRUEFUNG[filter](k) &&
+    [k.bezeichnung, k.gvp_bereich, k.fundstelle, ...k.traeger.map((t) => `${t.kuerzel} ${t.name}`)].some((text) =>
+      (text ?? "").toLowerCase().includes(q),
+    );
+  return ws.bereiche
+    .map((b) => ({ ...b, aufgaben: b.aufgaben.filter(passt) }))
+    .filter((b) => b.aufgaben.length > 0);
+}
+
+const TOPF_SCHULE = "Anrechnungsstunden der Schule";
+
+/** Vorbelegung des Aufgabenformulars; die Namen entsprechen den Feldern der API. */
+const NEUE_AUFGABE = {
+  bezeichnung: "",
+  art: "organisatorische Sonderaufgabe",
+  funktionsart: "dauerhaft übertragen",
+  gvp_bereich: "2 Schulspezifische Schwerpunkte",
+  aufgabenbeschreibung: "",
+  uebergeordnete_aufgabe_id: "",
+  ziel_id: "",
+  fundstelle: "",
+  besetzung_durch: "Schulleitung",
+  herkunft: "Organisation",
+  soll_personen: "1",
+  soll_vertretung: "0",
+  anrechnung_vorgesehen: "0",
+  anrechnung_aus: TOPF_SCHULE,
+  voraussetzung_ids: [] as string[],
+};
+
+const LEERER_VORGANG = { ausschreibung_am: "", besetzt_ab: "", uebergabe_bis: "", notiz: "" };
+type VorgangsAngaben = { [name in keyof typeof LEERER_VORGANG]?: string | null };
+
+const PRUEF_STATUS: Record<AufgabenGvpWorkspaceDaten["pruefliste"][number]["status"], [Farbe, string]> = {
+  besetzt: ["gruen", "✓ Besetzt"],
+  angelegt_unbesetzt: ["gelb", "● Unbesetzt"],
+  fehlt: ["rot", "○ Fehlt"],
+};
+
+const ZIEL_STATUS: Record<AufgabenGvpWorkspaceDaten["schulprogramm"][number]["status"], [Farbe, string]> = {
+  ungedeckt_ohne_aufgabe: ["rot", "▲ Keine Aufgabe zugeordnet (Absichtserklärung)"],
+  ungedeckt_unbesetzt: ["rot", "▲ Aufgaben unbesetzt"],
+  teilweise: ["gelb", "● Teilweise gedeckt"],
+  gedeckt: ["gruen", "✓ Gedeckt"],
+};
+
+const ZUSTANDS_CHIPS = [
+  ["unbesetzt", "rounded bg-red-100 px-2 py-0.5 font-semibold text-red-900", "Unbesetzt (N. N.)"],
+  ["allein_besetzt", "rounded bg-blue-100 px-2 py-0.5 font-medium text-blue-900", "Allein besetzt"],
+  ["ohne_vertretung", "rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-950", "Ohne Vertretung"],
+  [
+    "ohne_zweite_qualifizierte_person",
+    "rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-950",
+    "Ohne 2. qualifizierte Person im Haus",
+  ],
+] as const;
+
+const EINGABE = "mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5";
+const LISTE = "mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5";
+const GESPERRT = "disabled:bg-slate-100 disabled:text-slate-500";
+const KLEIN = "mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1";
+const LISTE_SCHMAL = "rounded border border-slate-300 bg-white px-2 py-1";
+const KLEINTEXT = "text-[11px] font-medium text-slate-700";
+const VERWEIS = "text-blue-800 hover:underline";
+const KOPF_FETT = "bg-slate-50 font-semibold text-slate-600";
+
+const budgets = (plan: AufgabenGvpWorkspaceDaten["plan"]) => ({
+  schule: formatHours(plan.anrechnungskontingent_ch),
+  leitung: formatHours(plan.leitungszeit_ch),
+});
 
 export function AufgabenGvpWorkspace({
   initialWorkspace,
@@ -110,18 +206,18 @@ export function AufgabenGvpWorkspace({
 }) {
   const [ws, setWs] = useState<AufgabenGvpWorkspaceDaten>(initialWorkspace);
   const [tab, setTab] = useState<TabId>(
-    VALID_TABS.includes(initialTab as TabId) ? (initialTab as TabId) : "baum",
+    TABS.includes(initialTab as TabId) ? (initialTab as TabId) : "baum",
   );
   const [filter, setFilter] = useState<FilterId>(
-    VALID_FILTERS.includes(initialFilter as FilterId) ? (initialFilter as FilterId) : "alle",
+    FILTER.includes(initialFilter as FilterId) ? (initialFilter as FilterId) : "alle",
   );
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(
-    initialAufgabeId ?? initialWorkspace.bereiche[0]?.aufgaben[0]?.aufgabe_id ?? null,
+    initialAufgabeId ?? filtereBereiche(initialWorkspace, filter, "")[0]?.aufgaben[0]?.aufgabe_id ?? null,
   );
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const { busy, msg, setMsg, sende } = useAktion();
+  const schliesseMeldung = useCallback(() => setMsg(null), [setMsg]);
+  const planId = ws.plan.plan_id;
 
   const readOnly = ws.schreibgeschuetzt || istVariante;
 
@@ -136,50 +232,34 @@ export function AufgabenGvpWorkspace({
 
   // Neu-/Bearbeiten-Formular für Aufgaben
   const [editMode, setEditMode] = useState<"none" | "new" | "edit">("none");
-  const [fBezeichnung, setFBezeichnung] = useState("");
-  const [fArt, setFArt] = useState<string>("organisatorische Sonderaufgabe");
-  const [fFunktionsart, setFFunktionsart] = useState<string>("dauerhaft übertragen");
-  const [fBereich, setFBereich] = useState<string>("2 Schulspezifische Schwerpunkte");
-  const [fBeschreibung, setFBeschreibung] = useState("");
-  const [fUebergeordnet, setFUebergeordnet] = useState("");
-  const [fZielId, setFZielId] = useState("");
-  const [fFundstelle, setFFundstelle] = useState("");
-  const [fBesetzungDurch, setFBesetzungDurch] = useState("Schulleitung");
-  const [fHerkunft, setFHerkunft] = useState<string>("Organisation");
-  const [fSollPers, setFSollPers] = useState("1");
-  const [fSollVert, setFSollVert] = useState("0");
-  const [fAnrVorg, setFAnrVorg] = useState("0");
-  const [fAnrAus, setFAnrAus] = useState("Anrechnungsstunden der Schule");
-  const [fVorausIds, setFVorausIds] = useState<string[]>([]);
+  const af = useFormular(NEUE_AUFGABE);
+  const bearbeitet = editMode === "edit" ? selectedAufgabe : null;
+  const svwsGefuehrt = bearbeitet?.fuehrende_quelle === "SVWS";
+
+  // Stand beim Öffnen des Formulars; Abweichungen davon sind noch nicht gespeichert
+  const [afStart, setAfStart] = useState(NEUE_AUFGABE);
+  const formularOffen = editMode !== "none" && JSON.stringify(af.werte) !== JSON.stringify(afStart);
+  useUngespeichert(formularOffen);
+  function oeffneFormular(modus: "new" | "edit", werte: typeof NEUE_AUFGABE) {
+    if (!darfVerwerfen(formularOffen)) return;
+    setAfStart(werte);
+    af.setze(werte);
+    setEditMode(modus);
+  }
 
   // Träger hinzufügen
-  const [tPersonId, setTPersonId] = useState("");
-  const [tRolle, setTRolle] = useState("Leitung");
-  const [tDetail, setTDetail] = useState("");
-  const [tAnr, setTAnr] = useState("0");
-  const [tTopf, setTTopf] = useState("Anrechnungsstunden der Schule");
-  const [tEndetAm, setTEndetAm] = useState("");
-
+  const tf = useFormular({ person_id: "", rolle: "Leitung", detail: "", anrechnung: "0", topf: TOPF_SCHULE, endet_am: "" });
   // Unterjähriger Wechsel ab Datum
   const [wechselEinsatzId, setWechselEinsatzId] = useState<string | null>(null);
-  const [wechselPersonId, setWechselPersonId] = useState("");
-  const [wechselDatum, setWechselDatum] = useState("");
-
+  const wf = useFormular({ person_id: "", datum: "" });
   // Besetzungsvorgang
-  const [bvStatus, setBvStatus] = useState<"in_ausschreibung" | "uebergabe_laeuft">("in_ausschreibung");
-  const [bvAusschr, setBvAusschr] = useState("");
-  const [bvBesetztAb, setBvBesetztAb] = useState("");
-  const [bvUebergabeBis, setBvUebergabeBis] = useState("");
-  const [bvNotiz, setBvNotiz] = useState("");
-
+  const bv = useFormular({ status: "in_ausschreibung", ...LEERER_VORGANG });
   // Topf-Budgets
-  const [budgetSchule, setBudgetSchule] = useState((ws.plan.anrechnungskontingent_ch / 100).toString());
-  const [budgetLeitung, setBudgetLeitung] = useState((ws.plan.leitungszeit_ch / 100).toString());
-
+  const topf = useFormular(budgets(ws.plan));
   // Neues Schulprogrammziel
-  const [spBez, setSpBez] = useState("");
-  const [spBeschl, setSpBeschl] = useState("");
-  const [spBis, setSpBis] = useState("");
+  const zf = useFormular({ bezeichnung: "", beschlossen_am: "", gueltig_bis: "" });
+  // Klassenleitung schnell eintragen
+  const kl = useFormular({ klasse: "", person_id: "", rolle: "Leitung" });
 
   // Tabellen-Einfügen
   const [pasteText, setPasteText] = useState(
@@ -187,221 +267,326 @@ export function AufgabenGvpWorkspace({
   );
   const [pastePreview, setPastePreview] = useState<GvpTabellenZeileGeparst[] | null>(null);
 
-  // Klassenleitung schnell eintragen
-  const [klKlasse, setKlKlasse] = useState("");
-  const [klPersonId, setKlPersonId] = useState("");
-  const [klRolle, setKlRolle] = useState("Leitung");
-
   async function reloadWorkspace(selectAufgabeId?: string) {
-    const res = await fetch(`/api/aufgaben?plan=${encodeURIComponent(ws.plan.plan_id)}`);
-    const json = (await res.json()) as { ok?: boolean; workspace?: AufgabenGvpWorkspaceDaten; error?: string };
-    if (res.ok && json.ok && json.workspace) {
-      setWs(json.workspace);
-      setBudgetSchule((json.workspace.plan.anrechnungskontingent_ch / 100).toString());
-      setBudgetLeitung((json.workspace.plan.leitungszeit_ch / 100).toString());
-      if (selectAufgabeId) setSelectedId(selectAufgabeId);
-    }
+    const r = await sendeJson<{ workspace?: AufgabenGvpWorkspaceDaten }>(
+      `/api/aufgaben?plan=${encodeURIComponent(planId)}`,
+      null,
+      { method: "GET" },
+    );
+    if (!r.ok || !r.data.workspace) throw new Error("Aufgaben konnten nicht neu geladen werden.");
+    setWs(r.data.workspace);
+    topf.setze(budgets(r.data.workspace.plan));
+    if (selectAufgabeId) setSelectedId(selectAufgabeId);
   }
 
-  async function postAktion(body: Record<string, unknown>, successMsg?: string, nextSelectId?: string) {
-    setBusy(true);
-    setMsg(null);
-    setErr(null);
-    try {
-      const res = await fetch("/api/aufgaben", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const json = (await res.json()) as Record<string, unknown>;
-      if (!res.ok || !json.ok) {
-        setErr(String(json.error ?? "Aktion fehlgeschlagen."));
-        return null;
-      }
-      if (successMsg) setMsg(successMsg);
-      await reloadWorkspace(nextSelectId ?? (typeof json.aufgabe_id === "string" ? json.aufgabe_id : undefined));
-      return json;
-    } finally {
-      setBusy(false);
-    }
+  type Antwort = Record<string, unknown>;
+
+  /** `gegenaktion` liefert den Auftrag, der die Änderung zurücknimmt, und bietet ihn in der Rückmeldung an. */
+  function postAktion(
+    body: Antwort,
+    erfolg?: string | ((json: Antwort) => string),
+    nextSelectId?: string,
+    gegenaktion?: (json: Antwort) => Antwort | Antwort[] | null,
+  ) {
+    return sende<Antwort>("/api/aufgaben", body, {
+      erfolg,
+      danach: (json) =>
+        reloadWorkspace(nextSelectId ?? (typeof json.aufgabe_id === "string" ? json.aufgabe_id : undefined)),
+      rueckgaengig: (json) => {
+        const auftrag = gegenaktion?.(json);
+        if (!auftrag) return null;
+        return async () => {
+          const auftraege = [auftrag].flat();
+          for (const [i, a] of auftraege.entries()) {
+            const letzter = i === auftraege.length - 1;
+            if (!(await postAktion(a, letzter ? "Änderung zurückgenommen." : undefined, nextSelectId))) return;
+          }
+        };
+      },
+    });
+  }
+
+  /** Eine Zuständigkeit als Auftrag zum (erneuten) Speichern. */
+  const einsatzAuftrag = (aufgabeId: string, t: GvpAufgabeKnoten["traeger"][number]) => ({
+    aktion: "speichere_einsatz",
+    plan_id: planId,
+    aufgabe_id: aufgabeId,
+    person_id: t.person_id,
+    rolle: t.rolle,
+    detail: t.detail,
+    anrechnungsstunden_std: t.anrechnungsstunden_ch / 100,
+    anrechnung_aus: t.anrechnung_aus,
+    beginnt_am: t.beginnt_am,
+    endet_am: t.endet_am,
+  });
+  const entferneEinsatz = (json: Antwort) => ({ aktion: "entferne_einsatz", einsatz_id: json.einsatz_id });
+
+  /** Wechselt das Aufgabenblatt; nicht gespeicherte Formulareingaben nur nach Rückfrage. */
+  function waehleAufgabe(aufgabeId: string | null) {
+    if (!darfVerwerfen(formularOffen)) return false;
+    setSelectedId(aufgabeId);
+    setEditMode("none");
+    setWechselEinsatzId(null);
+    return true;
+  }
+
+  function zeigeAufgabe(aufgabeId: string) {
+    if (!waehleAufgabe(aufgabeId)) return;
+    const inaktiv = ws.inaktive_aufgaben.some((a) => a.aufgabe_id === aufgabeId);
+    setFilter(inaktiv ? "inaktiv" : "alle");
+    setQuery("");
+    setTab("baum");
+  }
+
+  /** Beim Filtern folgt das Aufgabenblatt der Liste, wenn die gewählte Aufgabe darin nicht mehr vorkommt. */
+  function filtere(neuerFilter: FilterId, neueSuche: string) {
+    setFilter(neuerFilter);
+    setQuery(neueSuche);
+    if (editMode !== "none") return;
+    const sichtbar = filtereBereiche(ws, neuerFilter, neueSuche).flatMap((b) => b.aufgaben);
+    if (sichtbar.some((a) => a.aufgabe_id === selectedId)) return;
+    setSelectedId(sichtbar[0]?.aufgabe_id ?? null);
+    setWechselEinsatzId(null);
+  }
+
+  // Treffer der Schnellsuche öffnen, auch wenn die Seite schon geladen ist
+  const gesucht = useRef(initialAufgabeId);
+  useEffect(() => {
+    if (initialAufgabeId && initialAufgabeId !== gesucht.current) zeigeAufgabe(initialAufgabeId);
+    gesucht.current = initialAufgabeId;
+  });
+
+  // Neben dem Baum läuft das Blatt mit; unter der Breite `lg` steht es darunter und wird herangerollt
+  const blattRef = useRef<HTMLDivElement>(null);
+  function rolleZumBlatt() {
+    const blatt = blattRef.current;
+    if (blatt && !window.matchMedia("(min-width: 64rem)").matches) blatt.scrollIntoView({ block: "start" });
   }
 
   function openNewAufgabe() {
-    setEditMode("new");
-    setFBezeichnung("");
-    setFArt("organisatorische Sonderaufgabe");
-    setFFunktionsart("dauerhaft übertragen");
-    setFBereich("2 Schulspezifische Schwerpunkte");
-    setFBeschreibung("");
-    setFUebergeordnet("");
-    setFZielId("");
-    setFFundstelle("");
-    setFBesetzungDurch("Schulleitung");
-    setFHerkunft("Organisation");
-    setFSollPers("1");
-    setFSollVert("0");
-    setFAnrVorg("0");
-    setFAnrAus("Anrechnungsstunden der Schule");
-    setFVorausIds([]);
+    setTab("baum");
+    oeffneFormular("new", NEUE_AUFGABE);
   }
 
   function openEditAufgabe(a: GvpAufgabeKnoten) {
-    setEditMode("edit");
-    setFBezeichnung(a.bezeichnung);
-    setFArt(a.art);
-    setFFunktionsart(a.funktionsart ?? "");
-    setFBereich(a.gvp_bereich ?? "");
-    setFBeschreibung(a.aufgabenbeschreibung ?? "");
-    setFUebergeordnet(a.uebergeordnete_aufgabe_id ?? "");
-    setFZielId(a.ziel_id ?? "");
-    setFFundstelle(a.fundstelle ?? "");
-    setFBesetzungDurch(a.besetzung_durch ?? "Schulleitung");
-    setFHerkunft(a.herkunft || "Organisation");
-    setFSollPers(a.soll_personen !== null ? String(a.soll_personen) : "");
-    setFSollVert(a.soll_vertretung !== null ? String(a.soll_vertretung) : "");
-    setFAnrVorg((a.anrechnung_vorgesehen_ch / 100).toString());
-    setFAnrAus(a.anrechnung_aus ?? "Anrechnungsstunden der Schule");
-    setFVorausIds(a.voraussetzungen.map((v) => v.qualifikation_id));
+    oeffneFormular("edit", {
+      bezeichnung: a.bezeichnung,
+      art: a.art,
+      funktionsart: a.funktionsart ?? "",
+      gvp_bereich: a.gvp_bereich ?? "",
+      aufgabenbeschreibung: a.aufgabenbeschreibung ?? "",
+      uebergeordnete_aufgabe_id: a.uebergeordnete_aufgabe_id ?? "",
+      ziel_id: a.ziel_id ?? "",
+      fundstelle: a.fundstelle ?? "",
+      besetzung_durch: a.besetzung_durch ?? "Schulleitung",
+      herkunft: a.herkunft || "Organisation",
+      soll_personen: a.soll_personen?.toString() ?? "",
+      soll_vertretung: a.soll_vertretung?.toString() ?? "",
+      anrechnung_vorgesehen: formatHours(a.anrechnung_vorgesehen_ch),
+      anrechnung_aus: a.anrechnung_aus ?? TOPF_SCHULE,
+      voraussetzung_ids: a.voraussetzungen.map((v) => v.qualifikation_id),
+    });
   }
 
   async function handleSaveAufgabe(e: React.FormEvent) {
     e.preventDefault();
+    const { anrechnung_vorgesehen, ...w } = af.werte;
     const res = await postAktion(
       {
         aktion: "speichere_aufgabe",
         aufgabe_id: editMode === "edit" ? selectedAufgabe?.aufgabe_id : null,
-        plan_id: ws.plan.plan_id,
-        erwartete_version: editMode === "edit" ? selectedAufgabe?.version : undefined,
-        bezeichnung: fBezeichnung,
-        art: fArt,
-        funktionsart: fFunktionsart || null,
-        gvp_bereich: fBereich || null,
-        gvp_sortierung: editMode === "edit" ? (selectedAufgabe?.gvp_sortierung ?? null) : null,
-        aufgabenbeschreibung: fBeschreibung || null,
-        uebergeordnete_aufgabe_id: fUebergeordnet || null,
-        ziel_id: fZielId || null,
-        fundstelle: fFundstelle || null,
-        besetzung_durch: fBesetzungDurch || null,
-        aktiv: editMode === "edit" ? (selectedAufgabe?.aktiv ?? true) : true,
-        herkunft: fHerkunft,
-        soll_personen: fSollPers === "" ? null : Number.parseInt(fSollPers, 10),
-        soll_vertretung: fSollVert === "" ? null : Number.parseInt(fSollVert, 10),
-        anrechnung_vorgesehen_std: Number.parseFloat(fAnrVorg.replace(",", ".")) || 0,
-        anrechnung_aus: fAnrAus || null,
-        voraussetzung_ids: fVorausIds,
+        plan_id: planId,
+        erwartete_version: bearbeitet?.version,
+        ...w,
+        funktionsart: w.funktionsart || null,
+        gvp_bereich: w.gvp_bereich || null,
+        gvp_sortierung: bearbeitet?.gvp_sortierung ?? null,
+        aufgabenbeschreibung: w.aufgabenbeschreibung || null,
+        uebergeordnete_aufgabe_id: w.uebergeordnete_aufgabe_id || null,
+        ziel_id: w.ziel_id || null,
+        fundstelle: w.fundstelle || null,
+        besetzung_durch: w.besetzung_durch || null,
+        aktiv: bearbeitet?.aktiv ?? true,
+        soll_personen: w.soll_personen === "" ? null : Number.parseInt(w.soll_personen, 10),
+        soll_vertretung: w.soll_vertretung === "" ? null : Number.parseInt(w.soll_vertretung, 10),
+        anrechnung_vorgesehen_std: alsZahl(anrechnung_vorgesehen),
+        anrechnung_aus: w.anrechnung_aus || null,
       },
       editMode === "edit" ? "Aufgabe gespeichert." : "Neue Aufgabe angelegt.",
     );
     if (res) setEditMode("none");
   }
 
-  async function handleToggleAktiv(a: GvpAufgabeKnoten) {
-    await postAktion(
+  function handleToggleAktiv(a: GvpAufgabeKnoten) {
+    return postAktion(
       {
         aktion: "setze_aufgabe_aktiv",
         aufgabe_id: a.aufgabe_id,
-        plan_id: ws.plan.plan_id,
+        plan_id: planId,
         aktiv: !a.aktiv,
         erwartete_version: a.version,
       },
       a.aktiv
         ? `Aufgabe „${a.bezeichnung}“ deaktiviert (Einsatzgeschichte bleibt erhalten).`
         : `Aufgabe „${a.bezeichnung}“ wieder aktiviert.`,
+      a.aufgabe_id,
+      (json) => ({
+        aktion: "setze_aufgabe_aktiv",
+        aufgabe_id: a.aufgabe_id,
+        plan_id: planId,
+        aktiv: a.aktiv,
+        erwartete_version: json.version,
+      }),
     );
   }
 
   async function handleAddTraeger(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedAufgabe || !tPersonId) return;
+    if (!selectedAufgabe || !tf.werte.person_id) return;
     const res = await postAktion(
       {
         aktion: "speichere_einsatz",
-        plan_id: ws.plan.plan_id,
+        plan_id: planId,
         aufgabe_id: selectedAufgabe.aufgabe_id,
-        person_id: tPersonId,
-        rolle: tRolle,
-        detail: tDetail,
-        anrechnungsstunden_std: Number.parseFloat(tAnr.replace(",", ".")) || 0,
-        anrechnung_aus: tTopf || null,
+        person_id: tf.werte.person_id,
+        rolle: tf.werte.rolle,
+        detail: tf.werte.detail,
+        anrechnungsstunden_std: alsZahl(tf.werte.anrechnung),
+        anrechnung_aus: tf.werte.topf || null,
         beginnt_am: null,
-        endet_am: tEndetAm || null,
+        endet_am: tf.werte.endet_am || null,
       },
       "Zuständigkeit eingetragen.",
       selectedAufgabe.aufgabe_id,
+      entferneEinsatz,
     );
-    if (res) {
-      setTPersonId("");
-      setTDetail("");
-      setTAnr("0");
-      setTEndetAm("");
-    }
+    if (res) tf.setze({ person_id: "", detail: "", anrechnung: "0", endet_am: "" });
   }
 
   async function handleWechselAbDatum(e: React.FormEvent) {
     e.preventDefault();
-    if (!wechselEinsatzId || !wechselPersonId || !wechselDatum) return;
+    const { person_id, datum } = wf.werte;
+    if (!wechselEinsatzId || !person_id || !datum) return;
+    const bisher = selectedAufgabe?.traeger.find((t) => t.einsatz_id === wechselEinsatzId);
     const res = await postAktion(
-      {
-        aktion: "wechsel_ab_datum",
-        einsatz_id: wechselEinsatzId,
-        nachfolge_person_id: wechselPersonId,
-        ab_datum: wechselDatum,
+      { aktion: "wechsel_ab_datum", einsatz_id: wechselEinsatzId, nachfolge_person_id: person_id, ab_datum: datum },
+      (json) => {
+        const partnerHinweis =
+          json.partner_nachgezogen === true
+            ? " Partner-Halbjahr wurde automatisch nachgezogen."
+            : ws.plan.partner_plan_id && ws.plan.partner_gilt_ab
+              ? " Hinweis: Partner-Halbjahr wurde nicht automatisch verändert (bitte dort prüfen)."
+              : "";
+        return `Unterjähriger Wechsel zum ${datum} eingetragen.${partnerHinweis}`;
       },
-      undefined,
       selectedAufgabe?.aufgabe_id,
+      // Ein nachgezogenes Partner-Halbjahr lässt sich von hier aus nicht mit zurücknehmen
+      (json) =>
+        !bisher || !selectedAufgabe || json.partner_nachgezogen
+          ? null
+          : [
+              { aktion: "entferne_einsatz", einsatz_id: json.neuer_einsatz_id },
+              { ...einsatzAuftrag(selectedAufgabe.aufgabe_id, bisher), einsatz_id: bisher.einsatz_id },
+            ],
     );
     if (res) {
-      const partnerHinweis =
-        res.partner_nachgezogen === true
-          ? " Partner-Halbjahr wurde automatisch nachgezogen."
-          : ws.plan.partner_plan_id && ws.plan.partner_gilt_ab
-            ? " Hinweis: Partner-Halbjahr wurde nicht automatisch verändert (bitte dort prüfen)."
-            : "";
-      setMsg(`Unterjähriger Wechsel zum ${wechselDatum} eingetragen.${partnerHinweis}`);
       setWechselEinsatzId(null);
-      setWechselPersonId("");
-      setWechselDatum("");
+      wf.setze({ person_id: "", datum: "" });
     }
   }
 
-  const gefilterteBereiche = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const matches = (k: GvpAufgabeKnoten) => {
-      if (filter === "unbesetzt" && !k.zustaende.unbesetzt) return false;
-      if (filter === "allein" && !k.zustaende.allein_besetzt) return false;
-      if (filter === "ohne_vertretung" && !k.zustaende.ohne_vertretung) return false;
-      if (filter === "ohne_zweite_qual" && !k.zustaende.ohne_zweite_qualifizierte_person) return false;
-      if (filter === "rechtspflicht" && k.herkunft !== "Rechtspflicht" && k.art !== "Beauftragung mit Rechtspflicht") {
-        return false;
-      }
-      if (filter === "schulprogramm" && !k.ziel_id) return false;
-      if (!q) return true;
-      return (
-        k.bezeichnung.toLowerCase().includes(q) ||
-        (k.gvp_bereich ?? "").toLowerCase().includes(q) ||
-        (k.fundstelle ?? "").toLowerCase().includes(q) ||
-        k.traeger.some((t) => `${t.kuerzel} ${t.name}`.toLowerCase().includes(q))
-      );
-    };
+  /** Legt den Besetzungsvorgang der gewählten Aufgabe an oder schließt ihn ab (`status: "entfernen"`). */
+  async function speichereVorgang(status: string, w: VorgangsAngaben, erfolg: string) {
+    if (!selectedAufgabe) return;
+    const { aufgabe_id, besetzungsvorgang: alt } = selectedAufgabe;
+    const auftrag = (neuerStatus: string, a: VorgangsAngaben) => ({
+      aktion: "speichere_besetzungsvorgang",
+      aufgabe_id,
+      plan_id: planId,
+      status: neuerStatus,
+      ausschreibung_am: a.ausschreibung_am || null,
+      besetzt_ab: a.besetzt_ab || null,
+      uebergabe_bis: a.uebergabe_bis || null,
+      notiz: a.notiz || null,
+    });
+    const res = await postAktion(auftrag(status, w), erfolg, aufgabe_id, () =>
+      alt ? auftrag(alt.status, alt) : auftrag("entfernen", LEERER_VORGANG),
+    );
+    if (res) bv.setze(LEERER_VORGANG);
+  }
 
-    if (filter === "inaktiv") {
-      return [
-        {
-          bereich: "Inaktive / archivierte Aufgaben",
-          aufgaben: ws.inaktive_aufgaben.filter((k) =>
-            !q ? true : k.bezeichnung.toLowerCase().includes(q),
-          ),
-          summe_anrechnung_vorgesehen_ch: 0,
-          summe_anrechnung_vergeben_ch: 0,
-          unbesetzt_anzahl: 0,
-        },
-      ];
-    }
+  function handleKlassenleitung(e: React.FormEvent) {
+    e.preventDefault();
+    if (!kl.werte.klasse || !kl.werte.person_id) return;
+    postAktion(
+      {
+        aktion: "speichere_einsatz",
+        plan_id: planId,
+        aufgabe_id: ws.klassenleitungen.aufgabe_id,
+        person_id: kl.werte.person_id,
+        rolle: kl.werte.rolle,
+        detail: kl.werte.klasse,
+        anrechnungsstunden_std: 0,
+        anrechnung_aus: null,
+        beginnt_am: null,
+        endet_am: null,
+      },
+      `Klassenleitung für ${kl.werte.klasse} eingetragen.`,
+      undefined,
+      entferneEinsatz,
+    );
+  }
 
-    return ws.bereiche
-      .map((b) => ({ ...b, aufgaben: b.aufgaben.filter(matches) }))
-      .filter((b) => b.aufgaben.length > 0);
-  }, [ws, filter, query]);
+  function handleToepfe(e: React.FormEvent) {
+    e.preventDefault();
+    postAktion(
+      {
+        aktion: "aktualisiere_toepfe",
+        plan_id: planId,
+        anrechnungskontingent_std: alsZahl(topf.werte.schule),
+        leitungszeit_std: alsZahl(topf.werte.leitung),
+      },
+      "Anrechnungstöpfe gespeichert.",
+      undefined,
+      () => ({
+        aktion: "aktualisiere_toepfe",
+        plan_id: planId,
+        anrechnungskontingent_std: ws.plan.anrechnungskontingent_ch / 100,
+        leitungszeit_std: ws.plan.leitungszeit_ch / 100,
+      }),
+    );
+  }
+
+  async function handleNeuesZiel(e: React.FormEvent) {
+    e.preventDefault();
+    const { bezeichnung, beschlossen_am, gueltig_bis } = zf.werte;
+    const res = await postAktion(
+      {
+        aktion: "speichere_schulprogrammziel",
+        bezeichnung,
+        beschlossen_am: beschlossen_am || null,
+        gueltig_bis: gueltig_bis || null,
+      },
+      "Schulprogrammziel angelegt.",
+    );
+    if (res) zf.setze({ bezeichnung: "", beschlossen_am: "", gueltig_bis: "" });
+  }
+
+  async function handleTabellenImport() {
+    const res = await postAktion({ aktion: "tabellen_import", plan_id: planId, text: pasteText }, (json) => {
+      const warn = (json.warnungen as string[] | undefined) ?? [];
+      const hinweise = warn.length > 0 ? ` Hinweise: ${warn.join(" | ")}` : "";
+      return `${json.aufgaben_angelegt} Aufgaben und ${json.einsaetze_angelegt} Zuständigkeiten übernommen.${hinweise}`;
+    });
+    if (res) setPastePreview(null);
+  }
+
+  const traegerAenderbar =
+    !readOnly && !(ws.plan.art === "gültig" && selectedAufgabe?.fuehrende_quelle === "SVWS");
+  const vorgang = selectedAufgabe?.besetzungsvorgang;
+  const personen: Option[] = ws.personen_optionen.map((p) => [p.person_id, `${p.kuerzel} – ${p.name}`]);
+
+  const gefilterteBereiche = useMemo(() => filtereBereiche(ws, filter, query), [ws, filter, query]);
 
   return (
     <div className="space-y-4">
@@ -418,68 +603,42 @@ export function AufgabenGvpWorkspace({
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {!readOnly && (
-            <button
-              type="button"
-              onClick={() => {
-                setTab("baum");
-                openNewAufgabe();
-              }}
+            <Knopf
+              onClick={openNewAufgabe}
               className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
             >
               + Neue Aufgabe
-            </button>
+            </Knopf>
           )}
-          <button
-            type="button"
-            onClick={() => setTab("ausgabe")}
-            className="rounded bg-slate-900 px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800"
-          >
+          <Knopf art="dunkel" mass="px-3.5 py-1.5 font-semibold" onClick={() => setTab("ausgabe")}>
             GVP prüfen & ausgeben ({ws.vorab_pruefung.length})
-          </button>
+          </Knopf>
         </div>
       </div>
 
-      {msg && (
-        <div role="status" className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs text-emerald-950">
-          {msg}
-        </div>
-      )}
-      {err && (
-        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-2 text-xs text-red-950">
-          {err}
-        </div>
-      )}
+      <Rueckmeldung msg={msg} onSchliessen={schliesseMeldung} />
 
       {/* Reiterleiste nach UI/UX 4.4 */}
-      <div className="flex flex-wrap gap-1 border-b border-slate-200 pb-2 text-xs" role="tablist">
-        {(
+      <Reiter
+        mass="px-2.5 py-1.5"
+        aktiv={tab}
+        onWahl={setTab}
+        eintraege={[
+          ["baum", `GVP-Baum & Aufgabenblatt (${ws.zaehler.gesamt_aktiv})`],
           [
-            ["baum", `GVP-Baum & Aufgabenblatt (${ws.zaehler.gesamt_aktiv})`],
-            ["klassenleitungen", `Klassenleitungen (${ws.klassenleitungen.ist_klassen_mit_leitung}/${ws.klassenleitungen.soll_klassen_aus_geruest || ws.klassenleitungen.zeilen.length})`],
-            ["anrechnungen", "Anrechnungsbilanz je Topf"],
-            ["schulprogramm", `Schulprogramm-Deckung (${ws.schulprogramm.length})`],
-            ["fristen", `Fristen & Fortbildung (${ws.fristen.length})`],
-            ["pruefliste", `Rechtliche Prüfliste (${ws.pruefliste.filter((p) => p.status === "fehlt").length} offen)`],
-            ["einfuegen", "Tabellen-Einfügen (GVP)"],
-            ["ausgabe", `GVP-Ausgabe & Fassungen (${ws.fassungen.length})`],
-          ] as Array<[TabId, string]>
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-            className={`rounded px-2.5 py-1.5 font-medium ${
-              tab === id
-                ? "bg-slate-900 text-white"
-                : "text-slate-700 hover:bg-slate-100"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+            "klassenleitungen",
+            `Klassenleitungen (${ws.klassenleitungen.ist_klassen_mit_leitung}/${
+              ws.klassenleitungen.soll_klassen_aus_geruest || ws.klassenleitungen.zeilen.length
+            })`,
+          ],
+          ["anrechnungen", "Anrechnungsbilanz je Topf"],
+          ["schulprogramm", `Schulprogramm-Deckung (${ws.schulprogramm.length})`],
+          ["fristen", `Fristen & Fortbildung (${ws.fristen.length})`],
+          ["pruefliste", `Rechtliche Prüfliste (${ws.pruefliste.filter((p) => p.status === "fehlt").length} offen)`],
+          ["einfuegen", "Tabellen-Einfügen (GVP)"],
+          ["ausgabe", `GVP-Ausgabe & Fassungen (${ws.fassungen.length})`],
+        ]}
+      />
 
       {/* TAB 1: GVP-Baum & Aufgabenblatt */}
       {tab === "baum" && (
@@ -489,13 +648,16 @@ export function AufgabenGvpWorkspace({
             <input
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => filtere(filter, e.target.value)}
               placeholder="Aufgabe, Bereich, Fundstelle oder Kürzel…"
               aria-label="Aufgaben filtern"
               className="w-60 rounded border border-slate-300 px-2.5 py-1 text-xs"
             />
-            {(
-              [
+            <FilterChips<FilterId>
+              mass="px-2 py-1 text-xs font-medium"
+              aktiv={filter}
+              onWahl={(neu) => filtere(neu, query)}
+              eintraege={[
                 ["alle", `Alle (${ws.zaehler.gesamt_aktiv})`],
                 ["unbesetzt", `Unbesetzt (${ws.zaehler.unbesetzt})`],
                 ["allein", `Allein besetzt (${ws.zaehler.allein_besetzt})`],
@@ -504,21 +666,8 @@ export function AufgabenGvpWorkspace({
                 ["rechtspflicht", `Rechtspflicht (${ws.zaehler.rechtspflicht})`],
                 ["schulprogramm", `Schulprogramm (${ws.zaehler.schulprogramm})`],
                 ...(ws.zaehler.inaktiv > 0 ? ([["inaktiv", `Inaktiv (${ws.zaehler.inaktiv})`]] as const) : []),
-              ] as ReadonlyArray<readonly [FilterId, string]>
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setFilter(id)}
-                className={`rounded px-2 py-1 text-xs font-medium ${
-                  filter === id
-                    ? "bg-slate-900 text-white"
-                    : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+              ]}
+            />
           </div>
 
           <div className="grid gap-4 lg:grid-cols-12">
@@ -555,8 +704,7 @@ export function AufgabenGvpWorkspace({
                               isSel ? "bg-blue-50/80" : "hover:bg-slate-50"
                             }`}
                             onClick={() => {
-                              setSelectedId(k.aufgabe_id);
-                              setEditMode("none");
+                              if (waehleAufgabe(k.aufgabe_id)) rolleZumBlatt();
                             }}
                           >
                             <div className="min-w-0 flex-1">
@@ -564,7 +712,12 @@ export function AufgabenGvpWorkspace({
                                 <span className={`font-bold ${statusSymbol.cls}`} title={statusSymbol.title}>
                                   {statusSymbol.sym}
                                 </span>
-                                <span className="font-medium text-slate-900 truncate">{k.bezeichnung}</span>
+                                <ZeilenKnopf
+                                  aria-current={isSel ? "true" : undefined}
+                                  className="truncate text-left font-medium text-slate-900 hover:underline"
+                                >
+                                  {k.bezeichnung}
+                                </ZeilenKnopf>
                                 {k.ist_wahlamt && (
                                   <span className="rounded bg-slate-100 px-1 py-0.5 text-[10px] text-slate-600">
                                     Wahl
@@ -608,38 +761,30 @@ export function AufgabenGvpWorkspace({
                                   className="flex flex-col"
                                   onClick={(e) => e.stopPropagation()}
                                 >
-                                  <button
-                                    type="button"
-                                    disabled={busy || idx === 0}
-                                    title="Nach oben"
-                                    onClick={() =>
-                                      postAktion({
-                                        aktion: "verschiebe_sortierung",
-                                        aufgabe_id: k.aufgabe_id,
-                                        plan_id: ws.plan.plan_id,
-                                        richtung: "hoch",
-                                      })
-                                    }
-                                    className="px-1 text-[10px] text-slate-500 hover:text-slate-900 disabled:opacity-25"
-                                  >
-                                    ▲
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy || idx === b.aufgaben.length - 1}
-                                    title="Nach unten"
-                                    onClick={() =>
-                                      postAktion({
-                                        aktion: "verschiebe_sortierung",
-                                        aufgabe_id: k.aufgabe_id,
-                                        plan_id: ws.plan.plan_id,
-                                        richtung: "runter",
-                                      })
-                                    }
-                                    className="px-1 text-[10px] text-slate-500 hover:text-slate-900 disabled:opacity-25"
-                                  >
-                                    ▼
-                                  </button>
+                                  {(
+                                    [
+                                      ["hoch", "Nach oben", "▲", idx === 0],
+                                      ["runter", "Nach unten", "▼", idx === b.aufgaben.length - 1],
+                                    ] as const
+                                  ).map(([richtung, titel, zeichen, amRand]) => (
+                                    <Knopf
+                                      key={richtung}
+                                      disabled={busy || amRand}
+                                      title={titel}
+                                      aria-label={`${k.bezeichnung} ${titel.toLowerCase()}`}
+                                      onClick={() =>
+                                        postAktion({
+                                          aktion: "verschiebe_sortierung",
+                                          aufgabe_id: k.aufgabe_id,
+                                          plan_id: planId,
+                                          richtung,
+                                        })
+                                      }
+                                      className="px-1 text-[10px] text-slate-500 hover:text-slate-900 disabled:opacity-25"
+                                    >
+                                      {zeichen}
+                                    </Knopf>
+                                  ))}
                                 </div>
                               )}
                             </div>
@@ -653,7 +798,11 @@ export function AufgabenGvpWorkspace({
             </div>
 
             {/* Rechts: Aufgabenblatt oder Bearbeitungsformular */}
-            <div className="lg:col-span-7">
+            <div
+              ref={blattRef}
+              key={editMode === "none" ? selectedId : editMode}
+              className="lg:sticky lg:top-3 lg:col-span-7 lg:max-h-[calc(100vh-1.5rem)] lg:self-start lg:overflow-y-auto"
+            >
               {editMode !== "none" ? (
                 <form
                   onSubmit={handleSaveAufgabe}
@@ -663,175 +812,128 @@ export function AufgabenGvpWorkspace({
                     <h2 className="text-base font-semibold text-slate-900">
                       {editMode === "new" ? "Neue Aufgabe anlegen" : `Aufgabe bearbeiten: ${selectedAufgabe?.bezeichnung}`}
                     </h2>
-                    <button
-                      type="button"
-                      onClick={() => setEditMode("none")}
+                    <Knopf
+                      onClick={() => {
+                        if (darfVerwerfen(formularOffen)) setEditMode("none");
+                      }}
                       className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-600"
                     >
                       Abbrechen
-                    </button>
+                    </Knopf>
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {editMode === "edit" && selectedAufgabe?.fuehrende_quelle === "SVWS" && (
+                    {svwsGefuehrt && (
                       <div className="sm:col-span-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
                         Diese Aufgabe wird im SVWS geführt. Bezeichnung, Aufgabenart und Deaktivierung sind
                         planübergreifend gesperrt; GVP-Bereich, Beschreibung, Fundstelle und Bedarf können im Werkzeug gepflegt werden.
                       </div>
                     )}
-                    <label className="block sm:col-span-2">
-                      <span className="font-medium text-slate-700">Bezeichnung *</span>
-                      <input
-                        required
-                        disabled={editMode === "edit" && selectedAufgabe?.fuehrende_quelle === "SVWS"}
-                        value={fBezeichnung}
-                        onChange={(e) => setFBezeichnung(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm disabled:bg-slate-100 disabled:text-slate-500"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">GVP-Bereich (BASS 21-02 Nr. 7)</span>
-                      <select
-                        value={fBereich}
-                        onChange={(e) => setFBereich(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                      >
-                        <option value="">(ohne Bereich)</option>
-                        {GVP_BEREICHE.map((b) => (
-                          <option key={b} value={b}>{b}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">Funktionsart</span>
-                      <select
-                        value={fFunktionsart}
-                        onChange={(e) => setFFunktionsart(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                      >
-                        <option value="">(keine)</option>
-                        {FUNKTIONSARTEN.map((fa) => (
-                          <option key={fa} value={fa}>{fa}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">Aufgabenart</span>
-                      <select
-                        disabled={editMode === "edit" && selectedAufgabe?.fuehrende_quelle === "SVWS"}
-                        value={fArt}
-                        onChange={(e) => setFArt(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 disabled:bg-slate-100 disabled:text-slate-500"
-                      >
-                        {AUFGABE_ARTEN.map((a) => (
-                          <option key={a} value={a}>{a}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">Besetzung durch</span>
-                      <input
-                        value={fBesetzungDurch}
-                        onChange={(e) => setFBesetzungDurch(e.target.value)}
-                        placeholder="Schulleitung / Schulaufsicht / Wahl durch …"
-                        className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">Herkunft * (Pflichtregel 7.7)</span>
-                      <select
-                        value={fHerkunft}
-                        onChange={(e) => setFHerkunft(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                      >
-                        {HERKUNFT_ARTEN.map((h) => (
-                          <option key={h} value={h}>{h}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">
-                        Fundstelle {fHerkunft === "Rechtspflicht" ? "*" : "(optional)"}
-                      </span>
-                      <input
-                        value={fFundstelle}
-                        onChange={(e) => setFFundstelle(e.target.value)}
-                        placeholder="z. B. BASS 18-29 Nr. 5, § 22 SGB VII"
-                        className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">
-                        Schulprogrammziel {fHerkunft === "Schulprogramm" ? "*" : "(optional)"}
-                      </span>
-                      <select
-                        value={fZielId}
-                        onChange={(e) => setFZielId(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                      >
-                        <option value="">(kein Ziel)</option>
-                        {ws.schulprogramm.map((z) => (
-                          <option key={z.ziel_id} value={z.ziel_id}>{z.bezeichnung}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">Übergeordnete Aufgabe (NN-Rückfall)</span>
-                      <select
-                        value={fUebergeordnet}
-                        onChange={(e) => setFUebergeordnet(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                      >
-                        <option value="">(keine)</option>
-                        {ws.alle_aufgaben_optionen
-                          .filter((o) => editMode !== "edit" || o.aufgabe_id !== selectedAufgabe?.aufgabe_id)
-                          .map((o) => (
-                            <option key={o.aufgabe_id} value={o.aufgabe_id}>
-                              {o.bezeichnung}
-                            </option>
-                          ))}
-                      </select>
-                    </label>
-                    <label className="block sm:col-span-2">
-                      <span className="font-medium text-slate-700">Sachliche Aufgabenbeschreibung (für GVP)</span>
-                      <textarea
-                        rows={3}
-                        value={fBeschreibung}
-                        onChange={(e) => setFBeschreibung(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">Soll-Personen</span>
-                      <input type="number" min={0} max={200} value={fSollPers} onChange={(e) => setFSollPers(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5" />
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">Soll-Vertretung</span>
-                      <input type="number" min={0} max={50} value={fSollVert} onChange={(e) => setFSollVert(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5" />
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">Anrechnung vorgesehen (Std.)</span>
-                      <input value={fAnrVorg} onChange={(e) => setFAnrVorg(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5" />
-                    </label>
-                    <label className="block">
-                      <span className="font-medium text-slate-700">Anrechnungstopf</span>
-                      <select
-                        value={fAnrAus}
-                        onChange={(e) => setFAnrAus(e.target.value)}
-                        className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-                      >
-                        <option value="">(ohne Topf)</option>
-                        {ANRECHNUNG_TOEPFE.map((t) => (
-                          <option key={t} value={t}>{t}</option>
-                        ))}
-                      </select>
-                    </label>
+                    <TextFeld
+                      label="Bezeichnung *"
+                      rahmen="block sm:col-span-2"
+                      required
+                      disabled={svwsGefuehrt}
+                      {...af.feld("bezeichnung")}
+                      className={`${EINGABE} text-sm ${GESPERRT}`}
+                    />
+                    <AuswahlFeld
+                      label="GVP-Bereich (BASS 21-02 Nr. 7)"
+                      leer="(ohne Bereich)"
+                      optionen={GVP_BEREICHE}
+                      {...af.feld("gvp_bereich")}
+                      className={LISTE}
+                    />
+                    <AuswahlFeld
+                      label="Funktionsart"
+                      leer="(keine)"
+                      optionen={FUNKTIONSARTEN}
+                      {...af.feld("funktionsart")}
+                      className={LISTE}
+                    />
+                    <AuswahlFeld
+                      label="Aufgabenart"
+                      optionen={AUFGABE_ARTEN}
+                      disabled={svwsGefuehrt}
+                      {...af.feld("art")}
+                      className={`${LISTE} ${GESPERRT}`}
+                    />
+                    <TextFeld
+                      label="Besetzung durch"
+                      {...af.feld("besetzung_durch")}
+                      placeholder="Schulleitung / Schulaufsicht / Wahl durch …"
+                      className={EINGABE}
+                    />
+                    <AuswahlFeld
+                      label="Herkunft * (Woraus folgt die Aufgabe?)"
+                      optionen={HERKUNFT_ARTEN}
+                      {...af.feld("herkunft")}
+                      className={LISTE}
+                    />
+                    <TextFeld
+                      label={<>Fundstelle {af.werte.herkunft === "Rechtspflicht" ? "*" : "(optional)"}</>}
+                      {...af.feld("fundstelle")}
+                      placeholder="z. B. BASS 18-29 Nr. 5, § 22 SGB VII"
+                      className={EINGABE}
+                    />
+                    <AuswahlFeld
+                      label={<>Schulprogrammziel {af.werte.herkunft === "Schulprogramm" ? "*" : "(optional)"}</>}
+                      leer="(kein Ziel)"
+                      optionen={ws.schulprogramm.map((z) => [z.ziel_id, z.bezeichnung] as const)}
+                      {...af.feld("ziel_id")}
+                      className={LISTE}
+                    />
+                    <AuswahlFeld
+                      label="Übergeordnete Aufgabe (zuständig, solange N. N.)"
+                      leer="(keine)"
+                      optionen={ws.alle_aufgaben_optionen
+                        .filter((o) => o.aufgabe_id !== bearbeitet?.aufgabe_id)
+                        .map((o) => [o.aufgabe_id, o.bezeichnung] as const)}
+                      {...af.feld("uebergeordnete_aufgabe_id")}
+                      className={LISTE}
+                    />
+                    <TextBereich
+                      label="Sachliche Aufgabenbeschreibung (für GVP)"
+                      rahmen="block sm:col-span-2"
+                      rows={3}
+                      {...af.feld("aufgabenbeschreibung")}
+                      className={EINGABE}
+                    />
+                    <TextFeld
+                      label="Soll-Personen"
+                      type="number"
+                      min={0}
+                      max={200}
+                      {...af.feld("soll_personen")}
+                      className={EINGABE}
+                    />
+                    <TextFeld
+                      label="Soll-Vertretung"
+                      type="number"
+                      min={0}
+                      max={50}
+                      {...af.feld("soll_vertretung")}
+                      className={EINGABE}
+                    />
+                    <TextFeld
+                      label="Anrechnung vorgesehen (Std.)"
+                      {...af.feld("anrechnung_vorgesehen")}
+                      className={EINGABE}
+                    />
+                    <AuswahlFeld
+                      label="Anrechnungstopf"
+                      leer="(ohne Topf)"
+                      optionen={ANRECHNUNG_TOEPFE}
+                      {...af.feld("anrechnung_aus")}
+                      className={LISTE}
+                    />
                     {ws.qualifikationen_optionen.length > 0 && (
                       <div className="sm:col-span-2">
                         <span className="font-medium text-slate-700">Pflicht-Voraussetzungen (Qualifikationen)</span>
                         <div className="mt-1 flex flex-wrap gap-2">
                           {ws.qualifikationen_optionen.map((q) => {
-                            const checked = fVorausIds.includes(q.qualifikation_id);
+                            const ids = af.werte.voraussetzung_ids;
+                            const checked = ids.includes(q.qualifikation_id);
                             return (
                               <label
                                 key={q.qualifikation_id}
@@ -841,11 +943,11 @@ export function AufgabenGvpWorkspace({
                                   type="checkbox"
                                   checked={checked}
                                   onChange={() =>
-                                    setFVorausIds((prev) =>
-                                      checked
-                                        ? prev.filter((x) => x !== q.qualifikation_id)
-                                        : [...prev, q.qualifikation_id],
-                                    )
+                                    af.setze({
+                                      voraussetzung_ids: checked
+                                        ? ids.filter((x) => x !== q.qualifikation_id)
+                                        : [...ids, q.qualifikation_id],
+                                    })
                                   }
                                 />
                                 <span>{q.bezeichnung}</span>
@@ -858,13 +960,15 @@ export function AufgabenGvpWorkspace({
                   </div>
 
                   <div className="flex items-center gap-2 pt-2">
-                    <button
+                    <Knopf
+                      art="dunkel"
+                      mass="px-4 py-1.5 font-semibold"
+                      zusatz="disabled:opacity-50"
                       type="submit"
                       disabled={busy}
-                      className="rounded bg-slate-900 px-4 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
                     >
                       {busy ? "Speichert…" : "Aufgabe speichern"}
-                    </button>
+                    </Knopf>
                   </div>
                 </form>
               ) : selectedAufgabe ? (
@@ -899,21 +1003,13 @@ export function AufgabenGvpWorkspace({
                     </div>
                     {!readOnly && (
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openEditAufgabe(selectedAufgabe)}
-                          className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
-                        >
+                        <Knopf mass="px-2.5 py-1 font-medium" onClick={() => openEditAufgabe(selectedAufgabe)}>
                           Bearbeiten
-                        </button>
+                        </Knopf>
                         {!(selectedAufgabe.fuehrende_quelle === "SVWS" && selectedAufgabe.aktiv) && (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleAktiv(selectedAufgabe)}
-                            className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
-                          >
+                          <Knopf mass="px-2.5 py-1 font-medium" onClick={() => handleToggleAktiv(selectedAufgabe)}>
                             {selectedAufgabe.aktiv ? "Deaktivieren" : "Reaktivieren"}
-                          </button>
+                          </Knopf>
                         )}
                       </div>
                     )}
@@ -921,26 +1017,11 @@ export function AufgabenGvpWorkspace({
 
                   {/* Zustands-Chips */}
                   <div className="flex flex-wrap gap-1.5">
-                    {selectedAufgabe.zustaende.unbesetzt && (
-                      <span className="rounded bg-red-100 px-2 py-0.5 font-semibold text-red-900">
-                        Unbesetzt (N. N.)
+                    {ZUSTANDS_CHIPS.filter(([z]) => selectedAufgabe.zustaende[z]).map(([, farbe, text]) => (
+                      <span key={text} className={farbe}>
+                        {text}
                       </span>
-                    )}
-                    {selectedAufgabe.zustaende.allein_besetzt && (
-                      <span className="rounded bg-blue-100 px-2 py-0.5 font-medium text-blue-900">
-                        Allein besetzt
-                      </span>
-                    )}
-                    {selectedAufgabe.zustaende.ohne_vertretung && (
-                      <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-950">
-                        Ohne Vertretung
-                      </span>
-                    )}
-                    {selectedAufgabe.zustaende.ohne_zweite_qualifizierte_person && (
-                      <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-950">
-                        Ohne 2. qualifizierte Person im Haus
-                      </span>
-                    )}
+                    ))}
                     {selectedAufgabe.nn_rueckfall && (
                       <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700">
                         Übergeordnet / Rückfall: <strong>{selectedAufgabe.nn_rueckfall.bezeichnung}</strong> (
@@ -962,7 +1043,7 @@ export function AufgabenGvpWorkspace({
                       <div className="font-medium text-slate-900">{selectedAufgabe.besetzung_durch ?? "–"}</div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Soll / Ist Köpfe (Vertr.)</div>
+                      <div className="text-[11px] text-slate-500">Personen Ist / Soll (Vertretung)</div>
                       <div className="font-mono font-semibold text-slate-900">
                         {selectedAufgabe.ist_personen} / {selectedAufgabe.soll_personen ?? "–"} (Vertr.{" "}
                         {selectedAufgabe.ist_vertretung} / {selectedAufgabe.soll_vertretung ?? "–"})
@@ -994,7 +1075,7 @@ export function AufgabenGvpWorkspace({
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div>
                                 <Link
-                                  href={`/kollegium/${encodeURIComponent(t.person_id)}?plan=${encodeURIComponent(ws.plan.plan_id)}`}
+                                  href={`/kollegium/${encodeURIComponent(t.person_id)}?plan=${encodeURIComponent(planId)}`}
                                   className="font-semibold text-blue-800 hover:underline"
                                 >
                                   {t.kuerzel} – {t.name}{t.vorname ? `, ${t.vorname}` : ""}
@@ -1013,37 +1094,38 @@ export function AufgabenGvpWorkspace({
                                   </span>
                                 )}
                               </div>
-                              {!readOnly && !(ws.plan.art === "gültig" && selectedAufgabe.fuehrende_quelle === "SVWS") && (
+                              {traegerAenderbar && (
                                 <div className="flex items-center gap-1.5">
                                   {t.wirksam_am_stichtag && (
-                                    <button
-                                      type="button"
+                                    <Knopf
                                       onClick={() => {
                                         setWechselEinsatzId(t.einsatz_id);
-                                        setWechselDatum(
-                                          ws.stichtag > ws.plan.gilt_ab && ws.stichtag <= ws.plan.gilt_bis
-                                            ? ws.stichtag
-                                            : (ws.plan.partner_gilt_ab ?? ws.plan.gilt_bis),
-                                        );
+                                        wf.setze({
+                                          datum:
+                                            ws.stichtag > ws.plan.gilt_ab && ws.stichtag <= ws.plan.gilt_bis
+                                              ? ws.stichtag
+                                              : (ws.plan.partner_gilt_ab ?? ws.plan.gilt_bis),
+                                        });
                                       }}
                                       className="rounded border border-slate-300 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
                                     >
                                       Wechsel ab Datum
-                                    </button>
+                                    </Knopf>
                                   )}
-                                  <button
-                                    type="button"
+                                  <Knopf
                                     onClick={() =>
                                       postAktion(
                                         { aktion: "entferne_einsatz", einsatz_id: t.einsatz_id },
-                                        "Zuständigkeit entfernt.",
+                                        `${t.kuerzel} als ${t.rolle} entfernt.`,
                                         selectedAufgabe.aufgabe_id,
+                                        // Eine Befristung ließe sich nicht wieder eintragen
+                                        () => (t.befristet_bis ? null : einsatzAuftrag(selectedAufgabe.aufgabe_id, t)),
                                       )
                                     }
                                     className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-800 hover:bg-red-50"
                                   >
                                     Entfernen
-                                  </button>
+                                  </Knopf>
                                 </div>
                               )}
                             </div>
@@ -1068,48 +1150,36 @@ export function AufgabenGvpWorkspace({
                                 onSubmit={handleWechselAbDatum}
                                 className="mt-2 flex flex-wrap items-end gap-2 rounded bg-blue-50/70 p-2"
                               >
-                                <label className="block">
-                                  <span className="text-[11px] font-medium text-slate-700">Nachfolge</span>
-                                  <select
-                                    required
-                                    value={wechselPersonId}
-                                    onChange={(e) => setWechselPersonId(e.target.value)}
-                                    className="mt-0.5 block rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                                  >
-                                    <option value="">Person wählen…</option>
-                                    {ws.personen_optionen
-                                      .filter((p) => p.person_id !== t.person_id)
-                                      .map((p) => (
-                                        <option key={p.person_id} value={p.person_id}>
-                                          {p.kuerzel} – {p.name}
-                                        </option>
-                                      ))}
-                                  </select>
-                                </label>
-                                <label className="block">
-                                  <span className="text-[11px] font-medium text-slate-700">Wechsel ab Datum</span>
-                                  <input
-                                    type="date"
-                                    required
-                                    value={wechselDatum}
-                                    onChange={(e) => setWechselDatum(e.target.value)}
-                                    className="mt-0.5 block rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                                  />
-                                </label>
-                                <button
+                                <AuswahlFeld
+                                  label="Nachfolge"
+                                  beschriftung="text-[11px] font-medium text-slate-700"
+                                  leer="Person wählen…"
+                                  optionen={personen.filter((o) => o[0] !== t.person_id)}
+                                  required
+                                  {...wf.feld("person_id")}
+                                  className="mt-0.5 block rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                                />
+                                <TextFeld
+                                  label="Wechsel ab Datum"
+                                  beschriftung="text-[11px] font-medium text-slate-700"
+                                  type="date"
+                                  required
+                                  {...wf.feld("datum")}
+                                  className="mt-0.5 block rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                                />
+                                <Knopf
                                   type="submit"
                                   disabled={busy}
                                   className="rounded bg-blue-800 px-2.5 py-1 text-xs font-medium text-white"
                                 >
                                   Wechsel eintragen
-                                </button>
-                                <button
-                                  type="button"
+                                </Knopf>
+                                <Knopf
                                   onClick={() => setWechselEinsatzId(null)}
                                   className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                                 >
                                   Abbrechen
-                                </button>
+                                </Knopf>
                               </form>
                             )}
                           </li>
@@ -1118,60 +1188,68 @@ export function AufgabenGvpWorkspace({
                     )}
 
                     {/* Träger hinzufügen */}
-                    {!readOnly && !(ws.plan.art === "gültig" && selectedAufgabe.fuehrende_quelle === "SVWS") && (
+                    {traegerAenderbar && (
                       <form onSubmit={handleAddTraeger} className="mt-2.5 grid gap-2 rounded bg-slate-50 p-2.5 sm:grid-cols-6">
-                        <select
+                        <AuswahlFeld
+                          label="Person hinzufügen"
+                          rahmen="block sm:col-span-3"
+                          beschriftung={KLEINTEXT}
+                          leer="Träger / Wahlergebnis wählen…"
+                          optionen={ws.personen_optionen.map(
+                            (p) =>
+                              [p.person_id, `${p.kuerzel} – ${p.name}${p.ruecksprache_bis ? " [Rücksprache]" : ""}`] as const,
+                          )}
                           required
-                          value={tPersonId}
-                          onChange={(e) => setTPersonId(e.target.value)}
-                          aria-label="Person auswählen"
-                          className="rounded border border-slate-300 bg-white px-2 py-1 sm:col-span-2"
-                        >
-                          <option value="">+ Träger / Wahlergebnis wählen…</option>
-                          {ws.personen_optionen.map((p) => (
-                            <option key={p.person_id} value={p.person_id}>
-                              {p.kuerzel} – {p.name}{p.ruecksprache_bis ? " [Rücksprache]" : ""}
-                            </option>
-                          ))}
-                        </select>
-                        <select value={tRolle} onChange={(e) => setTRolle(e.target.value)} className="rounded border border-slate-300 bg-white px-2 py-1">
-                          <option value="Leitung">Leitung</option>
-                          <option value="Stellvertretung">Stellvertretung</option>
-                          <option value="Mitarbeit">Mitarbeit</option>
-                          <option value="Inhaber">Inhaber</option>
-                        </select>
-                        <input
-                          value={tDetail}
-                          onChange={(e) => setTDetail(e.target.value)}
-                          placeholder="Detail (z.B. 07a)"
-                          className="rounded border border-slate-300 bg-white px-2 py-1"
+                          {...tf.feld("person_id")}
+                          className={KLEIN}
                         />
-                        <input
-                          value={tAnr}
-                          onChange={(e) => setTAnr(e.target.value)}
-                          placeholder="Anr. Std."
-                          className="rounded border border-slate-300 bg-white px-2 py-1"
+                        <AuswahlFeld
+                          label="Rolle"
+                          rahmen="block sm:col-span-2"
+                          beschriftung={KLEINTEXT}
+                          optionen={["Leitung", "Stellvertretung", "Mitarbeit", "Inhaber"]}
+                          {...tf.feld("rolle")}
+                          className={KLEIN}
                         />
-                        <button
+                        <TextFeld
+                          label="Detail"
+                          beschriftung={KLEINTEXT}
+                          {...tf.feld("detail")}
+                          placeholder="z. B. 07a"
+                          className={KLEIN}
+                        />
+                        <TextFeld
+                          label="Anrechnung (Std.)"
+                          beschriftung={KLEINTEXT}
+                          inputMode="decimal"
+                          {...tf.feld("anrechnung")}
+                          className={KLEIN}
+                        />
+                        <AuswahlFeld
+                          label="Anrechnungstopf"
+                          rahmen="block sm:col-span-2"
+                          beschriftung={KLEINTEXT}
+                          leer="ohne Topf"
+                          optionen={ANRECHNUNG_TOEPFE}
+                          {...tf.feld("topf")}
+                          className={KLEIN}
+                        />
+                        <TextFeld
+                          label="Endet am (z. B. Wahlende)"
+                          rahmen="block sm:col-span-2"
+                          beschriftung={KLEINTEXT}
+                          type="date"
+                          {...tf.feld("endet_am")}
+                          className={KLEIN}
+                        />
+                        <Knopf
+                          art="dunkel"
+                          mass="self-end px-2.5 py-1.5 font-medium"
                           type="submit"
                           disabled={busy}
-                          className="rounded bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-800"
                         >
                           Hinzufügen
-                        </button>
-                        <select value={tTopf} onChange={(e) => setTTopf(e.target.value)} className="rounded border border-slate-300 bg-white px-2 py-1 sm:col-span-3">
-                          <option value="">Topf (optional)</option>
-                          {ANRECHNUNG_TOEPFE.map((t) => (
-                            <option key={t} value={t}>{t}</option>
-                          ))}
-                        </select>
-                        <input
-                          type="date"
-                          value={tEndetAm}
-                          onChange={(e) => setTEndetAm(e.target.value)}
-                          title="Endet am (z. B. Wahlende)"
-                          className="rounded border border-slate-300 bg-white px-2 py-1 sm:col-span-3"
-                        />
+                        </Knopf>
                       </form>
                     )}
                   </div>
@@ -1213,7 +1291,7 @@ export function AufgabenGvpWorkspace({
                   {ws.selbstauskunft_aktiv && (
                     <div className="border-t border-slate-100 pt-3">
                       <h3 className="font-semibold text-slate-900">
-                        Freigegebene Wünsche (Schutzklasse 2)
+                        Freigegebene Wünsche (vertraulich)
                       </h3>
                       {selectedAufgabe.wuensche.length === 0 ? (
                         <p className="mt-1 text-slate-500">Keine freigegebenen Wünsche zu dieser Aufgabe.</p>
@@ -1233,94 +1311,75 @@ export function AufgabenGvpWorkspace({
                   {/* Besetzungsvorgang (NN-Ausschreibung / Übergabe) */}
                   <div className="border-t border-slate-100 pt-3">
                     <h3 className="font-semibold text-slate-900">Besetzungsvorgang (Ausschreibung / Übergabe)</h3>
-                    {selectedAufgabe.besetzungsvorgang ? (
+                    {vorgang ? (
                       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50/70 p-2.5">
                         <div>
                           <strong className="text-amber-950">
-                            {selectedAufgabe.besetzungsvorgang.status === "in_ausschreibung"
-                              ? "In Ausschreibung"
-                              : "Übergabe läuft"}
+                            {vorgang.status === "in_ausschreibung" ? "In Ausschreibung" : "Übergabe läuft"}
                           </strong>
                           <div className="text-slate-700">
                             {[
-                              selectedAufgabe.besetzungsvorgang.ausschreibung_am
-                                ? `Ausschreibung: ${selectedAufgabe.besetzungsvorgang.ausschreibung_am}`
-                                : null,
-                              selectedAufgabe.besetzungsvorgang.besetzt_ab
-                                ? `Besetzt ab: ${selectedAufgabe.besetzungsvorgang.besetzt_ab}`
-                                : null,
-                              selectedAufgabe.besetzungsvorgang.uebergabe_bis
-                                ? `Übergabe bis: ${selectedAufgabe.besetzungsvorgang.uebergabe_bis}`
-                                : null,
-                              selectedAufgabe.besetzungsvorgang.notiz,
+                              vorgang.ausschreibung_am && `Ausschreibung: ${vorgang.ausschreibung_am}`,
+                              vorgang.besetzt_ab && `Besetzt ab: ${vorgang.besetzt_ab}`,
+                              vorgang.uebergabe_bis && `Übergabe bis: ${vorgang.uebergabe_bis}`,
+                              vorgang.notiz,
                             ]
                               .filter(Boolean)
                               .join(" · ")}
                           </div>
                         </div>
                         {!readOnly && (
-                          <button
-                            type="button"
+                          <Knopf
                             onClick={() =>
-                              postAktion(
-                                {
-                                  aktion: "speichere_besetzungsvorgang",
-                                  aufgabe_id: selectedAufgabe.aufgabe_id,
-                                  plan_id: ws.plan.plan_id,
-                                  status: "entfernen",
-                                  ausschreibung_am: null,
-                                  besetzt_ab: null,
-                                  uebergabe_bis: null,
-                                  notiz: null,
-                                },
-                                "Besetzungsvorgang abgeschlossen/entfernt.",
-                                selectedAufgabe.aufgabe_id,
-                              )
+                              speichereVorgang("entfernen", LEERER_VORGANG, "Besetzungsvorgang abgeschlossen/entfernt.")
                             }
                             className="rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-950"
                           >
                             Abschließen
-                          </button>
+                          </Knopf>
                         )}
                       </div>
                     ) : !readOnly ? (
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
-                          postAktion(
-                            {
-                              aktion: "speichere_besetzungsvorgang",
-                              aufgabe_id: selectedAufgabe.aufgabe_id,
-                              plan_id: ws.plan.plan_id,
-                              status: bvStatus,
-                              ausschreibung_am: bvAusschr || null,
-                              besetzt_ab: bvBesetztAb || null,
-                              uebergabe_bis: bvUebergabeBis || null,
-                              notiz: bvNotiz || null,
-                            },
-                            "Besetzungsvorgang eingetragen.",
-                            selectedAufgabe.aufgabe_id,
-                          );
+                          speichereVorgang(bv.werte.status, bv.werte, "Besetzungsvorgang eingetragen.");
                         }}
                         className="mt-1.5 grid gap-2 sm:grid-cols-4"
                       >
-                        <select
-                          value={bvStatus}
-                          onChange={(e) => setBvStatus(e.target.value as "in_ausschreibung" | "uebergabe_laeuft")}
-                          className="rounded border border-slate-300 bg-white px-2 py-1"
-                        >
-                          <option value="in_ausschreibung">In Ausschreibung</option>
-                          <option value="uebergabe_laeuft">Übergabe läuft</option>
-                        </select>
-                        <input type="date" value={bvAusschr} onChange={(e) => setBvAusschr(e.target.value)} title="Ausschreibung am" className="rounded border border-slate-300 px-2 py-1" />
-                        <input type="date" value={bvUebergabeBis} onChange={(e) => setBvUebergabeBis(e.target.value)} title="Übergabe bis" className="rounded border border-slate-300 px-2 py-1" />
-                        <input value={bvNotiz} onChange={(e) => setBvNotiz(e.target.value)} placeholder="Kurznotiz" className="rounded border border-slate-300 px-2 py-1" />
-                        <div className="sm:col-span-4 flex items-center gap-2">
-                          <input type="date" value={bvBesetztAb} onChange={(e) => setBvBesetztAb(e.target.value)} title="Besetzt ab" className="rounded border border-slate-300 px-2 py-1" />
-                          <button type="submit" disabled={busy} className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50">
-                            Vorgang anlegen
-                          </button>
-                        </div>
+                        <AuswahlFeld
+                          label="Stand"
+                          beschriftung={KLEINTEXT}
+                          optionen={[["in_ausschreibung", "In Ausschreibung"], ["uebergabe_laeuft", "Übergabe läuft"]]}
+                          {...bv.feld("status")}
+                          className={KLEIN}
+                        />
+                        {(
+                          [
+                            ["Ausschreibung am", "ausschreibung_am"],
+                            ["Besetzt ab", "besetzt_ab"],
+                            ["Übergabe bis", "uebergabe_bis"],
+                          ] as const
+                        ).map(([text, name]) => (
+                          <TextFeld
+                            key={name}
+                            label={text}
+                            beschriftung={KLEINTEXT}
+                            type="date"
+                            {...bv.feld(name)}
+                            className={KLEIN}
+                          />
+                        ))}
+                        <TextFeld
+                          label="Kurznotiz"
+                          rahmen="block sm:col-span-3"
+                          beschriftung={KLEINTEXT}
+                          {...bv.feld("notiz")}
+                          className={KLEIN}
+                        />
+                        <Knopf mass="self-end px-2.5 py-1.5 font-medium" type="submit" disabled={busy}>
+                          Vorgang anlegen
+                        </Knopf>
                       </form>
                     ) : (
                       <p className="mt-1 text-slate-500">Kein offener Vorgang.</p>
@@ -1352,82 +1411,67 @@ export function AufgabenGvpWorkspace({
 
           {!readOnly && ws.klassenleitungen.aufgabe_id && (
             <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!klKlasse || !klPersonId) return;
-                postAktion(
-                  {
-                    aktion: "speichere_einsatz",
-                    plan_id: ws.plan.plan_id,
-                    aufgabe_id: ws.klassenleitungen.aufgabe_id,
-                    person_id: klPersonId,
-                    rolle: klRolle,
-                    detail: klKlasse,
-                    anrechnungsstunden_std: 0,
-                    anrechnung_aus: null,
-                    beginnt_am: null,
-                    endet_am: null,
-                  },
-                  `Klassenleitung für ${klKlasse} eingetragen.`,
-                );
-              }}
+              onSubmit={handleKlassenleitung}
               className="flex flex-wrap items-center gap-2 rounded bg-slate-50 p-2.5 text-xs"
             >
-              <input value={klKlasse} onChange={(e) => setKlKlasse(e.target.value)} placeholder="Klasse (z. B. 07a)" required className="w-32 rounded border border-slate-300 bg-white px-2 py-1" />
-              <select value={klPersonId} onChange={(e) => setKlPersonId(e.target.value)} required className="rounded border border-slate-300 bg-white px-2 py-1">
-                <option value="">Person wählen…</option>
-                {ws.personen_optionen.map((p) => (
-                  <option key={p.person_id} value={p.person_id}>{p.kuerzel} – {p.name}</option>
-                ))}
-              </select>
-              <select value={klRolle} onChange={(e) => setKlRolle(e.target.value)} className="rounded border border-slate-300 bg-white px-2 py-1">
-                <option value="Leitung">Leitung</option>
-                <option value="Stellvertretung">Stellvertretung</option>
-              </select>
-              <button type="submit" disabled={busy} className="rounded bg-slate-900 px-3 py-1 font-medium text-white">
+              <input
+                {...kl.feld("klasse")}
+                placeholder="Klasse (z. B. 07a)"
+                aria-label="Klasse"
+                required
+                className="w-32 rounded border border-slate-300 bg-white px-2 py-1"
+              />
+              <Auswahl
+                leer="Person wählen…"
+                optionen={personen}
+                {...kl.feld("person_id")}
+                required
+                aria-label="Klassenleitung"
+                className={LISTE_SCHMAL}
+              />
+              <Auswahl
+                optionen={["Leitung", "Stellvertretung"]}
+                {...kl.feld("rolle")}
+                aria-label="Rolle"
+                className={LISTE_SCHMAL}
+              />
+              <Knopf type="submit" disabled={busy} className="rounded bg-slate-900 px-3 py-1 font-medium text-white">
                 Zuweisen
-              </button>
+              </Knopf>
             </form>
           )}
 
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-              <thead className="bg-slate-50 font-semibold text-slate-600">
-                <tr>
-                  <th className="px-3 py-2">Klasse</th>
-                  <th className="px-3 py-2">Jg.</th>
-                  <th className="px-3 py-2">Klassenleitung & Stellvertretung</th>
-                  <th className="px-3 py-2">Hinweis</th>
+            <Tabelle
+              kopf={["Klasse", "Jg.", "Klassenleitung & Stellvertretung", "Hinweis"]}
+              kopfClassName={KOPF_FETT}
+            >
+              {ws.klassenleitungen.zeilen.map((z) => (
+                <tr key={z.klasse} className={z.warnung ? "bg-amber-50/40" : ""}>
+                  <td className="px-3 py-2 font-mono font-semibold text-slate-900">{z.klasse}</td>
+                  <td className="px-3 py-2 font-mono text-slate-600">{z.jahrgang}</td>
+                  <td className="px-3 py-2">
+                    {z.leitungen.length === 0 ? (
+                      <span className="text-red-800 font-medium">N. N.</span>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {z.leitungen.map((l) => (
+                          <span key={l.einsatz_id} className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5">
+                            <strong>{l.kuerzel}</strong> ({l.rolle})
+                            {l.unterrichtet_klasse ? (
+                              <span className="text-emerald-700" title="Unterrichtet in der Klasse">✓</span>
+                            ) : (
+                              <span className="text-amber-700" title="Unterrichtet nicht in dieser Klasse">!</span>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 text-amber-950">{z.warnung ?? "–"}</td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {ws.klassenleitungen.zeilen.map((z) => (
-                  <tr key={z.klasse} className={z.warnung ? "bg-amber-50/40" : ""}>
-                    <td className="px-3 py-2 font-mono font-semibold text-slate-900">{z.klasse}</td>
-                    <td className="px-3 py-2 font-mono text-slate-600">{z.jahrgang}</td>
-                    <td className="px-3 py-2">
-                      {z.leitungen.length === 0 ? (
-                        <span className="text-red-800 font-medium">N. N.</span>
-                      ) : (
-                        <div className="flex flex-wrap gap-2">
-                          {z.leitungen.map((l) => (
-                            <span key={l.einsatz_id} className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5">
-                              <strong>{l.kuerzel}</strong> ({l.rolle})
-                              {l.unterrichtet_klasse ? (
-                                <span className="text-emerald-700" title="Unterrichtet in der Klasse">✓</span>
-                              ) : (
-                                <span className="text-amber-700" title="Unterrichtet nicht in dieser Klasse">!</span>
-                              )}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-2 text-amber-950">{z.warnung ?? "–"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              ))}
+            </Tabelle>
           </div>
         </div>
       )}
@@ -1437,31 +1481,26 @@ export function AufgabenGvpWorkspace({
         <div className="space-y-4">
           {!readOnly && (
             <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                postAktion(
-                  {
-                    aktion: "aktualisiere_toepfe",
-                    plan_id: ws.plan.plan_id,
-                    anrechnungskontingent_std: Number.parseFloat(budgetSchule.replace(",", ".")) || 0,
-                    leitungszeit_std: Number.parseFloat(budgetLeitung.replace(",", ".")) || 0,
-                  },
-                  "Anrechnungstöpfe gespeichert.",
-                );
-              }}
+              onSubmit={handleToepfe}
               className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-4 text-xs"
             >
-              <label className="block">
-                <span className="font-medium text-slate-700">Anrechnungskontingent Schule (Std.)</span>
-                <input value={budgetSchule} onChange={(e) => setBudgetSchule(e.target.value)} className="mt-1 w-36 rounded border border-slate-300 px-2.5 py-1.5 font-mono" />
-              </label>
-              <label className="block">
-                <span className="font-medium text-slate-700">Leitungszeit-Kontingent (Std.)</span>
-                <input value={budgetLeitung} onChange={(e) => setBudgetLeitung(e.target.value)} className="mt-1 w-36 rounded border border-slate-300 px-2.5 py-1.5 font-mono" />
-              </label>
-              <button type="submit" disabled={busy} className="rounded bg-slate-900 px-3.5 py-1.5 font-semibold text-white">
+              <TextFeld
+                label="Anrechnungskontingent Schule (Std.)"
+                {...topf.feld("schule")}
+                className="mt-1 w-36 rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+              />
+              <TextFeld
+                label="Leitungszeit-Kontingent (Std.)"
+                {...topf.feld("leitung")}
+                className="mt-1 w-36 rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+              />
+              <Knopf
+                type="submit"
+                disabled={busy}
+                className="rounded bg-slate-900 px-3.5 py-1.5 font-semibold text-white"
+              >
                 Budgets speichern
-              </button>
+              </Knopf>
             </form>
           )}
 
@@ -1475,20 +1514,22 @@ export function AufgabenGvpWorkspace({
               >
                 <div className="font-semibold text-slate-900">{tb.topf}</div>
                 <dl className="mt-2 space-y-1">
-                  <div className="flex justify-between">
-                    <dt className="text-slate-600">Kontingent / Budget:</dt>
-                    <dd className="font-mono font-semibold">
-                      {tb.budget_ch !== null ? `${formatHours(tb.budget_ch)} Std.` : "ohne Budget (nur Liste)"}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between">
-                    <dt className="text-slate-600">Vorgesehen (Bedarf):</dt>
-                    <dd className="font-mono">{formatHours(tb.vorgesehen_ch)} Std.</dd>
-                  </div>
-                  <div className="flex justify-between">
-                    <dt className="text-slate-600">Vergeben (Einsatz):</dt>
-                    <dd className="font-mono font-semibold">{formatHours(tb.vergeben_ch)} Std.</dd>
-                  </div>
+                  {(
+                    [
+                      [
+                        "Kontingent / Budget:",
+                        "font-mono font-semibold",
+                        tb.budget_ch !== null ? `${formatHours(tb.budget_ch)} Std.` : "ohne Budget (nur Liste)",
+                      ],
+                      ["Vorgesehen (Bedarf):", "font-mono", `${formatHours(tb.vorgesehen_ch)} Std.`],
+                      ["Vergeben (Einsatz):", "font-mono font-semibold", `${formatHours(tb.vergeben_ch)} Std.`],
+                    ] as const
+                  ).map(([name, klassen, wert]) => (
+                    <div key={name} className="flex justify-between">
+                      <dt className="text-slate-600">{name}</dt>
+                      <dd className={klassen}>{wert}</dd>
+                    </div>
+                  ))}
                   {tb.rest_gegen_vergeben_ch !== null && (
                     <div className="flex justify-between border-t border-slate-200 pt-1">
                       <dt className="font-medium text-slate-700">Rest (Budget − vergeben):</dt>
@@ -1501,16 +1542,12 @@ export function AufgabenGvpWorkspace({
                 <ul className="mt-3 max-h-60 overflow-y-auto divide-y divide-slate-100 border-t border-slate-100 pt-2">
                   {tb.positionen.map((p) => (
                     <li key={p.aufgabe_id} className="flex justify-between gap-2 py-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedId(p.aufgabe_id);
-                          setTab("baum");
-                        }}
+                      <Knopf
+                        onClick={() => zeigeAufgabe(p.aufgabe_id)}
                         className="text-left text-blue-800 hover:underline truncate"
                       >
                         {p.bezeichnung}
-                      </button>
+                      </Knopf>
                       <span className="shrink-0 font-mono text-slate-700">
                         {formatHours(p.vergeben_ch)} / {formatHours(p.vorgesehen_ch)}
                       </span>
@@ -1529,60 +1566,51 @@ export function AufgabenGvpWorkspace({
         <div className="space-y-4">
           {!readOnly && (
             <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                postAktion(
-                  {
-                    aktion: "speichere_schulprogrammziel",
-                    bezeichnung: spBez,
-                    beschlossen_am: spBeschl || null,
-                    gueltig_bis: spBis || null,
-                  },
-                  "Schulprogrammziel angelegt.",
-                ).then((res) => {
-                  if (res) {
-                    setSpBez("");
-                    setSpBeschl("");
-                    setSpBis("");
-                  }
-                });
-              }}
+              onSubmit={handleNeuesZiel}
               className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 bg-white p-3 text-xs"
             >
-              <label className="flex-1 min-w-56">
-                <span className="font-medium text-slate-700">Neues Schulprogrammziel</span>
-                <input required value={spBez} onChange={(e) => setSpBez(e.target.value)} placeholder="Bezeichnung des Vorhabens…" className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5" />
-              </label>
-              <label>
-                <span className="font-medium text-slate-700">Beschlossen am</span>
-                <input type="date" value={spBeschl} onChange={(e) => setSpBeschl(e.target.value)} className="mt-1 block rounded border border-slate-300 px-2 py-1.5" />
-              </label>
-              <label>
-                <span className="font-medium text-slate-700">Gültig bis</span>
-                <input type="date" value={spBis} onChange={(e) => setSpBis(e.target.value)} className="mt-1 block rounded border border-slate-300 px-2 py-1.5" />
-              </label>
-              <button type="submit" disabled={busy} className="rounded bg-slate-900 px-3 py-1.5 font-semibold text-white">
+              <TextFeld
+                label="Neues Schulprogrammziel"
+                rahmen="flex-1 min-w-56"
+                required
+                {...zf.feld("bezeichnung")}
+                placeholder="Bezeichnung des Vorhabens…"
+                className={EINGABE}
+              />
+              <TextFeld
+                label="Beschlossen am"
+                rahmen=""
+                type="date"
+                {...zf.feld("beschlossen_am")}
+                className="mt-1 block rounded border border-slate-300 px-2 py-1.5"
+              />
+              <TextFeld
+                label="Gültig bis"
+                rahmen=""
+                type="date"
+                {...zf.feld("gueltig_bis")}
+                className="mt-1 block rounded border border-slate-300 px-2 py-1.5"
+              />
+              <Knopf
+                type="submit"
+                disabled={busy}
+                className="rounded bg-slate-900 px-3 py-1.5 font-semibold text-white"
+              >
                 Ziel hinzufügen
-              </button>
+              </Knopf>
             </form>
           )}
 
           <div className="space-y-3">
             {ws.schulprogramm.map((z) => {
-              const badge =
-                z.status === "ungedeckt_ohne_aufgabe"
-                  ? { cls: "bg-red-100 text-red-900", label: "▲ Keine Aufgabe zugeordnet (Absichtserklärung)" }
-                  : z.status === "ungedeckt_unbesetzt"
-                    ? { cls: "bg-red-100 text-red-900", label: "▲ Aufgaben unbesetzt" }
-                    : z.status === "teilweise"
-                      ? { cls: "bg-amber-100 text-amber-950", label: "● Teilweise gedeckt" }
-                      : { cls: "bg-emerald-100 text-emerald-900", label: "✓ Gedeckt" };
-
+              const [farbe, label] = ZIEL_STATUS[z.status];
               return (
                 <div key={z.ziel_id} className="rounded-lg border border-slate-200 bg-white p-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${badge.cls}`}>{badge.label}</span>
+                      <Marke farbe={farbe} mass="rounded px-2 py-0.5 text-[11px]">
+                        {label}
+                      </Marke>
                       <h3 className="mt-1 text-sm font-semibold text-slate-900">{z.bezeichnung}</h3>
                       <div className="text-slate-500">
                         {z.beschlossen_am ? `Beschluss: ${z.beschlossen_am}` : "Ohne Beschlussdatum"}
@@ -1598,16 +1626,12 @@ export function AufgabenGvpWorkspace({
                     <ul className="mt-2.5 divide-y divide-slate-100 border-t border-slate-100 pt-2">
                       {z.aufgaben.map((a) => (
                         <li key={a.aufgabe_id} className="flex justify-between py-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedId(a.aufgabe_id);
-                              setTab("baum");
-                            }}
+                          <Knopf
+                            onClick={() => zeigeAufgabe(a.aufgabe_id)}
                             className="text-blue-800 hover:underline font-medium"
                           >
                             {a.bezeichnung}
-                          </button>
+                          </Knopf>
                           <span className="text-slate-600">
                             {a.traeger_kuerzel.length > 0 ? a.traeger_kuerzel.join(", ") : "N. N."} ({a.ist_personen}/
                             {a.soll_personen ?? "–"})
@@ -1637,17 +1661,9 @@ export function AufgabenGvpWorkspace({
                 {ws.fristen.map((f) => (
                   <li key={f.id} className="flex items-start justify-between gap-2 py-2">
                     <div>
-                      <span
-                        className={`mr-1.5 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                          f.dringlichkeit === "hoch"
-                            ? "bg-red-100 text-red-900"
-                            : f.dringlichkeit === "mittel"
-                              ? "bg-amber-100 text-amber-950"
-                              : "bg-slate-100 text-slate-700"
-                        }`}
-                      >
+                      <Marke farbe={dringlichkeitFarbe(f.dringlichkeit)} mass="mr-1.5 rounded px-1.5 py-0.5 text-[10px]">
                         {f.kategorie}
-                      </span>
+                      </Marke>
                       <strong className="text-slate-900">{f.titel}</strong>
                       <div className="text-slate-600">{f.detail}</div>
                     </div>
@@ -1671,16 +1687,12 @@ export function AufgabenGvpWorkspace({
                 {ws.fortbildungsbedarf.map((fb) => (
                   <li key={`${fb.aufgabe_id}-${fb.qualifikation_id}`} className="py-2 space-y-0.5">
                     <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedId(fb.aufgabe_id);
-                          setTab("baum");
-                        }}
+                      <Knopf
+                        onClick={() => zeigeAufgabe(fb.aufgabe_id)}
                         className="font-semibold text-blue-800 hover:underline text-left"
                       >
                         {fb.aufgabe_bezeichnung}
-                      </button>
+                      </Knopf>
                       <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-950">
                         {fb.qualifizierte_personen_gesamt} qual. im Haus
                       </span>
@@ -1702,7 +1714,7 @@ export function AufgabenGvpWorkspace({
         <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3 text-xs">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Rechtliche Prüfliste für Schulen in NRW (Hauptentwurf Abschnitt 7.7)
+              Rechtliche Prüfliste für Schulen in NRW
             </h2>
             <p className="text-slate-600">
               Prüft den aktuellen Aufgabenkatalog gegen die am Wortlaut belegten NRW-Funktionen (kein Nachweis
@@ -1710,87 +1722,62 @@ export function AufgabenGvpWorkspace({
             </p>
           </div>
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-left">
-              <thead className="bg-slate-50 font-semibold text-slate-600">
-                <tr>
-                  <th className="px-2.5 py-2">Status</th>
-                  <th className="px-2.5 py-2">Funktion & Fundstelle</th>
-                  <th className="px-2.5 py-2">Besetzung & Hinweis</th>
-                  <th className="px-2.5 py-2">Im Katalog</th>
-                  <th className="px-2.5 py-2 text-right">Aktion</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {ws.pruefliste.map((p) => (
-                  <tr key={p.eintrag.schluessel}>
-                    <td className="px-2.5 py-2">
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
-                          p.status === "besetzt"
-                            ? "bg-emerald-100 text-emerald-900"
-                            : p.status === "angelegt_unbesetzt"
-                              ? "bg-amber-100 text-amber-950"
-                              : "bg-red-100 text-red-900"
-                        }`}
+            <Tabelle
+              kopf={[
+                "Status", "Funktion & Fundstelle", "Besetzung & Hinweis", "Im Katalog",
+                ["Aktion", "text-right"],
+              ]}
+              zelle="px-2.5 py-2"
+              className="min-w-full divide-y divide-slate-200 text-left"
+              kopfClassName={KOPF_FETT}
+            >
+              {ws.pruefliste.map((p) => (
+                <tr key={p.eintrag.schluessel}>
+                  <td className="px-2.5 py-2">
+                    <Marke farbe={PRUEF_STATUS[p.status][0]}>{PRUEF_STATUS[p.status][1]}</Marke>
+                  </td>
+                  <td className="px-2.5 py-2">
+                    <div className="font-semibold text-slate-900">{p.eintrag.bezeichnung}</div>
+                    <div className="text-slate-500">{p.eintrag.fundstelle}</div>
+                  </td>
+                  <td className="px-2.5 py-2 text-slate-600">
+                    <div>{p.eintrag.besetzung_durch}</div>
+                    <div className="text-[11px] text-slate-500">{p.eintrag.qualifikation_entlastung_frist}</div>
+                  </td>
+                  <td className="px-2.5 py-2">
+                    {p.treffer_aufgaben.length === 0 ? (
+                      <span className="text-slate-400">–</span>
+                    ) : (
+                      <ul className="space-y-0.5">
+                        {p.treffer_aufgaben.map((t) => (
+                          <li key={t.aufgabe_id}>
+                            <Knopf onClick={() => zeigeAufgabe(t.aufgabe_id)} className={VERWEIS}>
+                              {t.bezeichnung} ({t.ist_personen})
+                            </Knopf>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </td>
+                  <td className="px-2.5 py-2 text-right">
+                    {p.status === "fehlt" && !readOnly && (
+                      <Knopf
+                        disabled={busy}
+                        onClick={() =>
+                          postAktion(
+                            { aktion: "aus_pruefliste", plan_id: planId, schluessel: p.eintrag.schluessel },
+                            `Aufgabe „${p.eintrag.bezeichnung}“ aus Prüfliste angelegt.`,
+                          )
+                        }
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
                       >
-                        {p.status === "besetzt"
-                          ? "✓ Besetzt"
-                          : p.status === "angelegt_unbesetzt"
-                            ? "● Unbesetzt"
-                            : "○ Fehlt"}
-                      </span>
-                    </td>
-                    <td className="px-2.5 py-2">
-                      <div className="font-semibold text-slate-900">{p.eintrag.bezeichnung}</div>
-                      <div className="text-slate-500">{p.eintrag.fundstelle}</div>
-                    </td>
-                    <td className="px-2.5 py-2 text-slate-600">
-                      <div>{p.eintrag.besetzung_durch}</div>
-                      <div className="text-[11px] text-slate-500">{p.eintrag.qualifikation_entlastung_frist}</div>
-                    </td>
-                    <td className="px-2.5 py-2">
-                      {p.treffer_aufgaben.length === 0 ? (
-                        <span className="text-slate-400">–</span>
-                      ) : (
-                        <ul className="space-y-0.5">
-                          {p.treffer_aufgaben.map((t) => (
-                            <li key={t.aufgabe_id}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedId(t.aufgabe_id);
-                                  setTab("baum");
-                                }}
-                                className="text-blue-800 hover:underline"
-                              >
-                                {t.bezeichnung} ({t.ist_personen})
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </td>
-                    <td className="px-2.5 py-2 text-right">
-                      {p.status === "fehlt" && !readOnly && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            postAktion(
-                              { aktion: "aus_pruefliste", plan_id: ws.plan.plan_id, schluessel: p.eintrag.schluessel },
-                              `Aufgabe „${p.eintrag.bezeichnung}“ aus Prüfliste angelegt.`,
-                            )
-                          }
-                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50"
-                        >
-                          + Anlegen
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                        + Anlegen
+                      </Knopf>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </Tabelle>
           </div>
         </div>
       )}
@@ -1800,7 +1787,7 @@ export function AufgabenGvpWorkspace({
         <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3 text-xs">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Bestehenden GVP per Tabellen-Einfügen übernehmen (UI/UX 4.7)
+              Bestehenden GVP aus einer Tabelle übernehmen
             </h2>
             <p className="text-slate-600">
               Spalten (Tab- oder Semikolon-getrennt aus Excel/Calc):{" "}
@@ -1815,80 +1802,53 @@ export function AufgabenGvpWorkspace({
               setPastePreview(null);
             }}
             disabled={readOnly}
+            aria-label="Zeilen aus der Tabelle"
             className="w-full rounded border border-slate-300 p-2.5 font-mono text-xs"
           />
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <Knopf
               disabled={busy || readOnly}
-              onClick={async () => {
-                const res = await fetch("/api/aufgaben", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ aktion: "tabellen_vorschau", text: pasteText }),
-                });
-                const json = (await res.json()) as { ok?: boolean; zeilen?: GvpTabellenZeileGeparst[]; error?: string };
-                if (res.ok && json.ok && json.zeilen) {
-                  setPastePreview(json.zeilen);
-                  setErr(null);
-                } else {
-                  setErr(json.error || "Vorschau fehlgeschlagen.");
-                }
-              }}
+              onClick={() =>
+                sende<{ zeilen: GvpTabellenZeileGeparst[] }>(
+                  "/api/aufgaben",
+                  { aktion: "tabellen_vorschau", text: pasteText },
+                  { fallback: "Vorschau fehlgeschlagen.", danach: (json) => setPastePreview(json.zeilen) },
+                )
+              }
               className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50"
             >
               Vorschau prüfen
-            </button>
-            <button
-              type="button"
+            </Knopf>
+            <Knopf
+              art="dunkel"
+              mass="px-3 py-1.5 font-semibold"
+              zusatz="disabled:opacity-40"
               disabled={busy || readOnly || !pastePreview || pastePreview.length === 0 || pastePreview.some((z) => z.fehler)}
-              onClick={async () => {
-                const res = await postAktion(
-                  { aktion: "tabellen_import", plan_id: ws.plan.plan_id, text: pasteText },
-                  "GVP-Tabellendaten übernommen.",
-                );
-                if (res) {
-                  const warn = (res.warnungen as string[] | undefined) ?? [];
-                  setMsg(
-                    `${res.aufgaben_angelegt} Aufgaben und ${res.einsaetze_angelegt} Zuständigkeiten übernommen.${
-                      warn.length > 0 ? ` Hinweise: ${warn.join(" | ")}` : ""
-                    }`,
-                  );
-                  setPastePreview(null);
-                }
-              }}
-              className="rounded bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+              onClick={handleTabellenImport}
             >
               Geprüfte Zeilen übernehmen
-            </button>
+            </Knopf>
           </div>
 
           {pastePreview && (
             <div className="overflow-x-auto rounded border border-slate-200">
-              <table className="min-w-full divide-y divide-slate-200 text-left">
-                <thead className="bg-slate-50 font-semibold text-slate-600">
-                  <tr>
-                    <th className="px-2 py-1.5">Zeile</th>
-                    <th className="px-2 py-1.5">Bezeichnung</th>
-                    <th className="px-2 py-1.5">Bereich</th>
-                    <th className="px-2 py-1.5">Kürzel / Rolle</th>
-                    <th className="px-2 py-1.5">Anr.</th>
-                    <th className="px-2 py-1.5">Prüfung</th>
+              <Tabelle
+                kopf={["Zeile", "Bezeichnung", "Bereich", "Kürzel / Rolle", "Anr.", "Prüfung"]}
+                zelle="px-2 py-1.5"
+                className="min-w-full divide-y divide-slate-200 text-left"
+                kopfClassName={KOPF_FETT}
+              >
+                {pastePreview.map((z) => (
+                  <tr key={z.zeilennummer} className={z.fehler ? "bg-red-50" : ""}>
+                    <td className="px-2 py-1 font-mono">{z.zeilennummer}</td>
+                    <td className="px-2 py-1 font-medium">{z.bezeichnung}</td>
+                    <td className="px-2 py-1">{z.bereich}</td>
+                    <td className="px-2 py-1">{z.kuerzel || "N. N."} ({z.rolle})</td>
+                    <td className="px-2 py-1 font-mono">{z.anrechnung_std}</td>
+                    <td className="px-2 py-1">{z.fehler ? <span className="text-red-800 font-semibold">{z.fehler}</span> : "✓ OK"}</td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {pastePreview.map((z) => (
-                    <tr key={z.zeilennummer} className={z.fehler ? "bg-red-50" : ""}>
-                      <td className="px-2 py-1 font-mono">{z.zeilennummer}</td>
-                      <td className="px-2 py-1 font-medium">{z.bezeichnung}</td>
-                      <td className="px-2 py-1">{z.bereich}</td>
-                      <td className="px-2 py-1">{z.kuerzel || "N. N."} ({z.rolle})</td>
-                      <td className="px-2 py-1 font-mono">{z.anrechnung_std}</td>
-                      <td className="px-2 py-1">{z.fehler ? <span className="text-red-800 font-semibold">{z.fehler}</span> : "✓ OK"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                ))}
+              </Tabelle>
             </div>
           )}
         </div>
@@ -1899,11 +1859,10 @@ export function AufgabenGvpWorkspace({
         <GvpAusgabeUndFassungenPanel
           ws={ws}
           readOnly={readOnly}
-          onSelectAufgabe={(id) => {
-            setSelectedId(id);
-            setTab("baum");
-          }}
+          onSelectAufgabe={zeigeAufgabe}
           onReload={() => reloadWorkspace()}
+          busy={busy}
+          sende={sende}
         />
       )}
     </div>

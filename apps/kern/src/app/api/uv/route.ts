@@ -25,10 +25,9 @@ import {
   tauscheLerngruppenZuteilung,
   uebernehmeFachschaftsVorschlaege,
 } from "@fachwerk/fach";
-import { getBackupDir, getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
+import { ersteMeldung, leseRoute, schreibRoute } from "@/lib/api-route";
+import { getBackupDir } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
-import { requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -172,17 +171,9 @@ const uvActionSchema = z.discriminatedUnion("aktion", [
   }),
 ]);
 
-export async function GET(req: Request) {
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  const url = new URL(req.url);
-  const reqPlan = url.searchParams.get("plan") ?? undefined;
-  const reqVariante = url.searchParams.get("variante") ?? undefined;
-
-  const conn = getKernConnection();
+export const GET = leseRoute({}, ({ conn, query }) => {
   const abzug = ladePlanAbzugAusDb(conn.db);
-  const ctx = loesePlanKontext(abzug, reqPlan, reqVariante);
+  const ctx = loesePlanKontext(abzug, query.get("plan") ?? undefined, query.get("variante") ?? undefined);
   if (!ctx.planId) {
     return NextResponse.json({ workspace: null, kontextHinweis: ctx.kontextHinweis });
   }
@@ -193,224 +184,84 @@ export async function GET(req: Request) {
     hatRueckgaengig: !ctx.variante && hatRueckgaengigeUvAktion(conn, ctx.planId),
   });
   return NextResponse.json({ workspace, kontextHinweis: ctx.kontextHinweis });
-}
+});
 
-export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  const bodyRes = await readLimitedBody(req, 512 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiges JSON." }, { status: 400 });
-  }
-
-  const parsed = uvActionSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message || "Ungültige Eingaben." },
-      { status: 400 },
-    );
-  }
-
-  const conn = getKernConnection();
-  const userKennung = authCheck.session.user.email || authCheck.session.user.name;
-
-  try {
-    const d = parsed.data;
-    switch (d.aktion) {
-      case "planungsjahr_anlegen": {
-        const res = erstellePlanungsJahrespaar(conn, {
-          quell_plan_id: d.quell_plan_id,
-          ziel_schuljahr: d.ziel_schuljahr,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "platzhalter_anlegen": {
-        const res = erstellePlatzhalterPerson(conn, {
-          plan_id: d.plan_id,
-          kuerzel: d.kuerzel,
-          bezeichnung: d.bezeichnung,
-          umfang_hj1_ch: d.umfang_hj1_ch,
-          umfang_hj2_ch: d.umfang_hj2_ch,
-          fach_ids: d.fach_ids,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "platzhalter_loeschen": {
-        loeschePlatzhalterPerson(conn, {
-          plan_id: d.plan_id,
-          person_id: d.person_id,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true });
-      }
-      case "vorbelegung_setzen": {
-        setzeVorbelegung(conn, {
-          plan_id: d.plan_id,
-          lerngruppe_id: d.lerngruppe_id,
-          person_id: d.person_id,
-          bemerkung: d.bemerkung ?? null,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true });
-      }
-      case "vorbelegung_sammel": {
-        const res = sammelVorbelegungAusVorgaenger(conn, {
-          plan_id: d.plan_id,
-          lerngruppe_ids: d.lerngruppe_ids,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true, ...res });
-      }
+export const POST = schreibRoute(
+  {
+    maxBytes: 512 * 1024,
+    jsonFehler: "Ungültiges JSON.",
+    schema: uvActionSchema,
+    schemaFehler: ersteMeldung("Ungültige Eingaben."),
+    fehler: "UV-Aktion fehlgeschlagen.",
+  },
+  ({ conn, data, benutzer }) => {
+    const p = { ...data, benutzer_kennung: benutzer };
+    switch (p.aktion) {
+      case "planungsjahr_anlegen":
+        return erstellePlanungsJahrespaar(conn, p);
+      case "platzhalter_anlegen":
+        return erstellePlatzhalterPerson(conn, p);
+      case "platzhalter_loeschen":
+        return loeschePlatzhalterPerson(conn, p);
+      case "vorbelegung_setzen":
+        return setzeVorbelegung(conn, p);
+      case "vorbelegung_sammel":
+        return sammelVorbelegungAusVorgaenger(conn, p);
       case "fachrahmen_speichern": {
-        speichereFachrahmen(conn, {
-          plan_id: d.plan_id,
-          person_id: d.person_id,
-          fach_id: d.fach_id,
-          stufe: d.stufe,
-          stunden_soll_ch: d.stunden_soll_ch,
-          toleranz_ch: d.toleranz_ch,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true });
+        // Der Fachrahmen wird mit allen Feldern protokolliert, deshalb ohne den Namen der Aktion.
+        const { aktion: _, ...felder } = p;
+        return speichereFachrahmen(conn, felder);
       }
       case "fachrahmen_entfernen": {
-        entferneFachrahmen(conn, {
-          plan_id: d.plan_id,
-          person_id: d.person_id,
-          fach_id: d.fach_id,
-          stufe: d.stufe,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true });
+        const { aktion: _, ...felder } = p;
+        return entferneFachrahmen(conn, felder);
       }
-      case "fachschaftsstatus_setzen": {
-        setzeFachschaftsstatus(conn, {
-          plan_id: d.plan_id,
-          fach_id: d.fach_id,
-          status: d.status,
-          quelle_formular: d.quelle_formular,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true });
-      }
-      case "vorschlaege_uebernehmen": {
-        const res = uebernehmeFachschaftsVorschlaege(conn, {
-          plan_id: d.plan_id,
-          fach_id: d.fach_id,
-          quelle_formular: d.quelle_formular,
-          eintraege: d.eintraege,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "entscheidung_speichern": {
-        const res = speichereUvEntscheidung(conn, {
-          plan_id: d.plan_id,
-          lerngruppe_id: d.lerngruppe_id,
-          aktion: d.unteraktion,
-          person_id: d.person_id,
-          gilt_ab: d.gilt_ab,
-          gilt_bis: d.gilt_bis,
-          deputat_stunden_ch: d.deputat_stunden_ch,
-          bemerkung: d.bemerkung,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json(res);
-      }
-      case "tausch_1zu1": {
-        const res = tauscheLerngruppenZuteilung(conn, {
-          plan_id: d.plan_id,
-          lerngruppe_a_id: d.lerngruppe_a_id,
-          lerngruppe_b_id: d.lerngruppe_b_id,
-          bemerkung: d.bemerkung,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json(res);
-      }
-      case "rueckgaengig": {
-        const res = macheLetzteUvAktionRueckgaengig(conn, {
-          plan_id: d.plan_id,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "konflikt_status": {
-        speichereKonfliktStatus(conn, {
-          plan_id: d.plan_id,
-          konflikt_key: d.konflikt_key,
-          lerngruppe_id: d.lerngruppe_id ?? null,
-          status: d.status,
-          notiz: d.notiz ?? null,
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true });
-      }
+      case "fachschaftsstatus_setzen":
+        return setzeFachschaftsstatus(conn, p);
+      case "vorschlaege_uebernehmen":
+        return uebernehmeFachschaftsVorschlaege(conn, p);
+      case "entscheidung_speichern":
+        return speichereUvEntscheidung(conn, { ...p, aktion: p.unteraktion });
+      case "tausch_1zu1":
+        return tauscheLerngruppenZuteilung(conn, p);
+      case "rueckgaengig":
+        return macheLetzteUvAktionRueckgaengig(conn, p);
+      case "konflikt_status":
+        return speichereKonfliktStatus(conn, p);
       case "sicherungspunkt": {
         const slug =
-          d.bezeichnung
+          p.bezeichnung
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-+|-+$/g, "")
             .slice(0, 40) || "uv";
         const ts = new Date().toISOString().replace(/[:.]/g, "-");
         const target = path.join(getBackupDir(), `sicherungspunkt-${slug}-${ts}.sqlite`);
-        const res = createVerifiedBackup(conn.sqlite, target, {
-          maxBackups: 30,
-          prefix: "sicherungspunkt-",
-        });
-        return NextResponse.json({
-          ok: true,
-          backup_datei: path.basename(res.backupPath),
-          sizeBytes: res.sizeBytes,
-        });
+        const res = createVerifiedBackup(conn.sqlite, target, { maxBackups: 30, prefix: "sicherungspunkt-" });
+        return { backup_datei: path.basename(res.backupPath), sizeBytes: res.sizeBytes };
       }
-      case "fassung_erstellen": {
-        const res = erstelleUvFassung(conn, {
-          plan_id: d.plan_id,
-          bezeichnung: d.bezeichnung,
-          backup_dir: getBackupDir(),
-          benutzer_kennung: userKennung,
-        });
-        return NextResponse.json({ ok: true, ...res });
-      }
+      case "fassung_erstellen":
+        return erstelleUvFassung(conn, { ...p, backup_dir: getBackupDir() });
       case "fassung_diff": {
         const abzug = ladePlanAbzugAusDb(conn.db);
-        const ctx = loesePlanKontext(abzug, d.plan_id, d.variante_id ?? undefined);
-        const diff = berechneUvFassungsDiff(
-          abzug,
-          ctx.planId ?? d.plan_id,
-          d.fassung_id,
-          ctx.zuteilungenOverride,
-        );
-        return NextResponse.json({ ok: true, diff });
+        const ctx = loesePlanKontext(abzug, p.plan_id, p.variante_id ?? undefined);
+        const planId = ctx.planId ?? p.plan_id;
+        return { diff: berechneUvFassungsDiff(abzug, planId, p.fassung_id, ctx.zuteilungenOverride) };
       }
       case "umbesetzung_vorschau": {
         const abzug = ladePlanAbzugAusDb(conn.db);
-        const ctx = loesePlanKontext(abzug, d.plan_id, d.variante_id ?? undefined);
-        const vorschau = berechneUmbesetzungsVorschau(abzug, ctx.planId ?? d.plan_id, {
-          lerngruppe_id: d.lerngruppe_id,
-          neue_person_id: d.neue_person_id,
-          gilt_ab: d.gilt_ab,
-          gilt_bis: d.gilt_bis,
-          deputat_stunden_ch: d.deputat_stunden_ch,
-          doppelbesetzung: d.doppelbesetzung,
+        const ctx = loesePlanKontext(abzug, p.plan_id, p.variante_id ?? undefined);
+        const vorschau = berechneUmbesetzungsVorschau(abzug, ctx.planId ?? p.plan_id, {
+          lerngruppe_id: p.lerngruppe_id,
+          neue_person_id: p.neue_person_id,
+          gilt_ab: p.gilt_ab,
+          gilt_bis: p.gilt_bis,
+          deputat_stunden_ch: p.deputat_stunden_ch,
+          doppelbesetzung: p.doppelbesetzung,
           zuteilungenOverride: ctx.zuteilungenOverride,
         });
-        return NextResponse.json({ ok: true, vorschau });
+        return { vorschau };
       }
     }
-  } catch (err) {
-    return fachErrorResponse(err, "UV-Aktion fehlgeschlagen.");
-  }
-}
+  },
+);

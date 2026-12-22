@@ -19,9 +19,9 @@ import {
   uebernehmePortalRueckPaket,
   validierePortalUrl,
 } from "@fachwerk/fach";
-import { getBackupDir, getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
-import { requireSchulleitungApi } from "@/lib/session";
+import { leseRoute, schreibRoute, type SchreibKontext } from "@/lib/api-route";
+import { getBackupDir } from "@/lib/db";
+import { fehlerAntwort, leseStrom } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
@@ -91,24 +91,9 @@ async function fetchJsonMitLimit(
     if (!res.body) {
       return { ok: res.ok, status: res.status, json: null };
     }
-    const reader = res.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > options.maxBytes) {
-        await reader.cancel();
-        throw new Fachfehler(`Antwort des Portals überschreitet das Limit von ${options.maxBytes} Bytes.`, 502);
-      }
-      chunks.push(value);
-    }
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const c of chunks) {
-      out.set(c, off);
-      off += c.byteLength;
+    const out = await leseStrom(res.body, options.maxBytes);
+    if (!out) {
+      throw new Fachfehler(`Antwort des Portals überschreitet das Limit von ${options.maxBytes} Bytes.`, 502);
     }
     let parsedJson: unknown = null;
     try {
@@ -122,265 +107,175 @@ async function fetchJsonMitLimit(
   }
 }
 
-export async function GET() {
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-  try {
-    const conn = getKernConnection();
-    const status = await ladePortalStatus(conn);
-    return NextResponse.json({ ok: true, status });
-  } catch (err) {
-    return fachErrorResponse(err, "Portal-Status konnte nicht geladen werden.");
-  }
-}
-
-export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  // Rück-Pakete können mehrere MiB groß sein (max. 10 MiB)
-  const bodyRes = await readLimitedBody(req, 10 * 1024 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
-  }
-  const parsed = postSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Ungültige Portal-Anfrage.", details: parsed.error.issues[0]?.message },
-      { status: 400 },
+/** Ruft das öffentliche Schlüsselbündel des Portals ab; Fehlschläge kommen als fertige 502-Antwort zurück. */
+async function holePortalSchluessel(portalUrl: string): Promise<{ sign: JWK; enc: JWK } | NextResponse> {
+  const res = await fetchJsonMitLimit(`${portalUrl}/api/public-keys`, { maxBytes: 64 * 1024 });
+  if (!res.ok) {
+    return fehlerAntwort(
+      `Öffentliche Schlüssel konnten vom Portal nicht abgerufen werden (HTTP ${res.status}).`,
+      502,
     );
   }
+  const buendel = PublicKeyBundleSchema.safeParse(res.json);
+  if (!buendel.success) return fehlerAntwort("Das Portal hat kein gültiges Schlüsselbündel geliefert.", 502);
+  return { sign: buendel.data.sign_pub_jwk as JWK, enc: buendel.data.enc_pub_jwk as JWK };
+}
 
-  const conn = getKernConnection();
-  const benutzer = authCheck.session.user.email;
+type PortalKontext = SchreibKontext<z.infer<typeof postSchema>>;
 
-  try {
-    const data = parsed.data;
+/** P1-8, Schritt 1: Öffentliche Portal-Schlüssel und Fingerabdrücke nur zur Vorschau abrufen (noch NICHT speichern!). */
+async function schluesselVorschau(portalUrl: string) {
+  const cleanUrl = validierePortalUrl(portalUrl);
+  const schluessel = await holePortalSchluessel(cleanUrl);
+  if (schluessel instanceof NextResponse) return schluessel;
+  const signPub = extrahiereOeffentlichenJwk(schluessel.sign);
+  const encPub = extrahiereOeffentlichenJwk(schluessel.enc);
+  await pruefeOeffentlicheSchluessel(signPub, encPub);
+  const signFp = berechneJwkFingerabdruck(signPub);
+  const encFp = berechneJwkFingerabdruck(encPub);
+  return {
+    vorschau: {
+      portal_url: cleanUrl,
+      sign_pub_jwk: signPub,
+      enc_pub_jwk: encPub,
+      sign_fingerabdruck: signFp,
+      enc_fingerabdruck: encFp,
+      sign_fingerabdruck_kurz: formatiereFingerabdruckKurz(signFp),
+      enc_fingerabdruck_kurz: formatiereFingerabdruckKurz(encFp),
+    },
+  };
+}
 
-    // P1-8: Schritt 1 – Öffentliche Portal-Schlüssel & Fingerabdrücke nur zur Vorschau abrufen (noch NICHT speichern!)
-    if (data.aktion === "public_keys_vorschau") {
-      const cleanUrl = validierePortalUrl(data.portal_url);
-      const pkRes = await fetchJsonMitLimit(`${cleanUrl}/api/public-keys`, { maxBytes: 64 * 1024 });
-      if (!pkRes.ok) {
-        return NextResponse.json(
-          { error: `Öffentliche Schlüssel konnten vom Portal nicht abgerufen werden (HTTP ${pkRes.status}).` },
-          { status: 502 },
-        );
-      }
-      const pkJson = PublicKeyBundleSchema.safeParse(pkRes.json);
-      if (!pkJson.success) {
-        return NextResponse.json(
-          { error: "Das Portal hat kein gültiges Schlüsselbündel geliefert." },
-          { status: 502 },
-        );
-      }
-      const signPub = extrahiereOeffentlichenJwk(pkJson.data.sign_pub_jwk as JWK);
-      const encPub = extrahiereOeffentlichenJwk(pkJson.data.enc_pub_jwk as JWK);
-      await pruefeOeffentlicheSchluessel(signPub, encPub);
-      const signFp = berechneJwkFingerabdruck(signPub);
-      const encFp = berechneJwkFingerabdruck(encPub);
-      return NextResponse.json({
-        ok: true,
-        vorschau: {
-          portal_url: cleanUrl,
-          sign_pub_jwk: signPub,
-          enc_pub_jwk: encPub,
-          sign_fingerabdruck: signFp,
-          enc_fingerabdruck: encFp,
-          sign_fingerabdruck_kurz: formatiereFingerabdruckKurz(signFp),
-          enc_fingerabdruck_kurz: formatiereFingerabdruckKurz(encFp),
-        },
-      });
-    }
+/** 1-Klick-HTTPS-Abgleich: (1) ggf. offene Rückläufe abholen & einspielen, (2) frisches Hin-Paket senden (inkl. Quittung!) */
+async function gleicheMitPortalAb({ conn, benutzer }: PortalKontext, planId: string | undefined) {
+  const verb = await ladeOderInitialisierePortalVerbindung(conn);
+  if (!verb.portal_url || !verb.portal_sign_pub_jwk || !verb.portal_enc_pub_jwk) {
+    return fehlerAntwort("Für den direkten Abgleich müssen Portal-URL und öffentliche Portal-Schlüssel hinterlegt sein.");
+  }
 
-    if (data.aktion === "konfig_speichern") {
-      let signPub = data.portal_sign_pub_jwk as JWK | null | undefined;
-      let encPub = data.portal_enc_pub_jwk as JWK | null | undefined;
-
-      if (data.public_keys_abrufen && data.portal_url?.trim()) {
-        // P1-8: Direkter Netzabruf darf Schlüssel niemals ungeprüft übernehmen – Fingerabdruck-Bestätigung ist Pflicht!
-        if (!data.erwarteter_sign_fingerabdruck?.trim() || !data.erwarteter_enc_fingerabdruck?.trim()) {
-          return NextResponse.json(
-            {
-              error:
-                "Für den Abruf über die Portal-URL müssen die beiden bestätigten SHA-256-Fingerabdrücke (Signatur & Verschlüsselung) mitgesendet werden.",
-              code: "FINGERABDRUCK_ERFORDERLICH",
-            },
-            { status: 400 },
-          );
-        }
-        const cleanUrl = validierePortalUrl(data.portal_url);
-        const pkRes = await fetchJsonMitLimit(`${cleanUrl}/api/public-keys`, { maxBytes: 64 * 1024 });
-        if (!pkRes.ok) {
-          return NextResponse.json(
-            { error: `Öffentliche Schlüssel konnten vom Portal nicht abgerufen werden (HTTP ${pkRes.status}).` },
-            { status: 502 },
-          );
-        }
-        const pkJson = PublicKeyBundleSchema.safeParse(pkRes.json);
-        if (!pkJson.success) {
-          return NextResponse.json(
-            { error: "Das Portal hat kein gültiges Schlüsselbündel geliefert." },
-            { status: 502 },
-          );
-        }
-        signPub = pkJson.data.sign_pub_jwk as JWK;
-        encPub = pkJson.data.enc_pub_jwk as JWK;
-      }
-
-      const res = await speicherePortalKonfiguration(conn, {
-        portal_url: data.portal_url,
-        sync_token: data.sync_token,
-        portal_sign_pub_jwk: signPub,
-        portal_enc_pub_jwk: encPub,
-        erwarteter_sign_fingerabdruck: data.erwarteter_sign_fingerabdruck,
-        erwarteter_enc_fingerabdruck: data.erwarteter_enc_fingerabdruck,
-        schluessel_rotation_bestaetigt: data.schluessel_rotation_bestaetigt,
-        benutzer_kennung: benutzer,
-      });
-      const status = await ladePortalStatus(conn);
-      return NextResponse.json({ ok: true, kanal_gewechselt: res.kanal_gewechselt, status });
-    }
-
-    if (data.aktion === "kopplungscode_erzeugen") {
-      const code = erzeugeKopplungscode(conn, {
-        person_id: data.person_id,
-        gueltig_tage: data.gueltig_tage,
-        erwartete_kennung: data.erwartete_kennung,
-        benutzer_kennung: benutzer,
-      });
-      return NextResponse.json({ ok: true, kopplungscode: code });
-    }
-
-    if (data.aktion === "oidc_entkoppeln") {
-      entferneOidcKopplung(conn, {
-        person_id: data.person_id,
-        benutzer_kennung: benutzer,
-      });
-      const status = await ladePortalStatus(conn);
-      return NextResponse.json({ ok: true, status });
-    }
-
-    if (data.aktion === "hin_paket_exportieren") {
-      const exp = await erzeugePortalHinPaket(conn, {
-        plan_id: data.plan_id,
-        uebertragungsweg: "datei",
-        benutzer_kennung: benutzer,
-      });
-      const status = await ladePortalStatus(conn);
-      return NextResponse.json({
-        ok: true,
-        paket_nr: exp.paket_nr,
-        personen_anzahl: exp.personen_anzahl,
-        stand: exp.stand,
-        umschlag: exp.umschlag,
-        status,
-      });
-    }
-
-    if (data.aktion === "rueck_paket_importieren") {
-      const imp = await uebernehmePortalRueckPaket(conn, {
-        umschlag: data.umschlag,
-        uebertragungsweg: "datei",
-        backupDir: getBackupDir(),
-        benutzer_kennung: benutzer,
-      });
-      const status = await ladePortalStatus(conn);
-      return NextResponse.json({ ok: true, import_ergebnis: imp, status });
-    }
-
-    // 1-Klick-HTTPS-Abgleich: (1) ggf. offene Rückläufe abholen & einspielen, (2) frisches Hin-Paket senden (inkl. Quittung!)
-    const verb = await ladeOderInitialisierePortalVerbindung(conn);
-    if (!verb.portal_url || !verb.portal_sign_pub_jwk || !verb.portal_enc_pub_jwk) {
-      return NextResponse.json(
-        { error: "Für den direkten Abgleich müssen Portal-URL und öffentliche Portal-Schlüssel hinterlegt sein." },
-        { status: 400 },
-      );
-    }
-
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (verb.sync_token) {
-      headers.Authorization = `Bearer ${verb.sync_token}`;
-    }
-
-    let importErgebnis: Awaited<ReturnType<typeof uebernehmePortalRueckPaket>> | null = null;
-    let portalQuarantaeneAnzahl = 0;
-    let portalWeitereOffen = false;
-    // Schritt 1: Offene Rückläufe vom Portal abholen (sofern Portal bereits Daten hat)
-    const pullRes = await fetchJsonMitLimit(`${verb.portal_url}/api/sync/rueck`, {
-      init: {
-        method: "POST",
-        headers,
-        body: JSON.stringify({}),
-      },
-      maxBytes: 10 * 1024 * 1024,
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (verb.sync_token) {
+    headers.Authorization = `Bearer ${verb.sync_token}`;
+  }
+  const sende = (weg: "rueck" | "hin", body: object, maxBytes: number) =>
+    fetchJsonMitLimit(`${verb.portal_url}/api/sync/${weg}`, {
+      init: { method: "POST", headers, body: JSON.stringify(body) },
+      maxBytes,
     });
-    if (pullRes.ok) {
-      const pullJson = (pullRes.json ?? {}) as {
-        ok?: boolean;
-        leer?: boolean;
-        umschlag?: unknown;
-        quarantaene_anzahl?: number;
-        weitere_offen?: boolean;
-      };
-      portalQuarantaeneAnzahl = pullJson.quarantaene_anzahl ?? 0;
-      portalWeitereOffen = Boolean(pullJson.weitere_offen);
-      if (pullJson.ok && !pullJson.leer && pullJson.umschlag) {
-        importErgebnis = await uebernehmePortalRueckPaket(conn, {
-          umschlag: pullJson.umschlag,
+  const portalFehler = (vorgang: string, res: { status: number; json: unknown }) => {
+    const { error } = (res.json ?? {}) as { error?: string };
+    return fehlerAntwort(`${vorgang} fehlgeschlagen (HTTP ${res.status}): ${error ?? "Fehler"}`, 502);
+  };
+
+  // Schritt 1: Offene Rückläufe vom Portal abholen (sofern Portal bereits Daten hat)
+  const pullRes = await sende("rueck", {}, 10 * 1024 * 1024);
+  if (!pullRes.ok && pullRes.status !== 409) return portalFehler("Rücklauf-Abruf vom Portal", pullRes);
+  const rueck = ((pullRes.ok && pullRes.json) || {}) as {
+    ok?: boolean;
+    leer?: boolean;
+    umschlag?: unknown;
+    quarantaene_anzahl?: number;
+    weitere_offen?: boolean;
+  };
+  const importErgebnis =
+    rueck.ok && !rueck.leer && rueck.umschlag
+      ? await uebernehmePortalRueckPaket(conn, {
+          umschlag: rueck.umschlag,
           uebertragungsweg: "https_sync",
           backupDir: getBackupDir(),
           benutzer_kennung: benutzer,
-        });
-      }
-    } else if (pullRes.status !== 409) {
-      const errBody = (pullRes.json ?? {}) as { error?: string };
-      return NextResponse.json(
-        { error: `Rücklauf-Abruf vom Portal fehlgeschlagen (HTTP ${pullRes.status}): ${errBody.error ?? "Fehler"}` },
-        { status: 502 },
-      );
-    }
+        })
+      : null;
 
-    // Schritt 2: Frisches Hin-Paket (inkl. Quittung für gerade abgeholten Rücklauf!) ans Portal senden
-    const hin = await erzeugePortalHinPaket(conn, {
-      plan_id: data.plan_id,
-      uebertragungsweg: "https_sync",
-      benutzer_kennung: benutzer,
-    });
-    const pushRes = await fetchJsonMitLimit(`${verb.portal_url}/api/sync/hin`, {
-      init: {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ umschlag: hin.umschlag }),
-      },
-      maxBytes: 256 * 1024,
-    });
-    if (!pushRes.ok) {
-      const errBody = (pushRes.json ?? {}) as { error?: string };
-      return NextResponse.json(
-        { error: `Übertragung ans Portal fehlgeschlagen (HTTP ${pushRes.status}): ${errBody.error ?? "Fehler"}` },
-        { status: 502 },
-      );
-    }
+  // Schritt 2: Frisches Hin-Paket (inkl. Quittung für gerade abgeholten Rücklauf!) ans Portal senden
+  const hin = await erzeugePortalHinPaket(conn, {
+    plan_id: planId,
+    uebertragungsweg: "https_sync",
+    benutzer_kennung: benutzer,
+  });
+  const pushRes = await sende("hin", { umschlag: hin.umschlag }, 256 * 1024);
+  if (!pushRes.ok) return portalFehler("Übertragung ans Portal", pushRes);
 
-    const status = await ladePortalStatus(conn);
-    return NextResponse.json({
-      ok: true,
-      hin_paket_nr: hin.paket_nr,
-      personen_anzahl: hin.personen_anzahl,
-      import_ergebnis: importErgebnis,
-      portal_quarantaene_anzahl: portalQuarantaeneAnzahl,
-      portal_weitere_offen: portalWeitereOffen,
-      status,
-    });
-  } catch (err) {
-    return fachErrorResponse(err, "Portal-Aktion fehlgeschlagen.");
-  }
+  return {
+    hin_paket_nr: hin.paket_nr,
+    personen_anzahl: hin.personen_anzahl,
+    import_ergebnis: importErgebnis,
+    portal_quarantaene_anzahl: rueck.quarantaene_anzahl ?? 0,
+    portal_weitere_offen: Boolean(rueck.weitere_offen),
+    status: await ladePortalStatus(conn),
+  };
 }
+
+export const GET = leseRoute({ fehler: "Portal-Status konnte nicht geladen werden." }, async ({ conn }) => ({
+  status: await ladePortalStatus(conn),
+}));
+
+export const POST = schreibRoute(
+  {
+    // Rück-Pakete können mehrere MiB groß sein (max. 10 MiB)
+    maxBytes: 10 * 1024 * 1024,
+    schema: postSchema,
+    schemaFehler: (err) => ({ error: "Ungültige Portal-Anfrage.", details: err.issues[0]?.message }),
+    fehler: "Portal-Aktion fehlgeschlagen.",
+  },
+  async (k: PortalKontext) => {
+    const { conn, data, benutzer } = k;
+    const p = { ...data, benutzer_kennung: benutzer };
+    switch (p.aktion) {
+      case "public_keys_vorschau":
+        return schluesselVorschau(p.portal_url);
+
+      case "konfig_speichern": {
+        let signPub = p.portal_sign_pub_jwk as JWK | null | undefined;
+        let encPub = p.portal_enc_pub_jwk as JWK | null | undefined;
+
+        if (p.public_keys_abrufen && p.portal_url?.trim()) {
+          // P1-8: Direkter Netzabruf darf Schlüssel niemals ungeprüft übernehmen – Fingerabdruck-Bestätigung ist Pflicht!
+          if (!p.erwarteter_sign_fingerabdruck?.trim() || !p.erwarteter_enc_fingerabdruck?.trim()) {
+            return fehlerAntwort(
+              "Für den Abruf über die Portal-URL müssen die beiden bestätigten SHA-256-Fingerabdrücke (Signatur & Verschlüsselung) mitgesendet werden.",
+              400,
+              { code: "FINGERABDRUCK_ERFORDERLICH" },
+            );
+          }
+          const schluessel = await holePortalSchluessel(validierePortalUrl(p.portal_url));
+          if (schluessel instanceof NextResponse) return schluessel;
+          signPub = schluessel.sign;
+          encPub = schluessel.enc;
+        }
+
+        const res = await speicherePortalKonfiguration(conn, {
+          ...p,
+          portal_sign_pub_jwk: signPub,
+          portal_enc_pub_jwk: encPub,
+        });
+        return { kanal_gewechselt: res.kanal_gewechselt, status: await ladePortalStatus(conn) };
+      }
+
+      case "kopplungscode_erzeugen":
+        return { kopplungscode: erzeugeKopplungscode(conn, p) };
+
+      case "oidc_entkoppeln":
+        entferneOidcKopplung(conn, p);
+        return { status: await ladePortalStatus(conn) };
+
+      case "hin_paket_exportieren": {
+        const paket = await erzeugePortalHinPaket(conn, { ...p, uebertragungsweg: "datei" });
+        return { ...paket, status: await ladePortalStatus(conn) };
+      }
+
+      case "rueck_paket_importieren": {
+        const imp = await uebernehmePortalRueckPaket(conn, {
+          umschlag: p.umschlag,
+          uebertragungsweg: "datei",
+          backupDir: getBackupDir(),
+          benutzer_kennung: benutzer,
+        });
+        return { import_ergebnis: imp, status: await ladePortalStatus(conn) };
+      }
+
+      case "sync_mit_portal":
+        return gleicheMitPortalAb(k, p.plan_id);
+    }
+  },
+);

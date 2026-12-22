@@ -3,147 +3,149 @@
 import { useState } from "react";
 import Link from "next/link";
 import type { AufgabenGvpWorkspaceDaten } from "@fachwerk/fach";
+import { Auswahl, Knopf, Marke, TextFeld } from "@/components/ui-formular";
+import { mitKomma } from "@/lib/anzeige";
+import { useFormular, type useAktion } from "@/lib/formular";
+
+type Profil = "struktur" | "kollegium" | "vollfassung";
+
+/** Darstellung der drei Ausgaben; Farben unterscheiden die Vertraulichkeitsstufen. */
+const AUSGABEN: Array<{
+  profil: Profil;
+  marke: string;
+  titel: string;
+  text: string;
+  farben: { karte: string; marke: string; druck: string; csv: string };
+}> = [
+  {
+    profil: "struktur",
+    marke: "Ausgabe 1 · Öffentlich / Struktur",
+    titel: "Aufgabenstruktur (ohne Namen)",
+    text:
+      "Funktionsbezogene Gliederung nach BASS 21-02 Nr. 7 (1.1–1.5, 2 + Gremien) ohne Personenzuordnungen, " +
+      "Abgangsdaten und Freitext-Nachweise; erkannte Personennamen und Kürzel im Freitext werden automatisch " +
+      "geschwärzt. Die Schwärzung ist eine Hilfe, keine Garantie; Hinweise der Vorab-Prüfung beachten.",
+    farben: {
+      karte: "border-slate-200 bg-slate-50/70",
+      marke: "bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-800",
+      druck: "bg-slate-900 px-3 py-1.5 font-medium text-white hover:bg-slate-800",
+      csv: "border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100",
+    },
+  },
+  {
+    profil: "kollegium",
+    marke: "Ausgabe 2 · Intern Kollegium",
+    titel: "Zuständigkeiten (Kollegium)",
+    text: "Zuständige (Leitung/Stellvertretung) ohne Abgangsdaten, Befristungen oder Wünsche.",
+    farben: {
+      karte: "border-blue-200 bg-blue-50/40",
+      marke: "bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-900",
+      druck: "bg-blue-800 px-3 py-1.5 font-medium text-white hover:bg-blue-900",
+      csv: "border-blue-300 bg-white px-3 py-1.5 font-medium text-blue-950 hover:bg-blue-50",
+    },
+  },
+  {
+    profil: "vollfassung",
+    marke: "Ausgabe 3 · Nicht zur Veröffentlichung",
+    titel: "Vollfassung (Schulleitung & Schulaufsicht)",
+    text:
+      "Vollständig inkl. Anrechnungstöpfen, Befristungen, Fundstellen und NN-Ausschreibungsdaten. Trägt " +
+      "auf jeder Seite die Fußzeile „VERTRAULICH – NICHT ZUR VERÖFFENTLICHUNG“.",
+    farben: {
+      karte: "border-red-200 bg-red-50/40",
+      marke: "bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-900",
+      druck: "bg-red-800 px-3 py-1.5 font-medium text-white hover:bg-red-900",
+      csv: "border-red-300 bg-white px-3 py-1.5 font-medium text-red-950 hover:bg-red-50",
+    },
+  },
+];
+
+const NACHWEIS_STIL = {
+  beschriftung: "text-[11px] font-medium text-slate-700",
+  className: "mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs",
+};
 
 export function GvpAusgabeUndFassungenPanel({
   ws,
   readOnly,
   onSelectAufgabe,
   onReload,
+  busy,
+  sende,
 }: {
   ws: AufgabenGvpWorkspaceDaten;
   readOnly: boolean;
   onSelectAufgabe: (aufgabeId: string) => void;
   onReload: () => Promise<void>;
-}) {
-  const [versionsnummer, setVersionsnummer] = useState(
-    `${ws.plan.halbjahr}-v${ws.fassungen.length + 1}`,
-  );
-  const [bemerkung, setBemerkung] = useState("");
-  const [selectedFassungId, setSelectedFassungId] = useState<string>("");
-  const [anrKollegiumOverride, setAnrKollegiumOverride] = useState<boolean>(ws.gvp_anrechnung_kollegium);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+} & Pick<ReturnType<typeof useAktion>, "busy" | "sende">) {
+  const neu = useFormular({ versionsnummer: `${ws.plan.halbjahr}-v${ws.fassungen.length + 1}`, bemerkung: "" });
+  const [selectedFassungId, setSelectedFassungId] = useState("");
+  const [anrKollegiumOverride, setAnrKollegiumOverride] = useState(ws.gvp_anrechnung_kollegium);
 
   // Nachweis-Editor für bestehende Fassung (BASS 21-02 Nr. 5/7)
   const [editFassungId, setEditFassungId] = useState<string | null>(null);
-  const [geprueftAm, setGeprueftAm] = useState("");
-  const [benehmenAm, setBenehmenAm] = useState("");
-  const [genehmigungAm, setGenehmigungAm] = useState("");
-  const [aktenzeichen, setAktenzeichen] = useState("");
-  const [fassungBem, setFassungBem] = useState("");
+  const nw = useFormular({ geprueft_am: "", benehmen_am: "", genehmigung_am: "", aktenzeichen: "", bemerkung: "" });
 
-  async function handleFassungErstellen(e: React.FormEvent) {
+  function handleFassungErstellen(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setMsg(null);
-    setErr(null);
-    try {
-      const res = await fetch("/api/aufgaben", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "erstelle_gvp_fassung",
-          plan_id: ws.plan.plan_id,
-          versionsnummer,
-          bemerkung: bemerkung || null,
-        }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        versionsnummer?: string;
-        backupName?: string | null;
-        error?: string;
-      };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "GVP-Fassung konnte nicht gespeichert werden.");
-        return;
-      }
-      setMsg(
-        `GVP-Fassung „${json.versionsnummer}“ unveränderlich festgehalten${
-          json.backupName ? ` (Vorab-Backup: ${json.backupName})` : ""
-        }.`,
-      );
-      setBemerkung("");
-      await onReload();
-    } finally {
-      setBusy(false);
-    }
+    const { versionsnummer, bemerkung } = neu.werte;
+    return sende<{ versionsnummer: string; backupName?: string | null }>(
+      "/api/aufgaben",
+      { aktion: "erstelle_gvp_fassung", plan_id: ws.plan.plan_id, versionsnummer, bemerkung: bemerkung || null },
+      {
+        fallback: "GVP-Fassung konnte nicht gespeichert werden.",
+        erfolg: (json) =>
+          `GVP-Fassung „${json.versionsnummer}“ unveränderlich festgehalten${
+            json.backupName ? ` (Sicherung vorab: ${json.backupName})` : ""
+          }.`,
+        danach: () => {
+          neu.setze({ bemerkung: "" });
+          return onReload();
+        },
+      },
+    );
   }
 
   function startEditNachweise(f: AufgabenGvpWorkspaceDaten["fassungen"][number]) {
     setEditFassungId(f.fassung_id);
-    setGeprueftAm(f.geprueft_am ?? "");
-    setBenehmenAm(f.benehmen_am ?? "");
-    setGenehmigungAm(f.genehmigung_am ?? "");
-    setAktenzeichen(f.aktenzeichen ?? "");
-    setFassungBem(f.bemerkung ?? "");
+    nw.setze({
+      geprueft_am: f.geprueft_am ?? "",
+      benehmen_am: f.benehmen_am ?? "",
+      genehmigung_am: f.genehmigung_am ?? "",
+      aktenzeichen: f.aktenzeichen ?? "",
+      bemerkung: f.bemerkung ?? "",
+    });
   }
 
   async function handleSaveNachweise(e: React.FormEvent) {
     e.preventDefault();
     if (!editFassungId) return;
-    setBusy(true);
-    setMsg(null);
-    setErr(null);
-    try {
-      const res = await fetch("/api/aufgaben", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "aktualisiere_gvp_fassung",
-          fassung_id: editFassungId,
-          geprueft_am: geprueftAm || null,
-          benehmen_am: benehmenAm || null,
-          genehmigung_am: genehmigungAm || null,
-          aktenzeichen: aktenzeichen || null,
-          bemerkung: fassungBem || null,
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "Nachweisdaten konnten nicht gespeichert werden.");
-        return;
-      }
-      setEditFassungId(null);
-      setMsg("Nachweisdaten (Prüfung / Benehmen / Genehmigung) gespeichert.");
-      await onReload();
-    } finally {
-      setBusy(false);
-    }
+    const nachweise = Object.fromEntries(Object.entries(nw.werte).map(([name, wert]) => [name, wert || null]));
+    await sende(
+      "/api/aufgaben",
+      { aktion: "aktualisiere_gvp_fassung", fassung_id: editFassungId, ...nachweise },
+      {
+        fallback: "Nachweisdaten konnten nicht gespeichert werden.",
+        erfolg: "Nachweisdaten (Prüfung / Benehmen / Genehmigung) gespeichert.",
+        danach: () => {
+          setEditFassungId(null);
+          return onReload();
+        },
+      },
+    );
   }
 
-  function buildDruckHref(profil: "struktur" | "kollegium" | "vollfassung") {
-    const qs = new URLSearchParams({ profil, plan: ws.plan.plan_id });
+  function ausgabeHref(pfad: string, profil: Profil, format?: "csv") {
+    const qs = new URLSearchParams({ profil, plan: ws.plan.plan_id, ...(format && { format }) });
     if (selectedFassungId) qs.set("fassung", selectedFassungId);
     if (profil === "kollegium") {
       qs.set("anrechnung", ws.gvp_anrechnung_kollegium && anrKollegiumOverride ? "1" : "0");
     }
-    return `/aufgaben/gvp-druck?${qs.toString()}`;
-  }
-
-  function buildCsvHref(profil: "struktur" | "kollegium" | "vollfassung") {
-    const qs = new URLSearchParams({ profil, plan: ws.plan.plan_id, format: "csv" });
-    if (selectedFassungId) qs.set("fassung", selectedFassungId);
-    if (profil === "kollegium") {
-      qs.set("anrechnung", ws.gvp_anrechnung_kollegium && anrKollegiumOverride ? "1" : "0");
-    }
-    return `/api/aufgaben/gvp?${qs.toString()}`;
+    return `${pfad}?${qs.toString()}`;
   }
 
   return (
     <div className="space-y-6">
-      {msg && (
-        <div role="status" className="rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-950">
-          {msg}
-        </div>
-      )}
-      {err && (
-        <div role="alert" className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-950">
-          {err}
-        </div>
-      )}
-
       {/* 1. Vorab-Prüfliste (Hinweis, keine Sperre) */}
       <div className="rounded-lg border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-semibold text-slate-900">
@@ -159,24 +161,19 @@ export function GvpAusgabeUndFassungenPanel({
             {ws.vorab_pruefung.map((h, i) => (
               <li key={`${h.code}-${i}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <div>
-                  <span
-                    className={`mr-2 rounded px-1.5 py-0.5 text-[11px] font-semibold ${
-                      h.schwere === "warnung" ? "bg-amber-100 text-amber-950" : "bg-blue-100 text-blue-900"
-                    }`}
+                  <Marke
+                    farbe={h.schwere === "warnung" ? "gelb" : "blau"}
+                    mass="mr-2 rounded px-1.5 py-0.5 text-[11px]"
                   >
                     {h.schwere === "warnung" ? "Prüfen" : "Hinweis"}
-                  </span>
+                  </Marke>
                   <strong className="text-slate-900">{h.titel}</strong>
-                  <div className="mt-0.5 text-slate-600">{h.detail}</div>
+                  <div className="mt-0.5 text-slate-600">{mitKomma(h.detail)}</div>
                 </div>
                 {h.aufgabe_id && (
-                  <button
-                    type="button"
-                    onClick={() => onSelectAufgabe(h.aufgabe_id!)}
-                    className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
+                  <Knopf mass="px-2 py-1 text-xs font-medium" onClick={() => onSelectAufgabe(h.aufgabe_id!)}>
                     Zur Aufgabe →
-                  </button>
+                  </Knopf>
                 )}
               </li>
             ))}
@@ -189,7 +186,7 @@ export function GvpAusgabeUndFassungenPanel({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              2. Drei synchrone GVP-Ausgaben (mit Verwechslungsschutz)
+              2. Drei GVP-Ausgaben
             </h2>
             <p className="text-xs text-slate-600">
               Alle drei Ausgaben entstehen aus demselben Datenbestand. Jede Seite trägt Ausgabe-Name, Fassung und Stand in der Fußzeile.
@@ -199,126 +196,54 @@ export function GvpAusgabeUndFassungenPanel({
             <label htmlFor="gvp-quelle" className="font-medium text-slate-700">
               Stand für Ausgabe:
             </label>
-            <select
+            <Auswahl
+              leer={`Aktueller Arbeitsstand (${ws.plan.halbjahr})`}
+              optionen={ws.fassungen.map((f) => [f.fassung_id, `Fassung ${f.versionsnummer} (${f.stand})`] as const)}
               id="gvp-quelle"
               value={selectedFassungId}
               onChange={(e) => setSelectedFassungId(e.target.value)}
               className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs"
-            >
-              <option value="">Aktueller Arbeitsstand ({ws.plan.halbjahr})</option>
-              {ws.fassungen.map((f) => (
-                <option key={f.fassung_id} value={f.fassung_id}>
-                  Fassung {f.versionsnummer} ({f.stand})
-                </option>
-              ))}
-            </select>
+            />
           </div>
         </div>
 
         <div className="grid gap-4 md:grid-cols-3">
-          {/* Ausgabe 1: Aufgabenstruktur ohne Namen */}
-          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-            <div>
-              <span className="rounded bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-800">
-                Ausgabe 1 · Öffentlich / Struktur
-              </span>
-              <h3 className="mt-2 text-sm font-semibold text-slate-900">Aufgabenstruktur (ohne Namen)</h3>
-              <p className="mt-1 text-xs text-slate-600">
-                Funktionsbezogene Gliederung nach BASS 21-02 Nr. 7 (1.1–1.5, 2 + Gremien) ohne Personenzuordnungen,
-                Abgangsdaten und Freitext-Nachweise; erkannte Personennamen und Kürzel im Freitext werden automatisch geschwärzt.
-                Die Schwärzung ist eine Hilfe, keine Garantie; Hinweise der Vorab-Prüfung beachten.
-              </p>
+          {AUSGABEN.map(({ profil, marke, titel, text, farben }) => (
+            <div key={profil} className={`flex flex-col justify-between rounded-lg border ${farben.karte} p-4`}>
+              <div>
+                <span className={`rounded ${farben.marke}`}>{marke}</span>
+                <h3 className="mt-2 text-sm font-semibold text-slate-900">{titel}</h3>
+                <p className="mt-1 text-xs text-slate-600">{text}</p>
+                {profil === "kollegium" &&
+                  (ws.gvp_anrechnung_kollegium ? (
+                    <label className="mt-3 flex items-center gap-2 text-xs text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={anrKollegiumOverride}
+                        onChange={(e) => setAnrKollegiumOverride(e.target.checked)}
+                      />
+                      <span>Anrechnungsstunden in dieser Ausgabe anzeigen</span>
+                    </label>
+                  ) : (
+                    <p className="mt-3 rounded border border-blue-200 bg-white/80 px-2 py-1 text-[11px] text-slate-600">
+                      Anrechnungsstunden sind durch die Schuleinstellung verbindlich ausgeblendet (Änderung unter{" "}
+                      <Link href="/system" className="text-blue-700 underline">
+                        System → Schuleinstellungen
+                      </Link>
+                      ).
+                    </p>
+                  ))}
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2 text-xs">
+                <Link href={ausgabeHref("/aufgaben/gvp-druck", profil)} className={`rounded ${farben.druck}`}>
+                  Druckansicht öffnen
+                </Link>
+                <a href={ausgabeHref("/api/aufgaben/gvp", profil, "csv")} download className={`rounded border ${farben.csv}`}>
+                  CSV
+                </a>
+              </div>
             </div>
-            <div className="mt-4 flex flex-wrap gap-2 text-xs">
-              <Link
-                href={buildDruckHref("struktur")}
-                className="rounded bg-slate-900 px-3 py-1.5 font-medium text-white hover:bg-slate-800"
-              >
-                Druckansicht öffnen
-              </Link>
-              <a
-                href={buildCsvHref("struktur")}
-                className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
-              >
-                CSV
-              </a>
-            </div>
-          </div>
-
-          {/* Ausgabe 2: Zuständigkeiten (Kollegium) */}
-          <div className="flex flex-col justify-between rounded-lg border border-blue-200 bg-blue-50/40 p-4">
-            <div>
-              <span className="rounded bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-900">
-                Ausgabe 2 · Intern Kollegium
-              </span>
-              <h3 className="mt-2 text-sm font-semibold text-slate-900">Zuständigkeiten (Kollegium)</h3>
-              <p className="mt-1 text-xs text-slate-600">
-                Zuständige (Leitung/Stellvertretung) ohne Abgangsdaten, Befristungen oder Wünsche.
-              </p>
-              {ws.gvp_anrechnung_kollegium ? (
-                <label className="mt-3 flex items-center gap-2 text-xs text-slate-800">
-                  <input
-                    type="checkbox"
-                    checked={anrKollegiumOverride}
-                    onChange={(e) => setAnrKollegiumOverride(e.target.checked)}
-                  />
-                  <span>Anrechnungsstunden in dieser Ausgabe anzeigen</span>
-                </label>
-              ) : (
-                <p className="mt-3 rounded border border-blue-200 bg-white/80 px-2 py-1 text-[11px] text-slate-600">
-                  Anrechnungsstunden sind durch die Schuleinstellung verbindlich ausgeblendet (Änderung unter{" "}
-                  <Link href="/system" className="text-blue-700 underline">
-                    System → Schuleinstellungen
-                  </Link>
-                  ).
-                </p>
-              )}
-            </div>
-            <div className="mt-4 flex flex-wrap gap-2 text-xs">
-              <Link
-                href={buildDruckHref("kollegium")}
-                className="rounded bg-blue-800 px-3 py-1.5 font-medium text-white hover:bg-blue-900"
-              >
-                Druckansicht öffnen
-              </Link>
-              <a
-                href={buildCsvHref("kollegium")}
-                className="rounded border border-blue-300 bg-white px-3 py-1.5 font-medium text-blue-950 hover:bg-blue-50"
-              >
-                CSV
-              </a>
-            </div>
-          </div>
-
-          {/* Ausgabe 3: Vollfassung (SL & Schulaufsicht) */}
-          <div className="flex flex-col justify-between rounded-lg border border-red-200 bg-red-50/40 p-4">
-            <div>
-              <span className="rounded bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-900">
-                Ausgabe 3 · Nicht zur Veröffentlichung
-              </span>
-              <h3 className="mt-2 text-sm font-semibold text-slate-900">
-                Vollfassung (Schulleitung & Schulaufsicht)
-              </h3>
-              <p className="mt-1 text-xs text-slate-600">
-                Vollständig inkl. Anrechnungstöpfen, Befristungen, Fundstellen und NN-Ausschreibungsdaten. Trägt
-                auf jeder Seite die Fußzeile „VERTRAULICH – NICHT ZUR VERÖFFENTLICHUNG“.
-              </p>
-            </div>
-            <div className="mt-4 flex flex-wrap gap-2 text-xs">
-              <Link
-                href={buildDruckHref("vollfassung")}
-                className="rounded bg-red-800 px-3 py-1.5 font-medium text-white hover:bg-red-900"
-              >
-                Druckansicht öffnen
-              </Link>
-              <a
-                href={buildCsvHref("vollfassung")}
-                className="rounded border border-red-300 bg-white px-3 py-1.5 font-medium text-red-950 hover:bg-red-50"
-              >
-                CSV
-              </a>
-            </div>
-          </div>
+          ))}
         </div>
       </div>
 
@@ -337,8 +262,7 @@ export function GvpAusgabeUndFassungenPanel({
               <input
                 id="gvp-ver"
                 required
-                value={versionsnummer}
-                onChange={(e) => setVersionsnummer(e.target.value)}
+                {...neu.feld("versionsnummer")}
                 className="mt-1 w-44 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
               />
             </div>
@@ -348,19 +272,20 @@ export function GvpAusgabeUndFassungenPanel({
               </label>
               <input
                 id="gvp-bem"
-                value={bemerkung}
-                onChange={(e) => setBemerkung(e.target.value)}
+                {...neu.feld("bemerkung")}
                 placeholder="z. B. Stand vor Lehrerkonferenz / Vorlage Bezirksregierung"
                 className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
               />
             </div>
-            <button
+            <Knopf
+              art="dunkel"
+              mass="px-3 py-1.5 text-xs font-semibold"
+              zusatz="disabled:opacity-50"
               type="submit"
               disabled={busy}
-              className="rounded bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
             >
-              {busy ? "Speichert…" : "Fassung festhalten (inkl. Backup)"}
-            </button>
+              {busy ? "Speichert…" : "Fassung festhalten (mit Sicherung)"}
+            </Knopf>
           </form>
         )}
 
@@ -380,13 +305,9 @@ export function GvpAusgabeUndFassungenPanel({
                   </div>
                   {!readOnly && (
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => startEditNachweise(f)}
-                        className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                      >
+                      <Knopf mass="px-2 py-1 text-xs font-medium" onClick={() => startEditNachweise(f)}>
                         Prüfung / Benehmen / Genehmigung pflegen
-                      </button>
+                      </Knopf>
                     </div>
                   )}
                 </div>
@@ -399,33 +320,30 @@ export function GvpAusgabeUndFassungenPanel({
 
                 {editFassungId === f.fassung_id && (
                   <form onSubmit={handleSaveNachweise} className="mt-2 grid gap-2 rounded bg-slate-50 p-3 sm:grid-cols-3">
-                    <label className="block">
-                      <span className="text-[11px] font-medium text-slate-700">Geprüft am</span>
-                      <input type="date" value={geprueftAm} onChange={(e) => setGeprueftAm(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs" />
-                    </label>
-                    <label className="block">
-                      <span className="text-[11px] font-medium text-slate-700">Benehmen am</span>
-                      <input type="date" value={benehmenAm} onChange={(e) => setBenehmenAm(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs" />
-                    </label>
-                    <label className="block">
-                      <span className="text-[11px] font-medium text-slate-700">Genehmigt am</span>
-                      <input type="date" value={genehmigungAm} onChange={(e) => setGenehmigungAm(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs" />
-                    </label>
-                    <label className="block">
-                      <span className="text-[11px] font-medium text-slate-700">Aktenzeichen</span>
-                      <input value={aktenzeichen} onChange={(e) => setAktenzeichen(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs" />
-                    </label>
-                    <label className="block sm:col-span-2">
-                      <span className="text-[11px] font-medium text-slate-700">Bemerkung</span>
-                      <input value={fassungBem} onChange={(e) => setFassungBem(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs" />
-                    </label>
+                    <TextFeld label="Geprüft am" type="date" {...nw.feld("geprueft_am")} {...NACHWEIS_STIL} />
+                    <TextFeld label="Benehmen am" type="date" {...nw.feld("benehmen_am")} {...NACHWEIS_STIL} />
+                    <TextFeld label="Genehmigt am" type="date" {...nw.feld("genehmigung_am")} {...NACHWEIS_STIL} />
+                    <TextFeld label="Aktenzeichen" {...nw.feld("aktenzeichen")} {...NACHWEIS_STIL} />
+                    <TextFeld
+                      label="Bemerkung"
+                      rahmen="block sm:col-span-2"
+                      {...nw.feld("bemerkung")}
+                      {...NACHWEIS_STIL}
+                    />
                     <div className="sm:col-span-3 flex gap-2">
-                      <button type="submit" disabled={busy} className="rounded bg-slate-900 px-3 py-1 text-xs font-medium text-white">
+                      <Knopf
+                        type="submit"
+                        disabled={busy}
+                        className="rounded bg-slate-900 px-3 py-1 text-xs font-medium text-white"
+                      >
                         Nachweise speichern
-                      </button>
-                      <button type="button" onClick={() => setEditFassungId(null)} className="rounded border border-slate-300 bg-white px-3 py-1 text-xs">
+                      </Knopf>
+                      <Knopf
+                        onClick={() => setEditFassungId(null)}
+                        className="rounded border border-slate-300 bg-white px-3 py-1 text-xs"
+                      >
                         Abbrechen
-                      </button>
+                      </Knopf>
                     </div>
                   </form>
                 )}
@@ -442,7 +360,7 @@ export function GvpAusgabeUndFassungenPanel({
                             [{d.art === "neu" ? "NEU" : d.art === "entfallen" ? "ENTFALLEN" : "GEÄNDERT"}]{" "}
                             {d.bezeichnung}:
                           </span>{" "}
-                          {d.details.join(" · ")}
+                          {mitKomma(d.details.join(" · "))}
                         </li>
                       ))}
                     </ul>

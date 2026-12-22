@@ -5,6 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type { HalbjahrDiffDaten, VarianteVergleichDaten } from "@fachwerk/fach";
+import { Meldung, Tabelle, type Statusmeldung } from "@/components/ui";
+import { mitKomma } from "@/lib/anzeige";
+import { sendeJson } from "@/lib/api-client";
+import { Auswahl, Knopf, rechts } from "../uv/uv-bausteine";
 
 interface VarianteOption {
   plan_id: string;
@@ -16,7 +20,6 @@ interface LerngruppeOption {
   lerngruppe_id: string;
   label: string;
   wochenstunden_ch: number;
-  gilt_in: string;
   aktuell_person_id: string | null;
   aktuell_person_kuerzel: string | null;
   aktuell_gilt_ab: string;
@@ -29,12 +32,34 @@ interface PersonOption {
   name: string;
 }
 
+const DIFF_TITEL = "text-xs font-semibold uppercase tracking-wide text-slate-500 mb-1.5";
+const DIFF_NAME = "px-2 py-1.5 font-medium text-slate-900";
+const DIFF_ZAHL = "px-2 py-1.5 text-right font-mono";
+
+function Konfliktpunkte({ titel, farbe, punkte }: { titel: string; farbe: string; punkte: { text: string }[] }) {
+  return (
+    <div>
+      <span className={`font-semibold ${farbe}`}>
+        {titel} ({punkte.length}):
+      </span>
+      {punkte.length === 0 ? (
+        <span className="ml-1 text-slate-500">keine</span>
+      ) : (
+        <ul className={`mt-1 list-disc pl-5 ${farbe}`}>
+          {punkte.map((k, i) => (
+            <li key={i}>{mitKomma(k.text)}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function HalbjahrDiffBox({ titel, diff }: { titel: string; diff: HalbjahrDiffDaten }) {
-  const hatAenderungen =
-    diff.betroffene_personen.length > 0 ||
-    diff.betroffene_faecher.length > 0 ||
-    diff.geloeste_konflikte.length > 0 ||
-    diff.neue_konflikte.length > 0;
+  const { betroffene_personen, betroffene_faecher, geloeste_konflikte, neue_konflikte } = diff;
+  const hatAenderungen = [betroffene_personen, betroffene_faecher, geloeste_konflikte, neue_konflikte].some(
+    (liste) => liste.length > 0,
+  );
 
   return (
     <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
@@ -43,8 +68,8 @@ function HalbjahrDiffBox({ titel, diff }: { titel: string; diff: HalbjahrDiffDat
           {titel} ({diff.halbjahr})
         </h3>
         <span className="text-xs text-slate-500">
-          {diff.betroffene_personen.length} Personen · {diff.betroffene_faecher.length} Fach-Stufen ·{" "}
-          {diff.geloeste_konflikte.length} gelöst / {diff.neue_konflikte.length} neu
+          {betroffene_personen.length} Personen · {betroffene_faecher.length} Fach-Stufen ·{" "}
+          {geloeste_konflikte.length} gelöst / {neue_konflikte.length} neu
         </span>
       </div>
 
@@ -53,116 +78,66 @@ function HalbjahrDiffBox({ titel, diff }: { titel: string; diff: HalbjahrDiffDat
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-1.5">
-              Lehrkräfte ({diff.betroffene_personen.length})
-            </h4>
-            {diff.betroffene_personen.length === 0 ? (
+            <h4 className={DIFF_TITEL}>Lehrkräfte ({betroffene_personen.length})</h4>
+            {betroffene_personen.length === 0 ? (
               <p className="text-xs text-slate-500">Keine geänderten Deputatssalden.</p>
             ) : (
-              <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                <thead className="bg-slate-50 text-slate-600">
-                  <tr>
-                    <th className="px-2 py-1.5">Person</th>
-                    <th className="px-2 py-1.5 text-right">Soll</th>
-                    <th className="px-2 py-1.5 text-right">Ist alt → neu</th>
-                    <th className="px-2 py-1.5 text-right">Saldo alt → neu</th>
+              <Tabelle
+                zelle="px-2 py-1.5"
+                kopf={["Person", ...rechts("Soll", "Ist alt → neu", "Saldo alt → neu")]}
+              >
+                {betroffene_personen.map((p) => (
+                  <tr key={p.person_id}>
+                    <td className={DIFF_NAME}>
+                      <span className="font-mono font-semibold">{p.kuerzel}</span> {p.name}
+                    </td>
+                    <td className={DIFF_ZAHL}>{formatHours(p.soll_ch)}</td>
+                    <td className={DIFF_ZAHL}>
+                      {formatHours(p.alt_ist_ch)} → <strong>{formatHours(p.neu_ist_ch)}</strong>
+                    </td>
+                    <td className={DIFF_ZAHL}>
+                      {formatHours(p.alt_saldo_ch, true)} →{" "}
+                      <strong
+                        className={
+                          Math.abs(p.neu_saldo_ch) < Math.abs(p.alt_saldo_ch) ? "text-emerald-800" : "text-amber-900"
+                        }
+                      >
+                        {formatHours(p.neu_saldo_ch, true)}
+                      </strong>
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {diff.betroffene_personen.map((p) => (
-                    <tr key={p.person_id}>
-                      <td className="px-2 py-1.5 font-medium text-slate-900">
-                        <span className="font-mono font-semibold">{p.kuerzel}</span> {p.name}
-                      </td>
-                      <td className="px-2 py-1.5 text-right font-mono">{formatHours(p.soll_ch)}</td>
-                      <td className="px-2 py-1.5 text-right font-mono">
-                        {formatHours(p.alt_ist_ch)} → <strong>{formatHours(p.neu_ist_ch)}</strong>
-                      </td>
-                      <td className="px-2 py-1.5 text-right font-mono">
-                        {formatHours(p.alt_saldo_ch, true)} →{" "}
-                        <strong
-                          className={
-                            Math.abs(p.neu_saldo_ch) < Math.abs(p.alt_saldo_ch)
-                              ? "text-emerald-800"
-                              : "text-amber-900"
-                          }
-                        >
-                          {formatHours(p.neu_saldo_ch, true)}
-                        </strong>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                ))}
+              </Tabelle>
             )}
           </div>
 
           <div className="space-y-3">
-            {diff.betroffene_faecher.length > 0 && (
+            {betroffene_faecher.length > 0 && (
               <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-1.5">
-                  Fächer ({diff.betroffene_faecher.length})
-                </h4>
-                <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-600">
-                    <tr>
-                      <th className="px-2 py-1.5">Fach / Stufe</th>
-                      <th className="px-2 py-1.5 text-right">Ist alt → neu</th>
-                      <th className="px-2 py-1.5 text-right">Fachfremd</th>
-                      <th className="px-2 py-1.5 text-right">Unbesetzt</th>
+                <h4 className={DIFF_TITEL}>Fächer ({betroffene_faecher.length})</h4>
+                <Tabelle
+                  zelle="px-2 py-1.5"
+                  kopf={["Fach / Stufe", ...rechts("Ist alt → neu", "Fachfremd", "Unbesetzt")]}
+                >
+                  {betroffene_faecher.map((f) => (
+                    <tr key={f.aufgabe_id}>
+                      <td className={DIFF_NAME}>{f.fach_bezeichnung} ({f.stufe})</td>
+                      {[
+                        [f.alt_ist_ch, f.neu_ist_ch],
+                        [f.alt_fachfremd_ch, f.neu_fachfremd_ch],
+                        [f.alt_unbesetzt_ch, f.neu_unbesetzt_ch],
+                      ].map(([alt = 0, neu = 0], i) => (
+                        <td key={i} className={DIFF_ZAHL}>{formatHours(alt)} → {formatHours(neu)}</td>
+                      ))}
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {diff.betroffene_faecher.map((f) => (
-                      <tr key={f.aufgabe_id}>
-                        <td className="px-2 py-1.5 font-medium text-slate-900">
-                          {f.fach_bezeichnung} ({f.stufe})
-                        </td>
-                        <td className="px-2 py-1.5 text-right font-mono">
-                          {formatHours(f.alt_ist_ch)} → {formatHours(f.neu_ist_ch)}
-                        </td>
-                        <td className="px-2 py-1.5 text-right font-mono">
-                          {formatHours(f.alt_fachfremd_ch)} → {formatHours(f.neu_fachfremd_ch)}
-                        </td>
-                        <td className="px-2 py-1.5 text-right font-mono">
-                          {formatHours(f.alt_unbesetzt_ch)} → {formatHours(f.neu_unbesetzt_ch)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                  ))}
+                </Tabelle>
               </div>
             )}
 
             <div className="space-y-2 text-xs">
-              <div>
-                <span className="font-semibold text-emerald-900">
-                  Gelöste Punkte ({diff.geloeste_konflikte.length}):
-                </span>
-                {diff.geloeste_konflikte.length === 0 ? (
-                  <span className="ml-1 text-slate-500">keine</span>
-                ) : (
-                  <ul className="mt-1 list-disc pl-5 text-emerald-900">
-                    {diff.geloeste_konflikte.map((k, i) => (
-                      <li key={i}>{k.text}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-              <div>
-                <span className="font-semibold text-amber-950">
-                  Neu entstandene Punkte ({diff.neue_konflikte.length}):
-                </span>
-                {diff.neue_konflikte.length === 0 ? (
-                  <span className="ml-1 text-slate-500">keine</span>
-                ) : (
-                  <ul className="mt-1 list-disc pl-5 text-amber-950">
-                    {diff.neue_konflikte.map((k, i) => (
-                      <li key={i}>{k.text}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+              <Konfliktpunkte titel="Gelöste Punkte" farbe="text-emerald-900" punkte={geloeste_konflikte} />
+              <Konfliktpunkte titel="Neu entstandene Punkte" farbe="text-amber-950" punkte={neue_konflikte} />
             </div>
           </div>
         </div>
@@ -194,192 +169,121 @@ export function VariantenClient({
 }) {
   const router = useRouter();
   const [neuName, setNeuName] = useState("");
-  const [lgId, setLgId] = useState(lerngruppen[0]?.lerngruppe_id ?? "");
-  const [neuPersonId, setNeuPersonId] = useState(personen[0]?.person_id ?? "");
-  // P0-1: Standard-Zeitraum = tatsächlicher Zeitraum der Zuteilung (Ganzjahr bei gilt_in='beide')
-  const [zeitraumModus, setZeitraumModus] = useState<"zuteilung" | "hj1" | "hj2">("zuteilung");
-  const [begruendung, setBegruendung] = useState("");
+  const [umbesetzung, setUmbesetzung] = useState({
+    lgId: lerngruppen[0]?.lerngruppe_id ?? "",
+    personId: personen[0]?.person_id ?? "",
+    // P0-1: Standard-Zeitraum = tatsächlicher Zeitraum der Zuteilung (Ganzjahr bei gilt_in='beide')
+    zeitraum: "zuteilung" as "zuteilung" | "hj1" | "hj2",
+    begruendung: "",
+  });
+  const setze = (teil: Partial<typeof umbesetzung>) => setUmbesetzung((prev) => ({ ...prev, ...teil }));
   const [confirmBasisGeaendert, setConfirmBasisGeaendert] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [msg, setMsg] = useState<Statusmeldung | null>(null);
 
-  const selectedLg = lerngruppen.find((l) => l.lerngruppe_id === lgId);
+  const selectedLg = lerngruppen.find((l) => l.lerngruppe_id === umbesetzung.lgId);
+  const zuteilungRange = selectedLg
+    ? { ab: selectedLg.aktuell_gilt_ab, bis: selectedLg.aktuell_gilt_bis }
+    : hj1Range;
+  const activeRange = { zuteilung: zuteilungRange, hj1: hj1Range, hj2: hj2Range ?? zuteilungRange }[
+    umbesetzung.zeitraum
+  ];
+  const planUrl = `/varianten?plan=${encodeURIComponent(planId)}`;
 
-  function resolveSelectedRange(): { ab: string; bis: string } {
-    if (zeitraumModus === "hj1") return hj1Range;
-    if (zeitraumModus === "hj2" && hj2Range) return hj2Range;
-    if (selectedLg) return { ab: selectedLg.aktuell_gilt_ab, bis: selectedLg.aktuell_gilt_bis };
-    return hj1Range;
+  /** Schreibt an die Varianten-API; `pfad` ist leer (Anlegen) oder „/<Variante>“. */
+  async function sende<T>(pfad: string, body: object, fallback: string, nachErfolg?: (daten: T) => void) {
+    setMsg(null);
+    setBusy(true);
+    const r = await sendeJson<T>(`/api/varianten${pfad}`, body, { fallback });
+    setBusy(false);
+    if (!r.ok) {
+      setMsg({ type: "err", text: r.error });
+      return;
+    }
+    nachErfolg?.(r.data);
+    router.refresh();
   }
+  const variantePfad = vergleich ? `/${encodeURIComponent(vergleich.variante_plan_id)}` : "";
 
-  async function handleCreateVariante(e: React.FormEvent) {
+  function handleCreateVariante(e: React.FormEvent) {
     e.preventDefault();
-    setMsg(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/varianten", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ basis_plan_id: planId, bezeichnung: neuName }),
-      });
-      const data = (await res.json()) as { ok?: boolean; variante_plan_id?: string; error?: string };
-      if (!res.ok || !data.variante_plan_id) {
-        setMsg({ type: "err", text: data.error || "Variante konnte nicht angelegt werden." });
-        return;
-      }
-      setNeuName("");
-      router.push(
-        `/varianten?plan=${encodeURIComponent(planId)}&variante=${encodeURIComponent(data.variante_plan_id)}`,
-      );
-      router.refresh();
-    } catch {
-      setMsg({ type: "err", text: "Netzwerkfehler." });
-    } finally {
-      setBusy(false);
-    }
+    void sende<{ variante_plan_id: string }>(
+      "",
+      { basis_plan_id: planId, bezeichnung: neuName },
+      "Variante konnte nicht angelegt werden.",
+      (daten) => {
+        setNeuName("");
+        router.push(`${planUrl}&variante=${encodeURIComponent(daten.variante_plan_id)}`);
+      },
+    );
   }
 
-  async function handleAddDelta(e: React.FormEvent) {
+  function handleAddDelta(e: React.FormEvent) {
     e.preventDefault();
-    if (!vergleich || !selectedLg || !neuPersonId) return;
-    const range = resolveSelectedRange();
-    setMsg(null);
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/varianten/${encodeURIComponent(vergleich.variante_plan_id)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "delta_hinzufuegen",
-          lerngruppe_id: selectedLg.lerngruppe_id,
-          person_id: neuPersonId,
-          ersetzt_person_id: selectedLg.aktuell_person_id,
-          gilt_ab: range.ab,
-          gilt_bis: range.bis,
-          wochenstunden_ch: selectedLg.wochenstunden_ch,
-          deputat_stunden_ch: selectedLg.wochenstunden_ch,
-          begruendung: begruendung.trim() || null,
-        }),
-      });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok) {
-        setMsg({ type: "err", text: data.error || "Änderung konnte nicht gespeichert werden." });
-        return;
-      }
-      setBegruendung("");
-      setMsg({ type: "ok", text: `Delta-Änderung (${range.ab} bis ${range.bis}) zur Variante hinzugefügt.` });
-      router.refresh();
-    } catch {
-      setMsg({ type: "err", text: "Netzwerkfehler." });
-    } finally {
-      setBusy(false);
-    }
+    if (!vergleich || !selectedLg || !umbesetzung.personId) return;
+    void sende(
+      variantePfad,
+      {
+        aktion: "delta_hinzufuegen",
+        lerngruppe_id: selectedLg.lerngruppe_id,
+        person_id: umbesetzung.personId,
+        ersetzt_person_id: selectedLg.aktuell_person_id,
+        gilt_ab: activeRange.ab,
+        gilt_bis: activeRange.bis,
+        wochenstunden_ch: selectedLg.wochenstunden_ch,
+        deputat_stunden_ch: selectedLg.wochenstunden_ch,
+        begruendung: umbesetzung.begruendung.trim() || null,
+      },
+      "Änderung konnte nicht gespeichert werden.",
+      () => {
+        setze({ begruendung: "" });
+        setMsg({
+          type: "ok",
+          text: `Änderung (${activeRange.ab} bis ${activeRange.bis}) zur Variante hinzugefügt.`,
+        });
+      },
+    );
   }
 
-  async function handleRemoveDelta(aenderungId: string) {
-    if (!vergleich) return;
-    setMsg(null);
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/varianten/${encodeURIComponent(vergleich.variante_plan_id)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ aktion: "delta_entfernen", aenderung_id: aenderungId }),
-      });
-      if (!res.ok) {
-        const data = (await res.json()) as { error?: string };
-        setMsg({ type: "err", text: data.error || "Entfernen fehlgeschlagen." });
-        return;
-      }
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleApplyVariante() {
+  function handleApplyVariante() {
     if (!vergleich || vergleich.hauptplan_konflikte_anzahl > 0) return;
     if (
       !window.confirm(
-        `Alle ${vergleich.deltas.length} Änderungen aus „${vergleich.variante_bezeichnung}“ atomar in den Hauptplan ${planHalbjahr} übernehmen? Vorab wird automatisch ein Sicherungspunkt (VACUUM INTO) angelegt.`,
+        `Alle ${vergleich.deltas.length} Änderungen aus „${vergleich.variante_bezeichnung}“ in den Hauptplan ${planHalbjahr} übernehmen? Vorher wird automatisch eine Sicherung angelegt.`,
       )
     ) {
       return;
     }
-    setMsg(null);
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/varianten/${encodeURIComponent(vergleich.variante_plan_id)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "uebernehmen",
-          erwartete_basis_version: basisVersion,
-          bestaetige_basis_aenderung: confirmBasisGeaendert,
-        }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        angewandte_deltas?: number;
-        backup_datei?: string;
-        error?: string;
-      };
-      if (!res.ok) {
-        setMsg({ type: "err", text: data.error || "Übernahme fehlgeschlagen." });
-        return;
-      }
-      setMsg({
-        type: "ok",
-        text: `${data.angewandte_deltas} Änderungen in den Hauptplan übernommen (Vorab-Backup: ${data.backup_datei}).`,
-      });
-      router.push(`/varianten?plan=${encodeURIComponent(planId)}`);
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    void sende<{ angewandte_deltas: number; backup_datei: string }>(
+      variantePfad,
+      {
+        aktion: "uebernehmen",
+        erwartete_basis_version: basisVersion,
+        bestaetige_basis_aenderung: confirmBasisGeaendert,
+      },
+      "Übernahme fehlgeschlagen.",
+      (daten) => {
+        setMsg({
+          type: "ok",
+          text: `${daten.angewandte_deltas} Änderungen in den Hauptplan übernommen (Sicherung vorab: ${daten.backup_datei}).`,
+        });
+        router.push(planUrl);
+      },
+    );
   }
 
-  async function handleDiscardVariante() {
+  function handleDiscardVariante() {
     if (!vergleich) return;
-    if (!window.confirm(`Variante „${vergleich.variante_bezeichnung}“ unwiderruflich verwerfen?`)) {
-      return;
-    }
-    setMsg(null);
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/varianten/${encodeURIComponent(vergleich.variante_plan_id)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ aktion: "verwerfen" }),
-      });
-      if (!res.ok) {
-        const data = (await res.json()) as { error?: string };
-        setMsg({ type: "err", text: data.error || "Verwerfen fehlgeschlagen." });
-        return;
-      }
-      router.push(`/varianten?plan=${encodeURIComponent(planId)}`);
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    if (!window.confirm(`Variante „${vergleich.variante_bezeichnung}“ unwiderruflich verwerfen?`)) return;
+    void sende(variantePfad, { aktion: "verwerfen" }, "Verwerfen fehlgeschlagen.", () => {
+      setMsg({ type: "ok", text: `Variante „${vergleich.variante_bezeichnung}“ verworfen.` });
+      router.push(planUrl);
+    });
   }
-
-  const activeRange = resolveSelectedRange();
 
   return (
     <div className="space-y-5">
-      {msg && (
-        <div
-          role={msg.type === "err" ? "alert" : "status"}
-          className={`rounded-lg border px-4 py-3 text-sm ${
-            msg.type === "err"
-              ? "border-red-300 bg-red-50 text-red-900"
-              : "border-emerald-300 bg-emerald-50 text-emerald-900"
-          }`}
-        >
-          {msg.text}
-        </div>
-      )}
+      <Meldung msg={msg} />
 
       {/* Varianten-Auswahl & Neue Variante anlegen */}
       <div className="grid gap-4 lg:grid-cols-2">
@@ -403,7 +307,7 @@ export function VariantenClient({
                       <span className="ml-2 text-slate-500">({v.anzahl_deltas} Änderungen)</span>
                     </div>
                     <Link
-                      href={`/varianten?plan=${encodeURIComponent(planId)}&variante=${encodeURIComponent(v.plan_id)}`}
+                      href={`${planUrl}&variante=${encodeURIComponent(v.plan_id)}`}
                       className={`rounded px-2.5 py-1 font-medium ${
                         active
                           ? "bg-purple-800 text-white"
@@ -420,7 +324,7 @@ export function VariantenClient({
         </div>
 
         <form onSubmit={handleCreateVariante} className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
-          <h2 className="text-sm font-semibold text-slate-900">Neue Delta-Variante anlegen</h2>
+          <h2 className="text-sm font-semibold text-slate-900">Neue Variante anlegen</h2>
           <p className="text-xs text-slate-600">
             Eine Variante speichert ausschließlich Abweichungen vom Hauptplan und verändert diesen erst bei
             ausdrücklicher Übernahme.
@@ -433,6 +337,7 @@ export function VariantenClient({
               value={neuName}
               onChange={(e) => setNeuName(e.target.value)}
               placeholder="z. B. Entlastung Chemie / Alternative Q1"
+              aria-label="Name der neuen Variante"
               className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-xs"
             />
             <button
@@ -468,8 +373,7 @@ export function VariantenClient({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
+              <Knopf
                 disabled={
                   busy ||
                   vergleich.deltas.length === 0 ||
@@ -480,22 +384,21 @@ export function VariantenClient({
                 className="rounded bg-emerald-800 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
               >
                 Änderungen in Hauptplan übernehmen
-              </button>
-              <button
-                type="button"
+              </Knopf>
+              <Knopf
                 disabled={busy}
                 onClick={handleDiscardVariante}
                 className="rounded border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-800 hover:bg-red-50 disabled:opacity-50"
               >
                 Variante verwerfen
-              </button>
+              </Knopf>
             </div>
           </div>
 
           {vergleich.basis_geaendert_seit_erstellung && (
             <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-2">
               <p>
-                <strong>Hauptplan seit Varianten-Anlage verändert (R1):</strong> Die Variante wurde auf
+                <strong>Hauptplan seit dem Anlegen der Variante geändert:</strong> Die Variante wurde auf
                 Hauptplan-Version {vergleich.basis_erstellt_version} erstellt; aktueller Stand ist Version{" "}
                 {vergleich.basis_aktuell_version}. Bitte prüfen Sie den aktuellen Vergleich vor der Übernahme.
               </p>
@@ -513,7 +416,7 @@ export function VariantenClient({
           {vergleich.hauptplan_konflikte_anzahl > 0 && (
             <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-950">
               <strong>Übernahme gesperrt – Konflikt mit Hauptplan ({vergleich.hauptplan_konflikte_anzahl}):</strong>{" "}
-              Mindestens eine Delta-Zeile passt nicht mehr zum aktuellen Hauptplan (z. B. weil die ersetzte
+              Mindestens eine Änderung passt nicht mehr zum aktuellen Hauptplan (z. B. weil die ersetzte
               Lehrkraft dort inzwischen geändert wurde). Bitte die markierte Zeile entfernen und neu anlegen.
             </div>
           )}
@@ -521,60 +424,61 @@ export function VariantenClient({
           {/* 1. Gespeicherte Deltas + Test-Änderung hinzufügen */}
           <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
             <h3 className="text-sm font-semibold text-slate-900">
-              Enthaltene Delta-Änderungen ({vergleich.deltas.length})
+              Enthaltene Änderungen ({vergleich.deltas.length})
             </h3>
             {vergleich.deltas.length === 0 ? (
               <p className="text-xs text-slate-500">Diese Variante enthält noch keine Änderungen.</p>
             ) : (
               <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-600">
-                    <tr>
-                      <th className="px-2.5 py-2">Lerngruppe</th>
-                      <th className="px-2.5 py-2">Umbesetzung</th>
-                      <th className="px-2.5 py-2">Zeitraum</th>
-                      <th className="px-2.5 py-2 text-right">Deputat</th>
-                      <th className="px-2.5 py-2">Begründung / Status</th>
-                      <th className="px-2.5 py-2 text-right">Aktion</th>
+                <Tabelle
+                  zelle="px-2.5 py-2"
+                  kopf={[
+                    "Lerngruppe",
+                    "Umbesetzung",
+                    "Zeitraum",
+                    ...rechts("Deputat"),
+                    "Begründung / Status",
+                    ...rechts("Aktion"),
+                  ]}
+                >
+                  {vergleich.deltas.map((d) => (
+                    <tr key={d.aenderung_id} className={d.hauptplan_konflikt ? "bg-red-50" : ""}>
+                      <td className="px-2.5 py-2 font-medium text-slate-900">
+                        <span className="font-mono text-slate-500 mr-1.5">{d.fach_kuerzel}</span>
+                        {d.lerngruppe_bezeichnung}
+                      </td>
+                      <td className="px-2.5 py-2 font-mono">
+                        {d.alt_person_kuerzel ?? "unbesetzt"} → <strong>{d.neu_person_kuerzel ?? "unbesetzt"}</strong>
+                      </td>
+                      <td className="px-2.5 py-2 font-mono text-slate-600">{d.gilt_ab}–{d.gilt_bis}</td>
+                      <td className="px-2.5 py-2 text-right font-mono">
+                        {formatHours(d.deputat_stunden_ch)} Std.
+                      </td>
+                      <td className="px-2.5 py-2 text-slate-600">
+                        {d.hauptplan_konflikt ? (
+                          <span className="font-semibold text-red-900">{d.konflikt_text}</span>
+                        ) : (
+                          (d.begruendung ?? "–")
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 text-right">
+                        <Knopf
+                          disabled={busy}
+                          onClick={() =>
+                            void sende(
+                              variantePfad,
+                              { aktion: "delta_entfernen", aenderung_id: d.aenderung_id },
+                              "Entfernen fehlgeschlagen.",
+                            )
+                          }
+                          className="text-red-700 hover:underline"
+                        >
+                          Entfernen
+                        </Knopf>
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {vergleich.deltas.map((d) => (
-                      <tr key={d.aenderung_id} className={d.hauptplan_konflikt ? "bg-red-50" : ""}>
-                        <td className="px-2.5 py-2 font-medium text-slate-900">
-                          <span className="font-mono text-slate-500 mr-1.5">{d.fach_kuerzel}</span>
-                          {d.lerngruppe_bezeichnung}
-                        </td>
-                        <td className="px-2.5 py-2 font-mono">
-                          {d.alt_person_kuerzel ?? "unbesetzt"} → <strong>{d.neu_person_kuerzel ?? "unbesetzt"}</strong>
-                        </td>
-                        <td className="px-2.5 py-2 font-mono text-slate-600">
-                          {d.gilt_ab}–{d.gilt_bis}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono">
-                          {formatHours(d.deputat_stunden_ch)} Std.
-                        </td>
-                        <td className="px-2.5 py-2 text-slate-600">
-                          {d.hauptplan_konflikt ? (
-                            <span className="font-semibold text-red-900">{d.konflikt_text}</span>
-                          ) : (
-                            (d.begruendung ?? "–")
-                          )}
-                        </td>
-                        <td className="px-2.5 py-2 text-right">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleRemoveDelta(d.aenderung_id)}
-                            className="text-red-700 hover:underline"
-                          >
-                            Entfernen
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                  ))}
+                </Tabelle>
               </div>
             )}
 
@@ -585,54 +489,42 @@ export function VariantenClient({
                   Umbesetzung in dieser Variante durchspielen:
                 </div>
                 <div className="grid gap-2 md:grid-cols-4 text-xs">
-                  <select
-                    value={lgId}
-                    onChange={(e) => setLgId(e.target.value)}
+                  <Auswahl
+                    label="Lerngruppe"
+                    wert={umbesetzung.lgId}
+                    onWert={(lgId) => setze({ lgId })}
+                    optionen={lerngruppen.map((l) => [
+                      l.lerngruppe_id,
+                      `${l.label} (${formatHours(l.wochenstunden_ch)} Std., aktuell: ${l.aktuell_person_kuerzel ?? "unbesetzt"})`,
+                    ])}
                     className="rounded border border-slate-300 bg-white px-2 py-1.5 md:col-span-2"
-                  >
-                    {lerngruppen.map((l) => (
-                      <option key={l.lerngruppe_id} value={l.lerngruppe_id}>
-                        {l.label} ({formatHours(l.wochenstunden_ch)} Std., aktuell:{" "}
-                        {l.aktuell_person_kuerzel ?? "unbesetzt"})
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={neuPersonId}
-                    onChange={(e) => setNeuPersonId(e.target.value)}
+                  />
+                  <Auswahl
+                    label="Neue Lehrkraft"
+                    wert={umbesetzung.personId}
+                    onWert={(personId) => setze({ personId })}
+                    optionen={personen.map((p) => [p.person_id, `${p.kuerzel} – ${p.name}`])}
                     className="rounded border border-slate-300 bg-white px-2 py-1.5"
-                  >
-                    {personen.map((p) => (
-                      <option key={p.person_id} value={p.person_id}>
-                        {p.kuerzel} – {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={zeitraumModus}
-                    onChange={(e) => setZeitraumModus(e.target.value as typeof zeitraumModus)}
-                    aria-label="Geltungszeitraum der Umbesetzung"
+                  />
+                  <Auswahl
+                    label="Geltungszeitraum der Umbesetzung"
+                    wert={umbesetzung.zeitraum}
+                    onWert={(zeitraum) => setze({ zeitraum })}
+                    optionen={[
+                      ["zuteilung", `Gesamte Zuteilung (${selectedLg?.aktuell_gilt_ab}–${selectedLg?.aktuell_gilt_bis})`],
+                      ["hj1", `Nur 1. HJ (${hj1Range.ab}–${hj1Range.bis})`],
+                      ...(hj2Range ? [["hj2", `Nur 2. HJ / Wechsel ab ${hj2Range.ab}`] as const] : []),
+                    ]}
                     className="rounded border border-slate-300 bg-white px-2 py-1.5"
-                  >
-                    <option value="zuteilung">
-                      Gesamte Zuteilung ({selectedLg?.aktuell_gilt_ab}–{selectedLg?.aktuell_gilt_bis})
-                    </option>
-                    <option value="hj1">
-                      Nur 1. HJ ({hj1Range.ab}–{hj1Range.bis})
-                    </option>
-                    {hj2Range && (
-                      <option value="hj2">
-                        Nur 2. HJ / Wechsel ab {hj2Range.ab}
-                      </option>
-                    )}
-                  </select>
+                  />
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <input
                     type="text"
-                    value={begruendung}
-                    onChange={(e) => setBegruendung(e.target.value)}
+                    value={umbesetzung.begruendung}
+                    onChange={(e) => setze({ begruendung: e.target.value })}
                     placeholder="Kurzbegründung (optional)"
+                    aria-label="Kurzbegründung"
                     className="flex-1 min-w-52 rounded border border-slate-300 px-2.5 py-1.5"
                   />
                   <span className="font-mono text-[11px] text-slate-500">

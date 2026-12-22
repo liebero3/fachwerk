@@ -5,27 +5,16 @@ import {
   ermittleHalbjahresAnrechnungen,
   hatEinsatzNachfolge,
   istFormaleQualifikation,
+  istWunschSichtbarFuerSchulleitung,
   lokalesDatumDe,
   neutralisiereAbgangGrund,
 } from "./stufe3-helfer.ts";
-import type { PlanAbzug, ZuteilungRec } from "./types.ts";
+import { addMonthsIso, gruppiere, nachText, PERSON_KURZ, waehle } from "./stufe3-intern.ts";
+import type { AufgabeRec, EinsatzRec, KollegiumZeile, PersonKurz, PlanAbzug, ZuteilungRec } from "./types.ts";
 
-function addMonthsIso(isoDate: string, months: number): string {
-  const d = new Date(`${isoDate}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return isoDate;
-  d.setUTCMonth(d.getUTCMonth() + months);
-  return d.toISOString().slice(0, 10);
-}
-
-export interface BelastungsbilanzZeile {
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
-  personalgruppe: string;
-  unterrichtssoll_ch: Centihours;
-  unterricht_ist_ch: Centihours;
-  saldo_ch: Centihours;
+export interface BelastungsbilanzZeile
+  extends PersonKurz,
+    Pick<KollegiumZeile, "personalgruppe" | "unterrichtssoll_ch" | "unterricht_ist_ch" | "saldo_ch"> {
   aufgaben_gesamt: number;
   aufgaben_angerechnet: number;
   aufgaben_ohne_anrechnung: number;
@@ -34,22 +23,13 @@ export interface BelastungsbilanzZeile {
   anrechnung_schule_ch: Centihours;
   anrechnung_leitungszeit_ch: Centihours;
   anrechnung_zweckgebunden_ch: Centihours;
-  aufgaben: Array<{
-    aufgabe_id: string;
-    bezeichnung: string;
-    art: string;
-    rolle: string;
-    detail: string;
-    anrechnungsstunden_ch: Centihours;
-    anrechnung_aus: string | null;
-  }>;
+  aufgaben: Array<
+    Pick<AufgabeRec, "aufgabe_id" | "bezeichnung" | "art"> &
+      Pick<EinsatzRec, "rolle" | "detail" | "anrechnungsstunden_ch" | "anrechnung_aus">
+  >;
 }
 
-export interface UngenutzteQualifikationZeile {
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
+export interface UngenutzteQualifikationZeile extends PersonKurz {
   qualifikation_id: string;
   qualifikation_bezeichnung: string;
   qualifikation_art: string;
@@ -61,11 +41,7 @@ export interface UngenutzteQualifikationZeile {
   bedarf_hinweis: string | null;
 }
 
-export interface AufgabenAbgangZeile {
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
+export interface AufgabenAbgangZeile extends PersonKurz {
   datum: string;
   grund: string;
   sicherheit: string;
@@ -84,12 +60,8 @@ export interface AufgabenAbgangZeile {
   }>;
 }
 
-export interface GespraechsanlassZeile {
+export interface GespraechsanlassZeile extends PersonKurz {
   id: string;
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
   kategorie:
     | "abgang_uebergabe"
     | "aufgabenbuendelung"
@@ -102,11 +74,8 @@ export interface GespraechsanlassZeile {
   datum: string | null;
 }
 
-export interface WunschBedarfTrefferZeile {
+export interface WunschBedarfTrefferZeile extends Omit<PersonKurz, "vorname"> {
   wunsch_id: string;
-  person_id: string;
-  kuerzel: string;
-  name: string;
   aufgabe_id: string;
   aufgabe_bezeichnung: string;
   richtung: string;
@@ -154,12 +123,8 @@ export function berechneKollegiumStufe3Daten(
   // N-3 / N-4: Einheitliche zeitanteilige Halbjahres-Anrechnung aktiver Aufgaben (deterministisch, keine Doppelzählung)
   const halbjahresEinsaetze = ermittleHalbjahresAnrechnungen(abzug, zielPlanId);
   const wirksameEinsaetze = halbjahresEinsaetze.map((x) => x.einsatz);
-  const einsaetzeByPerson = new Map<string, typeof halbjahresEinsaetze>();
-  for (const item of halbjahresEinsaetze) {
-    const arr = einsaetzeByPerson.get(item.einsatz.person_id) ?? [];
-    arr.push(item);
-    einsaetzeByPerson.set(item.einsatz.person_id, arr);
-  }
+  const einsaetzeByPerson = gruppiere(halbjahresEinsaetze, (x) => x.einsatz.person_id);
+  const traegerByAufgabe = gruppiere(wirksameEinsaetze, (e) => e.aufgabe_id);
 
   // 1. Belastungsbilanz (Hauptentwurf Abschnitt 4)
   const belastungsbilanz: BelastungsbilanzZeile[] = kollegium
@@ -199,10 +164,7 @@ export function berechneKollegiumStufe3Daten(
         .sort((a, b) => b.anrechnungsstunden_ch - a.anrechnungsstunden_ch || a.bezeichnung.localeCompare(b.bezeichnung, "de"));
 
       return {
-        person_id: z.person_id,
-        kuerzel: z.kuerzel,
-        name: z.name,
-        vorname: z.vorname,
+        ...waehle(z, PERSON_KURZ),
         personalgruppe: z.personalgruppe,
         unterrichtssoll_ch: z.unterrichtssoll_ch,
         unterricht_ist_ch: z.unterricht_ist_ch + z.doppelbesetzung_ch,
@@ -227,36 +189,23 @@ export function berechneKollegiumStufe3Daten(
 
   // 2. Ungenutzte Qualifikationen (Fach-Lehrbefähigungen & Sonder-Qualifikationen)
   const wirksam = ermittleWirksameZuteilungen(abzug, zielPlanId, zuteilungenOverride);
-  const unterrichteteFachStufenByPerson = new Map<string, Set<string>>();
-  for (const w of wirksam) {
-    if (!w.aufgabe.fach_id) continue;
-    const set = unterrichteteFachStufenByPerson.get(w.zuteilung.person_id) ?? new Set<string>();
-    set.add(`${w.aufgabe.fach_id}::${w.aufgabe.stufe ?? ""}`);
-    set.add(`${w.aufgabe.fach_id}::*`);
-    unterrichteteFachStufenByPerson.set(w.zuteilung.person_id, set);
+  const unterrichtet = new Set<string>();
+  for (const { aufgabe: a, zuteilung } of wirksam) {
+    if (!a.fach_id) continue;
+    unterrichtet.add(`${zuteilung.person_id}::${a.fach_id}::${a.stufe ?? ""}`);
+    unterrichtet.add(`${zuteilung.person_id}::${a.fach_id}::*`);
   }
 
   const fachbilanz = berechneFachbilanz(abzug, zielPlanId, zuteilungenOverride);
   const fachBedarfHinweis = new Map<string, string>();
   for (const fb of fachbilanz) {
-    if (fb.unbesetzt_ch > 0 || fb.fachfremd_ch > 0) {
-      const teile: string[] = [];
-      if (fb.unbesetzt_ch > 0) teile.push(`${(fb.unbesetzt_ch / 100).toFixed(1)} Std. unbesetzt`);
-      if (fb.fachfremd_ch > 0) teile.push(`${(fb.fachfremd_ch / 100).toFixed(1)} Std. fachfremd`);
-      fachBedarfHinweis.set(`${fb.fach_id}::${fb.stufe}`, teile.join(", "));
-    }
+    const teile: string[] = [];
+    if (fb.unbesetzt_ch > 0) teile.push(`${(fb.unbesetzt_ch / 100).toFixed(1)} Std. unbesetzt`);
+    if (fb.fachfremd_ch > 0) teile.push(`${(fb.fachfremd_ch / 100).toFixed(1)} Std. fachfremd`);
+    if (teile.length > 0) fachBedarfHinweis.set(`${fb.fach_id}::${fb.stufe}`, teile.join(", "));
   }
 
-  const aufgabenJeQual = new Map<string, string[]>();
-  for (const v of abzug.voraussetzungen) {
-    const arr = aufgabenJeQual.get(v.qualifikation_id) ?? [];
-    arr.push(v.aufgabe_id);
-    aufgabenJeQual.set(v.qualifikation_id, arr);
-  }
-  const traegerCountByAufgabe = new Map<string, number>();
-  for (const e of wirksameEinsaetze) {
-    traegerCountByAufgabe.set(e.aufgabe_id, (traegerCountByAufgabe.get(e.aufgabe_id) ?? 0) + 1);
-  }
+  const voraussetzungenJeQual = gruppiere(abzug.voraussetzungen, (v) => v.qualifikation_id);
 
   // P1-11 & P0-1: Nur aktuellste FORMALE Qualifikationen/Nachweise (ohne Selbstauskunft Klasse 2!)
   const aktuellsteNachweise = ermittleAktuellsteNachweise(
@@ -273,65 +222,49 @@ export function berechneKollegiumStufe3Daten(
 
     const q = qualById.get(pq.qualifikation_id);
     if (!q) continue;
+    const melde = (
+      typ: UngenutzteQualifikationZeile["typ"],
+      fach_kuerzel: string | null,
+      stufe: string | null,
+      hinweis: string | null,
+    ) =>
+      ungenutzte.push({
+        ...waehle(kz, PERSON_KURZ),
+        qualifikation_id: q.qualifikation_id,
+        qualifikation_bezeichnung: q.bezeichnung,
+        qualifikation_art: q.art,
+        typ,
+        fach_kuerzel,
+        stufe,
+        gueltig_bis: pq.gueltig_bis,
+        bedarf_im_haus: hinweis !== null,
+        bedarf_hinweis: hinweis,
+      });
 
     if (q.fach_id) {
       if (q.art !== "Lehrbefähigung" && q.art !== "Unterrichtserlaubnis") continue;
       if (kz.unterrichtssoll_ch <= 0) continue;
-      const unt = unterrichteteFachStufenByPerson.get(pq.person_id);
-      const genutzt = q.stufe
-        ? Boolean(unt?.has(`${q.fach_id}::${q.stufe}`))
-        : Boolean(unt?.has(`${q.fach_id}::*`));
-      if (genutzt) continue;
+      if (unterrichtet.has(`${pq.person_id}::${q.fach_id}::${q.stufe || "*"}`)) continue;
 
       const f = fachById.get(q.fach_id);
       const hinweis = q.stufe
         ? (fachBedarfHinweis.get(`${q.fach_id}::${q.stufe}`) ?? null)
         : (fachBedarfHinweis.get(`${q.fach_id}::Sek I`) ?? fachBedarfHinweis.get(`${q.fach_id}::Sek II`) ?? null);
 
-      ungenutzte.push({
-        person_id: kz.person_id,
-        kuerzel: kz.kuerzel,
-        name: kz.name,
-        vorname: kz.vorname,
-        qualifikation_id: q.qualifikation_id,
-        qualifikation_bezeichnung: q.bezeichnung,
-        qualifikation_art: q.art,
-        typ: "fach",
-        fach_kuerzel: f?.kuerzel ?? null,
-        stufe: q.stufe,
-        gueltig_bis: pq.gueltig_bis,
-        bedarf_im_haus: hinweis !== null,
-        bedarf_hinweis: hinweis,
-      });
+      melde("fach", f?.kuerzel ?? null, q.stufe, hinweis);
     } else {
       // Sonder-Qualifikation (z. B. Gefahrstoffe, Strahlenschutz, Beratung, Erste Hilfe, Rettungsfähigkeit)
-      const passendeAufgIds = aufgabenJeQual.get(q.qualifikation_id) ?? [];
+      const passendeAufgIds = (voraussetzungenJeQual.get(q.qualifikation_id) ?? []).map((v) => v.aufgabe_id);
       const personAufgIds = new Set((einsaetzeByPerson.get(pq.person_id) ?? []).map((e) => e.einsatz.aufgabe_id));
       if (passendeAufgIds.some((aid) => personAufgIds.has(aid))) continue;
 
       const kritischePassende = passendeAufgIds
         .map((aid) => aufgabeById.get(aid))
         .filter((a): a is NonNullable<typeof a> => Boolean(a && a.aktiv !== false))
-        .filter((a) => (traegerCountByAufgabe.get(a.aufgabe_id) ?? 0) <= 1);
+        .filter((a) => (traegerByAufgabe.get(a.aufgabe_id)?.length ?? 0) <= 1);
 
-      ungenutzte.push({
-        person_id: kz.person_id,
-        kuerzel: kz.kuerzel,
-        name: kz.name,
-        vorname: kz.vorname,
-        qualifikation_id: q.qualifikation_id,
-        qualifikation_bezeichnung: q.bezeichnung,
-        qualifikation_art: q.art,
-        typ: "sonderaufgabe",
-        fach_kuerzel: null,
-        stufe: null,
-        gueltig_bis: pq.gueltig_bis,
-        bedarf_im_haus: kritischePassende.length > 0,
-        bedarf_hinweis:
-          kritischePassende.length > 0
-            ? `Reserve für: ${kritischePassende.map((a) => a.bezeichnung).join(", ")}`
-            : null,
-      });
+      const namen = kritischePassende.map((a) => a.bezeichnung).join(", ");
+      melde("sonderaufgabe", null, null, kritischePassende.length > 0 ? `Reserve für: ${namen}` : null);
     }
   }
 
@@ -350,6 +283,8 @@ export function berechneKollegiumStufe3Daten(
       .map((v) => v.aufgabe_id),
   );
   const abgangsvorschau: AufgabenAbgangZeile[] = [];
+  const kuerzelListe = (ids: string[]) =>
+    ids.map((pid) => personById.get(pid)?.kuerzel ?? pid).sort(nachText((k) => k));
 
   for (const kz of kollegium) {
     if (kz.ist_platzhalter) continue;
@@ -363,26 +298,16 @@ export function berechneKollegiumStufe3Daten(
     const aufgabenDetails = av.aufgaben
       .filter((a) => wirksameIds.has(a.aufgabe_id))
       .map((a) => ({
-        aufgabe_id: a.aufgabe_id,
-        bezeichnung: a.bezeichnung,
-        rolle: a.rolle,
-        anrechnung_ch: a.anrechnung_ch,
-        weitere_traeger_kuerzel: a.weitere_traeger
-          .map((pid) => personById.get(pid)?.kuerzel ?? pid)
-          .sort((x, y) => x.localeCompare(y, "de")),
-        reserve_kuerzel: a.qualifizierte_reserve
-          .map((pid) => personById.get(pid)?.kuerzel ?? pid)
-          .sort((x, y) => x.localeCompare(y, "de")),
+        ...waehle(a, ["aufgabe_id", "bezeichnung", "rolle", "anrechnung_ch"]),
+        weitere_traeger_kuerzel: kuerzelListe(a.weitere_traeger),
+        reserve_kuerzel: kuerzelListe(a.qualifizierte_reserve),
         einzelabhaengig_ohne_reserve: a.einzelabhaengig_ohne_reserve,
         hat_besetzungsvorgang: vorgangSet.has(a.aufgabe_id),
       }));
     if (aufgabenDetails.length === 0) continue;
 
     abgangsvorschau.push({
-      person_id: kz.person_id,
-      kuerzel: kz.kuerzel,
-      name: kz.name,
-      vorname: kz.vorname,
+      ...waehle(kz, PERSON_KURZ),
       datum,
       grund: kz.abgang_voraussichtlich ? neutralisiereAbgangGrund(kz.abgang_art) : "Befristung endet",
       sicherheit: kz.abgang_voraussichtlich ? (kz.abgang_sicherheit ?? "angekündigt") : "feststehend",
@@ -407,10 +332,7 @@ export function berechneKollegiumStufe3Daten(
     if (av.datum <= in18Monaten && av.sicherheit !== "rechnerisch") {
       anlaesse.push({
         id: `ga_abg_${av.person_id}`,
-        person_id: av.person_id,
-        kuerzel: av.kuerzel,
-        name: av.name,
-        vorname: av.vorname,
+        ...waehle(av, PERSON_KURZ),
         kategorie: "abgang_uebergabe",
         dringlichkeit: av.einzelabhaengig_ohne_reserve > 0 || av.datum <= in6Monaten ? "hoch" : "mittel",
         titel: `Übergabe klären (${av.aufgaben_anzahl} Aufgabe${av.aufgaben_anzahl === 1 ? "" : "n"})`,
@@ -428,10 +350,7 @@ export function berechneKollegiumStufe3Daten(
     if (bb.aufgaben_ohne_anrechnung >= 3) {
       anlaesse.push({
         id: `ga_bel_${bb.person_id}`,
-        person_id: bb.person_id,
-        kuerzel: bb.kuerzel,
-        name: bb.name,
-        vorname: bb.vorname,
+        ...waehle(bb, PERSON_KURZ),
         kategorie: "aufgabenbuendelung",
         dringlichkeit: "mittel",
         titel: `Hohe Aufgabenbündelung ohne Anrechnung (${bb.aufgaben_ohne_anrechnung} von ${bb.aufgaben_gesamt})`,
@@ -450,10 +369,7 @@ export function berechneKollegiumStufe3Daten(
     if (!p || !a || p.ist_platzhalter) continue;
     anlaesse.push({
       id: `ga_end_${e.einsatz_id}`,
-      person_id: p.person_id,
-      kuerzel: p.kuerzel,
-      name: p.name,
-      vorname: p.vorname,
+      ...waehle(p, PERSON_KURZ),
       kategorie: "wahlamt_befristung",
       dringlichkeit: e.endet_am <= in6Monaten ? "hoch" : "info",
       titel: `Befristeter Einsatz / Wahlamt endet: ${a.bezeichnung}`,
@@ -471,10 +387,7 @@ export function berechneKollegiumStufe3Daten(
     if (!q) continue;
     anlaesse.push({
       id: `ga_nw_${pq.person_id}_${pq.qualifikation_id}_${pq.gueltig_bis}`,
-      person_id: kz.person_id,
-      kuerzel: kz.kuerzel,
-      name: kz.name,
-      vorname: kz.vorname,
+      ...waehle(kz, PERSON_KURZ),
       kategorie: "nachweis_ablauf",
       dringlichkeit: pq.gueltig_bis < heuteIso ? "hoch" : "mittel",
       titel: `Pflichtnachweis ${pq.gueltig_bis < heuteIso ? "abgelaufen" : "läuft bald ab"}: ${q.bezeichnung}`,
@@ -493,10 +406,7 @@ export function berechneKollegiumStufe3Daten(
     if (!kz || kz.ist_platzhalter) continue;
     anlaesse.push({
       id: `ga_rs_${kz.person_id}`,
-      person_id: kz.person_id,
-      kuerzel: kz.kuerzel,
-      name: kz.name,
-      vorname: kz.vorname,
+      ...waehle(kz, PERSON_KURZ),
       kategorie: "ruecksprache_hinweis",
       dringlichkeit: "info",
       titel: `Rücksprache vor neuen Zusatzaufgaben vereinbart`,
@@ -519,24 +429,14 @@ export function berechneKollegiumStufe3Daten(
     for (const w of abzug.wuensche) {
       if (!w.aufgabe_id) continue;
       if (w.verfaellt_am && w.verfaellt_am < heuteIso) continue;
-      if (
-        w.sichtbar_fuer !== "nur Schulleitung" &&
-        w.sichtbar_fuer !== "auch Aufgabenplanung" &&
-        w.sichtbar_fuer !== "auch die eigene Fachschaft" &&
-        w.sichtbar_fuer !== "Aufgabenplanung" &&
-        w.sichtbar_fuer !== "Fachschaft"
-      ) {
-        continue;
-      }
+      if (!istWunschSichtbarFuerSchulleitung(w.sichtbar_fuer)) continue;
       const p = personById.get(w.person_id);
       const a = aufgabeById.get(w.aufgabe_id);
       if (!p || !a || a.aktiv === false) continue;
-      const cnt = traegerCountByAufgabe.get(a.aufgabe_id) ?? 0;
+      const cnt = traegerByAufgabe.get(a.aufgabe_id)?.length ?? 0;
       wunschBedarf.push({
         wunsch_id: w.wunsch_id,
-        person_id: p.person_id,
-        kuerzel: p.kuerzel,
-        name: p.name,
+        ...waehle(p, ["person_id", "kuerzel", "name"]),
         aufgabe_id: a.aufgabe_id,
         aufgabe_bezeichnung: a.bezeichnung,
         richtung: w.richtung,

@@ -6,25 +6,19 @@ import {
   berechneMehrjahresVorschau,
   ladePlanAbzugAusDb,
 } from "@fachwerk/fach";
+import { Kontexthinweis } from "@/components/AppShell";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
-import { AusschreibungPanel } from "./AusschreibungPanel";
+import { nachDringlichkeit } from "./ampel";
 import { FaecherWorkspace } from "./FaecherWorkspace";
-import { MehrjahresVorschauPanel } from "./MehrjahresVorschauPanel";
 
 export const dynamic = "force-dynamic";
 
 export default async function FaecherPage({
   searchParams,
 }: {
-  searchParams: Promise<{
-    plan?: string;
-    variante?: string;
-    fach?: string;
-    tab?: string;
-    szenario?: string;
-  }>;
+  searchParams: Promise<{ [name in "plan" | "variante" | "fach" | "tab" | "szenario"]?: string }>;
 }) {
   await requireSchulleitung();
   const sp = await searchParams;
@@ -50,68 +44,26 @@ export default async function FaecherPage({
   }
 
   const bilanzZeilen = berechneFachbilanz(abzug, ctx.plan.plan_id, ctx.zuteilungenOverride);
-  const prio = { kritisch: 0, hinweis: 1, ok: 2 };
-  const sortedForDefault = [...bilanzZeilen].sort(
-    (a, b) =>
-      prio[a.ampel] - prio[b.ampel] ||
-      b.unbesetzt_ch - a.unbesetzt_ch ||
-      b.fachfremd_ch - a.fachfremd_ch ||
-      a.fach_bezeichnung.localeCompare(b.fach_bezeichnung, "de"),
-  );
   const selectedFachId =
-    (sp.fach && abzug.faecher.some((f) => f.fach_id === sp.fach) ? sp.fach : null) ??
-    sortedForDefault[0]?.fach_id ??
+    abzug.faecher.find((f) => f.fach_id === sp.fach)?.fach_id ??
+    [...bilanzZeilen].sort(nachDringlichkeit)[0]?.fach_id ??
     null;
 
   const fachDetail = selectedFachId
     ? berechneFachDetail(abzug, ctx.plan.plan_id, selectedFachId, ctx.zuteilungenOverride)
     : null;
 
-  const activeTab =
-    sp.tab === "vorschau" || sp.tab === "ausschreibung" ? sp.tab : "bilanz";
+  const activeTab = sp.tab === "vorschau" || sp.tab === "ausschreibung" ? sp.tab : "bilanz";
 
-  let extraTabContent: React.ReactNode = null;
   const vorschauOpt = {
     zuteilungenOverride: ctx.zuteilungenOverride,
     varianteBezeichnung: ctx.variante?.bezeichnung ?? null,
   };
-  if (selectedFachId && activeTab === "vorschau") {
-    const vorschau = berechneMehrjahresVorschau(
-      abzug,
-      ctx.plan.plan_id,
-      selectedFachId,
-      sp.szenario,
-      7,
-      vorschauOpt,
-    );
-    if (vorschau) {
-      extraTabContent = (
-        <MehrjahresVorschauPanel daten={vorschau} planId={ctx.plan.plan_id} varianteId={ctx.varianteId} />
-      );
-    }
-  } else if (selectedFachId && activeTab === "ausschreibung") {
-    const grundlagen = berechneAusschreibungsgrundlagen(
-      abzug,
-      ctx.plan.plan_id,
-      selectedFachId,
-      sp.szenario,
-      3,
-      vorschauOpt,
-    );
-    if (grundlagen) {
-      extraTabContent = (
-        <AusschreibungPanel daten={grundlagen} planId={ctx.plan.plan_id} varianteId={ctx.varianteId} />
-      );
-    }
-  }
+  const eingabe = [abzug, ctx.plan.plan_id, selectedFachId ?? "", sp.szenario] as const;
 
   return (
     <section className="space-y-4">
-      {ctx.kontextHinweis && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          {ctx.kontextHinweis}
-        </div>
-      )}
+      <Kontexthinweis text={ctx.kontextHinweis} />
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Fächer & Vorschau</h1>
@@ -126,7 +78,7 @@ export default async function FaecherPage({
             href={`/varianten?plan=${encodeURIComponent(ctx.plan.plan_id)}${ctx.varianteId ? `&variante=${encodeURIComponent(ctx.varianteId)}` : ""}`}
             className="rounded border border-purple-300 bg-purple-50 px-3 py-1.5 text-xs font-medium text-purple-900 hover:bg-purple-100"
           >
-            Delta-Varianten vergleichen / anlegen →
+            Varianten vergleichen / anlegen →
           </Link>
         )}
       </div>
@@ -138,7 +90,10 @@ export default async function FaecherPage({
         selectedFachId={selectedFachId}
         fachDetail={fachDetail}
         activeTab={activeTab}
-        extraTabContent={extraTabContent}
+        vorschau={activeTab === "vorschau" ? berechneMehrjahresVorschau(...eingabe, 7, vorschauOpt) : null}
+        ausschreibung={
+          activeTab === "ausschreibung" ? berechneAusschreibungsgrundlagen(...eingabe, 3, vorschauOpt) : null
+        }
       />
     </section>
   );

@@ -223,10 +223,6 @@ export function lookupLehrbefaehigung(katalogId: number): AsdKatalogEintrag | un
   return lehrbefMap.get(katalogId);
 }
 
-export function lookupLehramt(katalogId: number): LehramtEintrag | undefined {
-  return lehramtMap.get(katalogId);
-}
-
 /**
  * Ermittelt aus der amtlichen Lehramt-Katalog-ID die gesichert abgedeckten Sekundarstufen.
  * Unbekannte, fehlende oder nicht-gymnasiale Lehrämter erhalten KEINE automatische Sek-II-Freigabe,
@@ -277,55 +273,37 @@ export type KapazitaetZielfeld =
   | "mehrleistung"
   | "pruefliste";
 
+/** Zielfeld, Prüflisten-Hinweis und zugehörige Schlüssel; alle übrigen Schlüssel gehen in die Prüfliste. */
+const LEISTUNGSSCHLUESSEL: Record<
+  "mehrleistung" | "minderleistung",
+  ReadonlyArray<readonly [KapazitaetZielfeld, boolean, readonly string[]]>
+> = {
+  mehrleistung: [
+    ["mehrleistung", false, ["100", "110", "170"]],
+    ["umfang_add", false, ["150"]],
+    ["pruefliste", true, ["160", "165"]],
+  ],
+  minderleistung: [
+    ["ermaessigung", false, ["200", "210", "220"]],
+    ["abwesenheit", false, ["230", "250", "255", "290"]],
+    ["abwesenheit", true, ["240", "260"]],
+    ["ermaessigung", true, ["270", "275", "300", "370", "380"]],
+    ["umfang_sub", false, ["350"]],
+    ["pruefliste", true, ["280", "360", "365"]],
+  ],
+};
+
 /** Verbindliche Zuordnung aller Mehr- und Minderleistungs-Schlüssel (100–380) gemäß svws-import-export.md. */
 export function mapMehrMinderleistung(
   katalog: "mehrleistung" | "minderleistung",
   schluesselRaw: string | null,
 ): { ziel: KapazitaetZielfeld; prueflisteHinweis: boolean } {
   const code = (schluesselRaw ?? "").trim();
-  if (katalog === "mehrleistung") {
-    switch (code) {
-      case "100":
-      case "110":
-      case "170":
-        return { ziel: "mehrleistung", prueflisteHinweis: false };
-      case "150":
-        return { ziel: "umfang_add", prueflisteHinweis: false };
-      case "160":
-      case "165":
-        return { ziel: "pruefliste", prueflisteHinweis: true };
-      default:
-        return { ziel: "pruefliste", prueflisteHinweis: true };
-    }
-  }
-  switch (code) {
-    case "200":
-    case "210":
-    case "220":
-      return { ziel: "ermaessigung", prueflisteHinweis: false };
-    case "230":
-    case "250":
-    case "255":
-    case "290":
-      return { ziel: "abwesenheit", prueflisteHinweis: false };
-    case "240":
-    case "260":
-      return { ziel: "abwesenheit", prueflisteHinweis: true };
-    case "270":
-    case "275":
-    case "300":
-    case "370":
-    case "380":
-      return { ziel: "ermaessigung", prueflisteHinweis: true };
-    case "350":
-      return { ziel: "umfang_sub", prueflisteHinweis: false };
-    case "280":
-    case "360":
-    case "365":
-      return { ziel: "pruefliste", prueflisteHinweis: true };
-    default:
-      return { ziel: "pruefliste", prueflisteHinweis: true };
-  }
+  const [ziel, prueflisteHinweis] = LEISTUNGSSCHLUESSEL[katalog].find(([, , codes]) => codes.includes(code)) ?? [
+    "pruefliste",
+    true,
+  ];
+  return { ziel, prueflisteHinweis };
 }
 
 export function mapEinsatzstatus(

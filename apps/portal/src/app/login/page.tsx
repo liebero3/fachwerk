@@ -17,10 +17,7 @@ export default async function PortalLoginPage() {
   const cfg = await ladeOderInitialisierePortalConfig(db);
   const demoAktiv = istDemoLoginErlaubt(db);
   const demoPersonen = demoAktiv ? listeDemoPersonen(db) : [];
-  const oidcProviders = getConfiguredOidcProviders().map((p) => ({
-    providerId: p.providerId,
-    label: p.label,
-  }));
+  const oidcProviders = getConfiguredOidcProviders().map(({ providerId, label }) => ({ providerId, label }));
 
   return (
     <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center px-4 py-10">

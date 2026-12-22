@@ -1,11 +1,14 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { sendeJson } from "@/lib/api-client";
 import { authClient } from "@/lib/auth-client";
+import { useDialog } from "@/lib/dialog";
+import { darfVerwerfen } from "@/lib/ungespeichert";
 
-export interface ShellPlanOption {
+interface ShellPlanOption {
   plan_id: string;
   halbjahr: string;
   art: string;
@@ -13,11 +16,21 @@ export interface ShellPlanOption {
   bezeichnung: string;
 }
 
-export interface ShellVarianteOption {
+interface ShellVarianteOption {
   plan_id: string;
-  basis_plan_id: string;
+  basis_plan_id: string | null;
   halbjahr: string;
   bezeichnung: string;
+}
+
+interface ShellProps {
+  schuleName: string;
+  uebungsdatenAktiv: boolean;
+  userName: string;
+  userRole?: string;
+  plaene: ShellPlanOption[];
+  varianten: ShellVarianteOption[];
+  aktiverPlanId: string | null;
 }
 
 interface SearchHit {
@@ -26,6 +39,29 @@ interface SearchHit {
   untertitel: string;
   href: string;
 }
+
+const TREFFER_TEXT = { person: "Person", fach: "Fach", aufgabe: "Aufgabe", lerngruppe: "Lerngruppe" };
+
+const PLANART: Record<string, { text: string; farbe: string }> = {
+  gültig: { text: "Gültig", farbe: "bg-emerald-100 text-emerald-900" },
+  Planung: { text: "Planung", farbe: "bg-blue-100 text-blue-900" },
+};
+const ABGESCHLOSSEN = { text: "Abgeschlossen", farbe: "bg-slate-200 text-slate-800" };
+
+const NAV_SEKRETARIAT = [
+  ["/sekretariat", "Sekretariat"],
+  ["/system", "System (2FA)"],
+] as const;
+const NAV_SCHULLEITUNG = [
+  ["/", "Lagebild"],
+  ["/uv", "Unterrichtsverteilung"],
+  ["/faecher", "Fächer & Vorschau"],
+  ["/aufgaben", "Aufgaben & GVP"],
+  ["/kollegium", "Kollegium"],
+  ["/sekretariat", "Sekretariat"],
+  ["/import", "SVWS-Import"],
+  ["/system", "System"],
+] as const;
 
 function schuljahrOf(halbjahr: string): string {
   return halbjahr.replace(/-[12]$/, "");
@@ -41,19 +77,11 @@ function AppShellHeader({
   schuleName,
   uebungsdatenAktiv,
   userName,
-  userRole,
+  userRole = "schulleitung",
   plaene,
   varianten,
   aktiverPlanId,
-}: {
-  schuleName: string;
-  uebungsdatenAktiv: boolean;
-  userName: string;
-  userRole: string;
-  plaene: ShellPlanOption[];
-  varianten: ShellVarianteOption[];
-  aktiverPlanId: string | null;
-}) {
+}: ShellProps) {
   const istSekretariat = userRole === "sekretariat";
   const pathname = usePathname();
   const router = useRouter();
@@ -77,29 +105,35 @@ function AppShellHeader({
 
   // Schuljahre gruppieren
   const schuljahre = useMemo(() => {
-    const map = new Map<string, { hj1?: ShellPlanOption; hj2?: ShellPlanOption; fallback?: ShellPlanOption }>();
+    const map = new Map<string, { schuljahr: string } & Partial<Record<"1" | "2" | "fallback", ShellPlanOption>>>();
     for (const p of plaene) {
-      const sj = schuljahrOf(p.halbjahr);
-      const entry = map.get(sj) ?? {};
-      const hj = hjOf(p.halbjahr);
-      if (hj === "1") entry.hj1 = p;
-      else if (hj === "2") entry.hj2 = p;
-      else entry.fallback = p;
-      map.set(sj, entry);
+      const schuljahr = schuljahrOf(p.halbjahr);
+      map.set(schuljahr, { schuljahr, ...map.get(schuljahr), [hjOf(p.halbjahr) ?? "fallback"]: p });
     }
-    return [...map.entries()].map(([sj, v]) => ({ schuljahr: sj, ...v }));
+    return [...map.values()];
   }, [plaene]);
 
   const activeSj = activeMeta ? schuljahrOf(activeMeta.halbjahr) : "";
   const activeHj = activeMeta ? hjOf(activeMeta.halbjahr) : null;
   const activeSjGroup = schuljahre.find((s) => s.schuljahr === activeSj);
 
+  /** Gewählter Planstand und gewählte Variante als URL-Parameter. */
+  const kontextParams = useCallback(() => {
+    const params = new URLSearchParams();
+    if (effectivePlanId) params.set("plan", effectivePlanId);
+    if (activeVariante) params.set("variante", activeVariante.plan_id);
+    return params;
+  }, [effectivePlanId, activeVariante]);
+
   // Globale Schnellsuche (Strg+K)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [gewaehlt, setGewaehlt] = useState(0);
+  const trefferRefs = useRef<Array<HTMLAnchorElement | null>>([]);
+  const suchdialog = useDialog(searchOpen, () => setSearchOpen(false));
 
   useEffect(() => {
     if (istSekretariat) return;
@@ -107,8 +141,6 @@ function AppShellHeader({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
-      } else if (e.key === "Escape") {
-        setSearchOpen(false);
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -116,109 +148,113 @@ function AppShellHeader({
   }, [istSekretariat]);
 
   useEffect(() => {
-    if (searchOpen) {
-      setTimeout(() => searchInputRef.current?.focus(), 20);
-    } else {
-      setSearchQuery("");
-      setSearchHits([]);
-    }
+    if (searchOpen) return;
+    setSearchQuery("");
+    setSearchHits([]);
   }, [searchOpen]);
 
   useEffect(() => {
     if (!searchOpen) return;
     const q = searchQuery.trim();
+    setSearchError(null);
     if (!q) {
       setSearchHits([]);
+      setSearchLoading(false);
       return;
     }
+    setSearchLoading(true);
     const ctrl = new AbortController();
     const timer = setTimeout(async () => {
-      setSearchLoading(true);
-      try {
-        const params = new URLSearchParams({ q });
-        if (effectivePlanId) params.set("plan", effectivePlanId);
-        if (activeVariante) params.set("variante", activeVariante.plan_id);
-        const res = await fetch(`/api/suche?${params.toString()}`, { signal: ctrl.signal });
-        if (res.ok) {
-          const data = (await res.json()) as { treffer?: SearchHit[] };
-          setSearchHits(data.treffer ?? []);
-        }
-      } catch {
-        // abgebrochen
-      } finally {
-        setSearchLoading(false);
-      }
+      const params = kontextParams();
+      params.set("q", q);
+      const r = await sendeJson<{ treffer?: SearchHit[] }>(`/api/suche?${params}`, null, {
+        method: "GET",
+        signal: ctrl.signal,
+        fallback: "Die Suche ist fehlgeschlagen.",
+      });
+      // Eine abgelöste Anfrage darf die Anzeige der neueren nicht verändern
+      if (ctrl.signal.aborted) return;
+      setSearchHits(r.data.treffer ?? []);
+      setSearchError(r.ok ? null : r.error);
+      setGewaehlt(0);
+      setSearchLoading(false);
     }, 150);
     return () => {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [searchOpen, searchQuery, effectivePlanId, activeVariante]);
+  }, [searchOpen, searchQuery, kontextParams]);
+
+  /** Pfeiltasten wählen einen Treffer, Enter öffnet ihn; der Fokus bleibt im Suchfeld. */
+  function handleSuchtaste(e: React.KeyboardEvent) {
+    const richtung = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (suchhinweis || (!richtung && e.key !== "Enter")) return;
+    e.preventDefault();
+    if (!richtung) {
+      trefferRefs.current[gewaehlt]?.click();
+      return;
+    }
+    const neu = (gewaehlt + richtung + searchHits.length) % searchHits.length;
+    setGewaehlt(neu);
+    trefferRefs.current[neu]?.scrollIntoView({ block: "nearest" });
+  }
 
   function withContext(href: string) {
-    const params = new URLSearchParams();
-    if (effectivePlanId) params.set("plan", effectivePlanId);
-    if (activeVariante) params.set("variante", activeVariante.plan_id);
-    const qs = params.toString();
+    const qs = kontextParams().toString();
     return qs ? `${href}?${qs}` : href;
   }
 
   function navigateWithPlan(nextPlanId: string, nextVarianteId?: string) {
+    if (!darfVerwerfen()) return;
     const params = new URLSearchParams(searchParams.toString());
-    if (nextPlanId) params.set("plan", nextPlanId);
-    else params.delete("plan");
-    if (nextVarianteId) params.set("variante", nextVarianteId);
-    else params.delete("variante");
+    for (const [name, wert] of [["plan", nextPlanId], ["variante", nextVarianteId]] as const) {
+      if (wert) params.set(name, wert);
+      else params.delete(name);
+    }
     const qs = params.toString();
     router.push(qs ? `${pathname}?${qs}` : pathname);
   }
 
   function handleSchuljahrChange(sj: string) {
     const grp = schuljahre.find((s) => s.schuljahr === sj);
-    if (!grp) return;
-    const target =
-      (activeHj === "2" ? grp.hj2 : grp.hj1) ?? grp.hj1 ?? grp.hj2 ?? grp.fallback;
-    if (target) {
-      navigateWithPlan(target.plan_id);
-    }
+    const target = grp?.[activeHj ?? "1"] ?? grp?.["1"] ?? grp?.["2"] ?? grp?.fallback;
+    if (target) navigateWithPlan(target.plan_id);
   }
 
   function handleHjSwitch(hj: "1" | "2") {
-    if (!activeSjGroup) return;
-    const target = hj === "1" ? activeSjGroup.hj1 : activeSjGroup.hj2;
-    if (target && target.plan_id !== effectivePlanId) {
-      navigateWithPlan(target.plan_id);
-    }
-  }
-
-  function handleVarianteChange(val: string) {
-    navigateWithPlan(effectivePlanId, val || undefined);
+    const target = activeSjGroup?.[hj];
+    if (target && target.plan_id !== effectivePlanId) navigateWithPlan(target.plan_id);
   }
 
   async function handleSignOut() {
+    if (!darfVerwerfen()) return;
     await authClient.signOut();
     router.push("/login");
     router.refresh();
   }
 
-  const nav = istSekretariat
-    ? [
-        { href: "/sekretariat", label: "Sekretariat", match: (p: string) => p.startsWith("/sekretariat") },
-        { href: "/system", label: "System (2FA)", match: (p: string) => p.startsWith("/system") },
-      ]
-    : [
-        { href: "/", label: "Lagebild", match: (p: string) => p === "/" },
-        { href: "/uv", label: "Unterrichtsverteilung", match: (p: string) => p.startsWith("/uv") },
-        { href: "/faecher", label: "Fächer & Vorschau", match: (p: string) => p.startsWith("/faecher") },
-        { href: "/aufgaben", label: "Aufgaben & GVP", match: (p: string) => p.startsWith("/aufgaben") },
-        { href: "/kollegium", label: "Kollegium", match: (p: string) => p.startsWith("/kollegium") },
-        { href: "/sekretariat", label: "Sekretariat", match: (p: string) => p.startsWith("/sekretariat") },
-        { href: "/import", label: "SVWS-Import", match: (p: string) => p.startsWith("/import") },
-        { href: "/system", label: "System", match: (p: string) => p.startsWith("/system") },
-      ];
+  const variantenHref =
+    `/varianten?plan=${encodeURIComponent(effectivePlanId)}` +
+    (activeVariante ? `&variante=${encodeURIComponent(activeVariante.plan_id)}` : "");
+  const planart = PLANART[activeMeta?.art ?? ""] ?? ABGESCHLOSSEN;
+  const suchhinweis = !searchQuery.trim()
+    ? "Tippen Sie ein Kürzel (z. B. HOF), einen Namen oder ein Fach (z. B. Chemie)."
+    : searchLoading && searchHits.length === 0
+      ? "Suche läuft…"
+      : searchError ?? (searchHits.length === 0
+        ? "Keine Treffer."
+        : null);
+
+  const aufVarianten = pathname.startsWith("/varianten");
 
   return (
     <div className="no-print">
+      <a
+        href="#inhalt"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-2 focus:z-50 focus:rounded focus:bg-slate-900 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
+      >
+        Zum Inhalt springen
+      </a>
       {uebungsdatenAktiv && (
         <div
           role="status"
@@ -235,19 +271,18 @@ function AppShellHeader({
               Fachwerk
             </Link>
             <nav aria-label="Hauptnavigation" className="flex flex-wrap items-center gap-1">
-              {nav.map((item) => {
-                const active = item.match(pathname);
+              {(istSekretariat ? NAV_SEKRETARIAT : NAV_SCHULLEITUNG).map(([href, label]) => {
+                const aktiv = href === "/" ? pathname === "/" : pathname.startsWith(href);
                 return (
                   <Link
-                    key={item.href}
-                    href={withContext(item.href)}
+                    key={href}
+                    href={withContext(href)}
+                    aria-current={aktiv ? "page" : undefined}
                     className={`rounded px-2.5 py-1.5 text-sm font-medium ${
-                      active
-                        ? "bg-slate-900 text-white"
-                        : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                      aktiv ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"
                     }`}
                   >
-                    {item.label}
+                    {label}
                   </Link>
                 );
               })}
@@ -266,7 +301,7 @@ function AppShellHeader({
                     id="sj-select"
                     value={activeSj}
                     onChange={(e) => handleSchuljahrChange(e.target.value)}
-                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-semibold text-slate-900"
+                    className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900"
                   >
                     {schuljahre.map((s) => (
                       <option key={s.schuljahr} value={s.schuljahr}>
@@ -275,73 +310,63 @@ function AppShellHeader({
                     ))}
                   </select>
                   <div className="inline-flex rounded border border-slate-300 bg-white p-0.5 text-xs" role="group" aria-label="Halbjahr">
-                    <button
-                      type="button"
-                      disabled={!activeSjGroup?.hj1}
-                      onClick={() => handleHjSwitch("1")}
-                      className={`rounded px-1.5 py-0.5 font-medium ${
-                        activeHj === "1"
-                          ? "bg-slate-900 text-white"
-                          : "text-slate-700 hover:bg-slate-100 disabled:text-slate-300"
-                      }`}
-                    >
-                      1. HJ
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!activeSjGroup?.hj2}
-                      onClick={() => handleHjSwitch("2")}
-                      className={`rounded px-1.5 py-0.5 font-medium ${
-                        activeHj === "2"
-                          ? "bg-slate-900 text-white"
-                          : "text-slate-700 hover:bg-slate-100 disabled:text-slate-300"
-                      }`}
-                    >
-                      2. HJ
-                    </button>
+                    {(["1", "2"] as const).map((hj) => (
+                      <button
+                        key={hj}
+                        type="button"
+                        aria-pressed={activeHj === hj}
+                        disabled={!activeSjGroup?.[hj]}
+                        onClick={() => handleHjSwitch(hj)}
+                        className={`rounded px-2 py-1 font-medium ${
+                          activeHj === hj
+                            ? "bg-slate-900 text-white"
+                            : "text-slate-700 hover:bg-slate-100 disabled:text-slate-300"
+                        }`}
+                      >
+                        {hj}. HJ
+                      </button>
+                    ))}
                   </div>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
-                      activeMeta.art === "gültig"
-                        ? "bg-emerald-100 text-emerald-900"
-                        : activeMeta.art === "Planung"
-                          ? "bg-blue-100 text-blue-900"
-                          : "bg-slate-200 text-slate-800"
-                    }`}
-                  >
-                    {activeMeta.art === "gültig"
-                      ? "Gültig"
-                      : activeMeta.art === "Planung"
-                        ? "Planung"
-                        : "Abgeschlossen"}
+                  <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${planart.farbe}`}>
+                    {planart.text}
                   </span>
                 </div>
 
                 {/* Wähler 2: Stand (Hauptplan vs. Variante, nur bei Planung und Schulleitung) */}
-                {!istSekretariat && activeMeta.art === "Planung" && (
+                {!istSekretariat && (activeMeta.art === "Planung" || aufVarianten) && (
                   <div className="flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1">
-                    <label htmlFor="stand-select" className="text-[11px] font-medium text-slate-500">
-                      Stand:
-                    </label>
-                    <select
-                      id="stand-select"
-                      value={activeVariante?.plan_id ?? ""}
-                      onChange={(e) => handleVarianteChange(e.target.value)}
-                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-medium text-slate-900"
-                    >
-                      <option value="">Hauptplan</option>
-                      {planVarianten.map((v) => (
-                        <option key={v.plan_id} value={v.plan_id}>
-                          Variante: {v.bezeichnung}
-                        </option>
-                      ))}
-                    </select>
+                    {activeMeta.art === "Planung" && (
+                      <>
+                        <label htmlFor="stand-select" className="text-[11px] font-medium text-slate-500">
+                          Stand:
+                        </label>
+                        <select
+                          id="stand-select"
+                          value={activeVariante?.plan_id ?? ""}
+                          onChange={(e) => navigateWithPlan(effectivePlanId, e.target.value)}
+                          title={activeVariante ? `Variante: ${activeVariante.bezeichnung}` : "Hauptplan"}
+                          className="max-w-44 truncate rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900"
+                        >
+                          <option value="">Hauptplan</option>
+                          {planVarianten.map((v) => (
+                            <option key={v.plan_id} value={v.plan_id}>
+                              Variante: {v.bezeichnung}
+                            </option>
+                          ))}
+                        </select>
+                      </>
+                    )}
                     <Link
-                      href={`/varianten?plan=${encodeURIComponent(effectivePlanId)}${activeVariante ? `&variante=${encodeURIComponent(activeVariante.plan_id)}` : ""}`}
-                      className="rounded border border-purple-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-purple-900 hover:bg-purple-50"
+                      href={variantenHref}
+                      aria-current={aufVarianten ? "page" : undefined}
+                      className={`rounded border px-2 py-1 text-xs font-medium ${
+                        aufVarianten
+                          ? "border-purple-800 bg-purple-800 text-white"
+                          : "border-purple-200 bg-white text-purple-900 hover:bg-purple-50"
+                      }`}
                       title="Varianten anlegen oder vergleichen"
                     >
-                      ±
+                      Varianten
                     </Link>
                   </div>
                 )}
@@ -389,14 +414,14 @@ function AppShellHeader({
               </div>
               <div className="flex items-center gap-2">
                 <Link
-                  href={`/varianten?plan=${encodeURIComponent(effectivePlanId)}&variante=${encodeURIComponent(activeVariante.plan_id)}`}
+                  href={variantenHref}
                   className="rounded bg-purple-800 px-2.5 py-1 font-medium text-white hover:bg-purple-900"
                 >
                   Mit Hauptplan vergleichen & übernehmen
                 </Link>
                 <button
                   type="button"
-                  onClick={() => handleVarianteChange("")}
+                  onClick={() => navigateWithPlan(effectivePlanId)}
                   className="rounded border border-purple-300 bg-white px-2.5 py-1 font-medium text-purple-900 hover:bg-purple-100"
                 >
                   Zurück zum Hauptplan
@@ -424,59 +449,71 @@ function AppShellHeader({
           onClick={() => setSearchOpen(false)}
         >
           <div
+            ref={(el) => {
+              suchdialog.current = el;
+            }}
             role="dialog"
             aria-modal="true"
-            aria-label="Globale Schnellsuche"
+            aria-label="Schnellsuche"
             className="w-full max-w-lg rounded-lg border border-slate-200 bg-white shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center border-b border-slate-200 px-3 py-2.5">
               <input
-                ref={searchInputRef}
+                data-autofokus
                 type="search"
+                role="combobox"
+                aria-label="Kürzel, Name, Fach oder Aufgabe suchen"
+                aria-expanded={!suchhinweis}
+                aria-controls="suchtreffer"
+                aria-activedescendant={suchhinweis ? undefined : `suchtreffer-${gewaehlt}`}
+                onKeyDown={handleSuchtaste}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Kürzel, Name oder Fach suchen…"
+                placeholder="Kürzel, Name, Fach oder Aufgabe suchen…"
                 className="w-full bg-transparent text-sm text-slate-900 outline-none"
               />
               <button
                 type="button"
                 onClick={() => setSearchOpen(false)}
-                className="ml-2 rounded border border-slate-200 px-1.5 py-0.5 text-xs text-slate-500 hover:bg-slate-100"
+                className="ml-2 rounded border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
               >
-                Esc
+                Schließen
               </button>
             </div>
             <div className="max-h-80 overflow-y-auto p-2">
-              {!searchQuery.trim() ? (
-                <p className="px-2 py-4 text-center text-xs text-slate-500">
-                  Tippen Sie ein Kürzel (z. B. HOF), einen Namen oder ein Fach (z. B. Chemie).
+              {suchhinweis ? (
+                <p
+                  role={searchError ? "alert" : "status"}
+                  className={`px-2 py-4 text-center text-xs ${searchError ? "text-red-900" : "text-slate-600"}`}
+                >
+                  {suchhinweis}
                 </p>
-              ) : searchLoading ? (
-                <p className="px-2 py-4 text-center text-xs text-slate-500">Suche läuft…</p>
-              ) : searchHits.length === 0 ? (
-                <p className="px-2 py-4 text-center text-xs text-slate-500">Keine Treffer.</p>
               ) : (
-                <ul className="divide-y divide-slate-100">
+                <ul id="suchtreffer" role="listbox" aria-label="Treffer" className="divide-y divide-slate-100">
                   {searchHits.map((hit, idx) => (
-                    <li key={`${hit.typ}-${idx}`}>
+                    <li key={`${hit.typ}-${idx}`} role="presentation">
                       <Link
+                        ref={(el) => {
+                          trefferRefs.current[idx] = el;
+                        }}
+                        id={`suchtreffer-${idx}`}
+                        role="option"
+                        aria-selected={idx === gewaehlt}
+                        tabIndex={-1}
                         href={hit.href}
                         onClick={() => setSearchOpen(false)}
-                        className="flex items-center justify-between rounded px-2.5 py-2 text-sm hover:bg-slate-100"
+                        onMouseMove={() => setGewaehlt(idx)}
+                        className={`flex items-center justify-between rounded px-2.5 py-2 text-sm ${
+                          idx === gewaehlt ? "bg-blue-100" : ""
+                        }`}
                       >
                         <div>
                           <div className="font-medium text-slate-900">{hit.titel}</div>
-                          <div className="text-xs text-slate-500">{hit.untertitel}</div>
+                          <div className="text-xs text-slate-600">{hit.untertitel}</div>
                         </div>
                         <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
-                          {hit.typ === "person"
-                            ? "Person"
-                            : hit.typ === "fach"
-                              ? "Fach"
-                              : hit.typ === "aufgabe"
-                                ? "Aufgabe"
-                                : "Lerngruppe"}
+                          {TREFFER_TEXT[hit.typ]}
                         </span>
                       </Link>
                     </li>
@@ -484,6 +521,11 @@ function AppShellHeader({
                 </ul>
               )}
             </div>
+            {!suchhinweis && (
+              <p className="border-t border-slate-200 px-3 py-1.5 text-[11px] text-slate-600">
+                ↑ ↓ wählen · Enter öffnen · Esc schließen
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -491,39 +533,23 @@ function AppShellHeader({
   );
 }
 
-export function AppShell({
-  schuleName,
-  uebungsdatenAktiv,
-  userName,
-  userRole = "schulleitung",
-  plaene,
-  varianten,
-  aktiverPlanId,
-  children,
-}: {
-  schuleName: string;
-  uebungsdatenAktiv: boolean;
-  userName: string;
-  userRole?: string;
-  plaene: ShellPlanOption[];
-  varianten: ShellVarianteOption[];
-  aktiverPlanId: string | null;
-  children: React.ReactNode;
-}) {
+/** Hinweis, wenn der angefragte Planstand oder die Variante nicht wie gewünscht geöffnet werden konnte. */
+export function Kontexthinweis({ text }: { text: string | null }) {
+  if (!text) return null;
+  return (
+    <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+      {text}
+    </div>
+  );
+}
+
+export function AppShell({ children, ...kopf }: ShellProps & { children: React.ReactNode }) {
   return (
     <div className="min-h-screen flex flex-col">
       <Suspense fallback={<div className="h-14 border-b border-slate-200 bg-white no-print" />}>
-        <AppShellHeader
-          schuleName={schuleName}
-          uebungsdatenAktiv={uebungsdatenAktiv}
-          userName={userName}
-          userRole={userRole}
-          plaene={plaene}
-          varianten={varianten}
-          aktiverPlanId={aktiverPlanId}
-        />
+        <AppShellHeader {...kopf} />
       </Suspense>
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6">{children}</main>
+      <main id="inhalt" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 outline-none">{children}</main>
     </div>
   );
 }

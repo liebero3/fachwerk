@@ -2,14 +2,17 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import type { UvWorkspaceDaten } from "@fachwerk/fach";
+import { Rueckmeldung } from "@/components/Rueckmeldung";
+import { useUngespeichert } from "@/lib/ungespeichert";
 import { Schritt1Ausgangslage } from "./Schritt1Ausgangslage";
 import { Schritt2Vorbelegung } from "./Schritt2Vorbelegung";
 import { Schritt3Vorlagen, Schritt4Ruecklaeufe } from "./Schritt3Und4Vorlagen";
-import { Schritt5Abgleich, type AbgleichSicht } from "./Schritt5Abgleich";
+import { ABGLEICH_SICHTEN, Schritt5Abgleich } from "./Schritt5Abgleich";
 import { Schritt6AbschlussExport } from "./Schritt6AbschlussExport";
 import { LerngruppenSchublade, UvPersonenSchublade } from "./UvSchubladen";
+import { Knopf, useAktion, UvProvider, type Melde, type UvEntwuerfe } from "./uv-bausteine";
 
 const SCHRITTE = [
   { nr: 1, titel: "Ausgangslage" },
@@ -20,74 +23,145 @@ const SCHRITTE = [
   { nr: 6, titel: "Abschluss & Export" },
 ] as const;
 
+const FORMULARE = {
+  sicherung: {
+    titel: () => "Sicherungspunkt mit Namen (Kopie der Datenbank):",
+    minLength: 2,
+    placeholder: "z. B. vor Gespräch mit Fachschaft Mathematik",
+    knopf: "Jetzt sichern",
+    rahmen: "border-slate-300 bg-slate-50",
+    text: "text-slate-800",
+    feld: "flex-1 min-w-60 rounded border border-slate-300 bg-white px-2.5 py-1",
+    flaeche: "bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800",
+  },
+  variante: {
+    titel: () => "Neue Variante ab dem aktuellen Stand:",
+    minLength: 2,
+    placeholder: "z. B. Entlastung Chemie / Variante B",
+    knopf: "Variante anlegen & öffnen",
+    rahmen: "border-purple-300 bg-purple-50",
+    text: "text-purple-950",
+    feld: "flex-1 min-w-60 rounded border border-purple-300 bg-white px-2.5 py-1",
+    flaeche: "bg-purple-800 px-3 py-1 font-semibold text-white hover:bg-purple-900",
+  },
+  jahr: {
+    titel: (halbjahr: string) => `Neues Planungs-Jahrespaar (1. & 2. HJ) aus ${halbjahr} ableiten:`,
+    minLength: undefined,
+    placeholder: "z. B. 2028/29",
+    knopf: "Anlegen",
+    rahmen: "border-blue-300 bg-blue-50",
+    text: "text-blue-950",
+    feld: "w-32 rounded border border-blue-300 bg-white px-2.5 py-1 font-mono",
+    flaeche: "bg-blue-800 px-3 py-1 font-semibold text-white hover:bg-blue-900",
+  },
+};
+
+/** Aufklappbares Formular mit einem Textfeld; die Eingabe bleibt erhalten, bis `onSenden` Erfolg meldet. */
+function Kurzformular({
+  art,
+  offen,
+  halbjahr,
+  busy,
+  onSenden,
+}: {
+  art: keyof typeof FORMULARE;
+  offen: boolean;
+  halbjahr: string;
+  busy: boolean;
+  onSenden: (eingabe: string) => Promise<boolean>;
+}) {
+  const [eingabe, setEingabe] = useState("");
+  if (!offen) return null;
+  const f = FORMULARE[art];
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (eingabe.trim() && (await onSenden(eingabe.trim()))) setEingabe("");
+      }}
+      className={`flex flex-wrap items-center gap-2 rounded-lg border ${f.rahmen} p-3 text-xs`}
+    >
+      <span className={`font-semibold ${f.text}`}>{f.titel(halbjahr)}</span>
+      <input
+        type="text"
+        required
+        minLength={f.minLength}
+        value={eingabe}
+        onChange={(e) => setEingabe(e.target.value)}
+        aria-label={f.titel(halbjahr)}
+        placeholder={f.placeholder}
+        className={f.feld}
+      />
+      <button type="submit" disabled={busy} className={`rounded ${f.flaeche}`}>
+        {f.knopf}
+      </button>
+    </form>
+  );
+}
+
 export function UvWorkspaceClient({
   ws,
   alleFaecher,
   varianteId,
-  initialSchritt,
-  initialSicht,
-  initialFachId,
-  initialLgId,
   planungsPlaene,
 }: {
   ws: UvWorkspaceDaten;
   alleFaecher: Array<{ fach_id: string; kuerzel: string; bezeichnung: string }>;
   varianteId: string | null;
-  initialSchritt: number;
-  initialSicht: AbgleichSicht;
-  initialFachId: string;
-  initialLgId: string | null;
-  planungsPlaene: Array<{ plan_id: string; halbjahr: string; bezeichnung: string }>;
+  planungsPlaene: Array<{ plan_id: string; halbjahr: string }>;
 }) {
   const router = useRouter();
-  const [schritt, setSchritt] = useState<number>(initialSchritt);
-  const [sicht, setSicht] = useState<AbgleichSicht>(initialSicht);
-  const [selectedFachId, setSelectedFachId] = useState<string>(initialFachId);
+  const adresse = useSearchParams();
 
-  // Schubladen-Zustand inkl. Rückweg Person -> Lerngruppe -> Person
-  const [openLgId, setOpenLgId] = useState<string | null>(initialLgId);
-  const [openPersonId, setOpenPersonId] = useState<string | null>(null);
-  const [rueckwegPersonId, setRueckwegPersonId] = useState<string | null>(null);
+  // Schritt, Sicht und Fach stehen in der Adresse: Neuladen, Lesezeichen und „Zurück“ führen an dieselbe Stelle
+  const schrittNr = Number(adresse.get("schritt"));
+  const schritt = SCHRITTE.some((s) => s.nr === schrittNr) ? schrittNr : adresse.has("lg") || ws.ist_planung ? 5 : 1;
+  const sicht = ABGLEICH_SICHTEN.find((s) => s === adresse.get("sicht")) ?? "konflikte";
+  const fachId =
+    ws.faecher.find((f) => f.fach_id === adresse.get("fach"))?.fach_id ?? ws.faecher[0]?.fach_id ?? "";
 
-  // Aktionsleiste: Toast, Benannter Sicherungspunkt, Variante anlegen, neues Planungsjahr
-  const [toast, setToast] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [busyGlobal, setBusyGlobal] = useState(false);
-  const [showSicherung, setShowSicherung] = useState(false);
-  const [sicherungName, setSicherungName] = useState("");
-  const [showVariante, setShowVariante] = useState(false);
-  const [varianteName, setVarianteName] = useState("");
-  const [showNeuesJahr, setShowNeuesJahr] = useState(false);
-  const [neuesSchuljahr, setNeuesSchuljahr] = useState("");
-
-  const kannSchreiben = ws.ist_planung && !ws.ist_variante;
-
-  const showToast = useCallback((msg: string) => {
-    setErr(null);
-    setToast(msg);
+  const setzeAdresse = useCallback((teil: Record<string, string | null>, neuerEintrag = false) => {
+    const params = new URLSearchParams(window.location.search);
+    for (const [name, wert] of Object.entries(teil)) {
+      if (wert === null) params.delete(name);
+      else params.set(name, wert);
+    }
+    const ziel = `${window.location.pathname}?${params}`;
+    if (neuerEintrag) window.history.pushState(null, "", ziel);
+    else window.history.replaceState(null, "", ziel);
   }, []);
 
-  const handleUndo = useCallback(async () => {
+  // Höchstens eine Schublade ist offen; `rueckwegId` führt aus einer Lerngruppe zurück zur Person
+  const [schublade, setSchublade] = useState<{ lgId?: string | null; personId?: string; rueckwegId?: string }>({});
+  const gesuchteLg = adresse.get("lg");
+  useEffect(() => {
+    if (gesuchteLg) setSchublade({ lgId: gesuchteLg });
+  }, [gesuchteLg]);
+  const oeffne = (neu: typeof schublade) => {
+    setSchublade(neu);
+    if (gesuchteLg) setzeAdresse({ lg: null });
+  };
+
+  const [entwuerfe, setEntwuerfe] = useState<UvEntwuerfe>({ raster: {}, kuerzel: {} });
+  useUngespeichert(Object.values(entwuerfe).some((art) => Object.keys(art).length > 0));
+
+  // Aktionsleiste: Rückmeldung, Sicherungspunkt, Variante anlegen, neues Planungsjahr
+  const [msg, setMsg] = useState<Parameters<Melde>[0] | null>(null);
+  const schliesseMeldung = useCallback(() => setMsg(null), []);
+  const { busy: busyGlobal, sende } = useAktion(setMsg);
+  const [offen, setOffen] = useState({ sicherung: false, variante: false, jahr: false });
+  const klappe = (art: keyof typeof offen) => setOffen((alt) => ({ ...alt, [art]: !alt[art] }));
+
+  const kannSchreiben = ws.ist_planung && !ws.ist_variante;
+  const planId = ws.plan.plan_id;
+
+  async function handleUndo() {
     if (!kannSchreiben || !ws.hat_rueckgaengig || busyGlobal) return;
-    setErr(null);
-    setBusyGlobal(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ aktion: "rueckgaengig", plan_id: ws.plan.plan_id }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "Rückgängig fehlgeschlagen.");
-        return;
-      }
-      showToast("Letzte UV-Änderung rückgängig gemacht.");
-      router.refresh();
-    } finally {
-      setBusyGlobal(false);
-    }
-  }, [kannSchreiben, ws.hat_rueckgaengig, ws.plan.plan_id, busyGlobal, showToast, router]);
+    await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
+      fehler: "Rückgängig fehlgeschlagen.",
+      erfolg: "Letzte Änderung zurückgenommen.",
+    });
+  }
 
   // Globales Strg+Z für die letzte UV-Handlung (nur außerhalb von Textfeldern)
   useEffect(() => {
@@ -103,99 +177,66 @@ export function UvWorkspaceClient({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [kannSchreiben, ws.hat_rueckgaengig, handleUndo]);
+  });
 
-  async function handleCreateSicherungspunkt(e: React.FormEvent) {
-    e.preventDefault();
-    if (!sicherungName.trim()) return;
-    setErr(null);
-    setBusyGlobal(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "sicherungspunkt",
-          plan_id: ws.plan.plan_id,
-          bezeichnung: sicherungName.trim(),
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; backup_datei?: string; error?: string };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "Sicherungspunkt fehlgeschlagen.");
-        return;
-      }
-      setSicherungName("");
-      setShowSicherung(false);
-      showToast(`Sicherungspunkt angelegt (${json.backup_datei}).`);
-    } finally {
-      setBusyGlobal(false);
-    }
-  }
-
-  async function handleCreateVarianteQuick(e: React.FormEvent) {
-    e.preventDefault();
-    if (!varianteName.trim()) return;
-    setErr(null);
-    setBusyGlobal(true);
-    try {
-      const res = await fetch("/api/varianten", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          basis_plan_id: ws.plan.plan_id,
-          bezeichnung: varianteName.trim(),
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; variante_plan_id?: string; error?: string };
-      if (!res.ok || !json.variante_plan_id) {
-        setErr(json.error || "Variante konnte nicht angelegt werden.");
-        return;
-      }
-      setVarianteName("");
-      setShowVariante(false);
+  /** Aktionen der drei Kurzformulare; `true` leert die Eingabe und klappt das Formular zu. */
+  const anlegen = {
+    async sicherung(bezeichnung: string) {
+      const daten = await sende<{ backup_datei: string }>(
+        "/api/uv",
+        { aktion: "sicherungspunkt", plan_id: planId, bezeichnung },
+        { fehler: "Sicherungspunkt fehlgeschlagen." },
+      );
+      if (daten) setMsg({ type: "ok", text: `Sicherungspunkt angelegt (${daten.backup_datei}).` });
+      return daten !== null;
+    },
+    async variante(bezeichnung: string) {
+      const daten = await sende<{ variante_plan_id: string }>(
+        "/api/varianten",
+        { basis_plan_id: planId, bezeichnung },
+        { fehler: "Variante konnte nicht angelegt werden." },
+      );
+      if (!daten) return false;
       router.push(
-        `/varianten?plan=${encodeURIComponent(ws.plan.plan_id)}&variante=${encodeURIComponent(json.variante_plan_id)}`,
+        `/varianten?plan=${encodeURIComponent(planId)}&variante=${encodeURIComponent(daten.variante_plan_id)}`,
       );
       router.refresh();
-    } finally {
-      setBusyGlobal(false);
-    }
-  }
-
-  async function handleCreatePlanungsjahr(e: React.FormEvent) {
-    e.preventDefault();
-    setErr(null);
-    setBusyGlobal(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "planungsjahr_anlegen",
-          quell_plan_id: ws.plan.plan_id,
-          ziel_schuljahr: neuesSchuljahr.trim(),
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; plan_hj1_id?: string; error?: string };
-      if (!res.ok || !json.ok || !json.plan_hj1_id) {
-        setErr(json.error || "Planungs-Jahrespaar konnte nicht angelegt werden.");
-        return;
-      }
-      setShowNeuesJahr(false);
-      setNeuesSchuljahr("");
-      router.push(`/uv?plan=${encodeURIComponent(json.plan_hj1_id)}&schritt=1`);
+      return true;
+    },
+    async jahr(zielSchuljahr: string) {
+      const daten = await sende<{ plan_hj1_id: string }>(
+        "/api/uv",
+        { aktion: "planungsjahr_anlegen", quell_plan_id: planId, ziel_schuljahr: zielSchuljahr },
+        { fehler: "Planungs-Jahrespaar konnte nicht angelegt werden." },
+      );
+      if (!daten) return false;
+      router.push(`/uv?plan=${encodeURIComponent(daten.plan_hj1_id)}&schritt=1`);
       router.refresh();
-    } finally {
-      setBusyGlobal(false);
-    }
-  }
+      return true;
+    },
+  };
 
-  const activeLg = openLgId ? ws.lerngruppen.find((l) => l.lerngruppe_id === openLgId) ?? null : null;
-  const activePerson = openPersonId ? ws.lehrkraefte.find((p) => p.person_id === openPersonId) ?? null : null;
-  const rueckwegPerson = rueckwegPersonId
-    ? ws.lehrkraefte.find((p) => p.person_id === rueckwegPersonId) ?? null
-    : null;
+  const findePerson = (id?: string) => ws.lehrkraefte.find((p) => p.person_id === id) ?? null;
+  const activeLg = ws.lerngruppen.find((l) => l.lerngruppe_id === schublade.lgId) ?? null;
+  const activePerson = findePerson(schublade.personId);
+  const rueckwegPerson = findePerson(schublade.rueckwegId);
+
+  const kontext = {
+    ws,
+    varianteId,
+    kannSchreiben,
+    fachId,
+    setFachId: (fach: string) => setzeAdresse({ fach }),
+    oeffnePerson: (personId: string) => oeffne({ personId }),
+    oeffneLerngruppe: (lgId: string) => oeffne({ lgId }),
+    melde: setMsg,
+    entwuerfe,
+    setzeEntwuerfe: <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null>) =>
+      setEntwuerfe((alt) => ({
+        ...alt,
+        [art]: Object.fromEntries(Object.entries({ ...alt[art], ...teil }).filter(([, wert]) => wert !== null)),
+      })),
+  };
 
   return (
     <div className="space-y-4">
@@ -217,29 +258,26 @@ export function UvWorkspaceClient({
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {kannSchreiben && (
             <>
-              <button
-                type="button"
+              <Knopf
                 disabled={busyGlobal || !ws.hat_rueckgaengig}
                 onClick={() => void handleUndo()}
                 title="Letzte UV-Änderung rückgängig machen (Strg+Z)"
                 className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
                 ↶ Rückgängig (Strg+Z)
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSicherung((v) => !v)}
+              </Knopf>
+              <Knopf
+                onClick={() => klappe("sicherung")}
                 className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
               >
                 Sicherungspunkt…
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowVariante((v) => !v)}
+              </Knopf>
+              <Knopf
+                onClick={() => klappe("variante")}
                 className="rounded border border-purple-300 bg-purple-50 px-2.5 py-1.5 font-medium text-purple-950 hover:bg-purple-100"
               >
                 Ab hier als Variante testen
-              </button>
+              </Knopf>
             </>
           )}
           <Link
@@ -248,13 +286,12 @@ export function UvWorkspaceClient({
           >
             Ausfall durchrechnen
           </Link>
-          <button
-            type="button"
-            onClick={() => setShowNeuesJahr((v) => !v)}
+          <Knopf
+            onClick={() => klappe("jahr")}
             className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
           >
             + Neues Planjahr
-          </button>
+          </Knopf>
         </div>
       </div>
 
@@ -278,96 +315,25 @@ export function UvWorkspaceClient({
       )}
 
       {/* Inline-Formulare für Sicherungspunkt, Variante und Neues Planjahr */}
-      {showSicherung && (
-        <form
-          onSubmit={handleCreateSicherungspunkt}
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-300 bg-slate-50 p-3 text-xs"
-        >
-          <span className="font-semibold text-slate-800">Benannter Sicherungspunkt (VACUUM INTO):</span>
-          <input
-            type="text"
-            required
-            minLength={2}
-            value={sicherungName}
-            onChange={(e) => setSicherungName(e.target.value)}
-            placeholder="z. B. vor Gespräch mit Fachschaft Mathematik"
-            className="flex-1 min-w-60 rounded border border-slate-300 bg-white px-2.5 py-1"
-          />
-          <button
-            type="submit"
-            disabled={busyGlobal}
-            className="rounded bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800"
-          >
-            Jetzt sichern
-          </button>
-        </form>
-      )}
+      {(["sicherung", "variante", "jahr"] as const).map((art) => (
+        <Kurzformular
+          key={art}
+          art={art}
+          offen={offen[art]}
+          halbjahr={ws.plan.halbjahr}
+          busy={busyGlobal}
+          onSenden={async (eingabe) => {
+            const ok = await anlegen[art](eingabe);
+            if (ok) setOffen((alt) => ({ ...alt, [art]: false }));
+            return ok;
+          }}
+        />
+      ))}
 
-      {showVariante && (
-        <form
-          onSubmit={handleCreateVarianteQuick}
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-purple-300 bg-purple-50 p-3 text-xs"
-        >
-          <span className="font-semibold text-purple-950">Neue Delta-Variante ab aktuellem Stand:</span>
-          <input
-            type="text"
-            required
-            minLength={2}
-            value={varianteName}
-            onChange={(e) => setVarianteName(e.target.value)}
-            placeholder="z. B. Entlastung Chemie / Variante B"
-            className="flex-1 min-w-60 rounded border border-purple-300 bg-white px-2.5 py-1"
-          />
-          <button
-            type="submit"
-            disabled={busyGlobal}
-            className="rounded bg-purple-800 px-3 py-1 font-semibold text-white hover:bg-purple-900"
-          >
-            Variante anlegen & öffnen
-          </button>
-        </form>
-      )}
-
-      {showNeuesJahr && (
-        <form
-          onSubmit={handleCreatePlanungsjahr}
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-300 bg-blue-50 p-3 text-xs"
-        >
-          <span className="font-semibold text-blue-950">
-            Neues Planungs-Jahrespaar (1. & 2. HJ) aus {ws.plan.halbjahr} ableiten:
-          </span>
-          <input
-            type="text"
-            required
-            value={neuesSchuljahr}
-            onChange={(e) => setNeuesSchuljahr(e.target.value)}
-            placeholder="z. B. 2028/29"
-            className="w-32 rounded border border-blue-300 bg-white px-2.5 py-1 font-mono"
-          />
-          <button
-            type="submit"
-            disabled={busyGlobal}
-            className="rounded bg-blue-800 px-3 py-1 font-semibold text-white hover:bg-blue-900"
-          >
-            Anlegen
-          </button>
-        </form>
-      )}
-
-      {toast && (
-        <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-950 flex items-center justify-between">
-          <span>{toast}</span>
-          <button type="button" onClick={() => setToast(null)} className="text-emerald-800 hover:underline">
-            ×
-          </button>
-        </div>
-      )}
-
-      {err && (
-        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-2 text-xs text-red-950">
-          {err}
-        </div>
-      )}
+      <Rueckmeldung
+        msg={msg && { ...msg, rueckgaengig: msg.umkehrbar && ws.hat_rueckgaengig ? handleUndo : undefined }}
+        onSchliessen={schliesseMeldung}
+      />
 
       {/* 6-Schritte-Stepper (jederzeit frei anspringbar!) */}
       <nav aria-label="Unterrichtsverteilung 6 Schritte" className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
@@ -377,14 +343,15 @@ export function UvWorkspaceClient({
             <button
               key={s.nr}
               type="button"
-              onClick={() => setSchritt(s.nr)}
+              aria-current={active ? "step" : undefined}
+              onClick={() => setzeAdresse({ schritt: String(s.nr) }, !active)}
               className={`rounded-lg border px-3 py-2 text-left text-xs transition ${
                 active
                   ? "border-slate-900 bg-slate-900 text-white shadow-sm"
                   : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
               }`}
             >
-              <div className={`text-[10px] font-semibold uppercase ${active ? "text-slate-300" : "text-slate-400"}`}>
+              <div className={`text-[10px] font-semibold uppercase ${active ? "text-slate-300" : "text-slate-500"}`}>
                 Schritt {s.nr}
               </div>
               <div className="mt-0.5 font-semibold">{s.titel}</div>
@@ -393,132 +360,30 @@ export function UvWorkspaceClient({
         })}
       </nav>
 
-      {/* Aktiver Schritt */}
-      {schritt === 1 && (
-        <Schritt1Ausgangslage
-          ws={ws}
-          alleFaecher={alleFaecher}
-          kannSchreiben={kannSchreiben}
-          onOpenPerson={(pid) => {
-            setOpenLgId(null);
-            setRueckwegPersonId(null);
-            setOpenPersonId(pid);
-          }}
-          onMutateDone={showToast}
-        />
-      )}
+      <UvProvider value={kontext}>
+        {schritt === 1 && <Schritt1Ausgangslage alleFaecher={alleFaecher} />}
+        {schritt === 2 && <Schritt2Vorbelegung />}
+        {schritt === 3 && (
+          <Schritt3Vorlagen onRuecklauf={(fach) => setzeAdresse({ fach, schritt: "4" }, true)} />
+        )}
+        {schritt === 4 && <Schritt4Ruecklaeufe />}
+        {schritt === 5 && <Schritt5Abgleich activeSicht={sicht} onChangeSicht={(neu) => setzeAdresse({ schritt: "5", sicht: neu }, true)} />}
+        {schritt === 6 && <Schritt6AbschlussExport />}
 
-      {schritt === 2 && (
-        <Schritt2Vorbelegung
-          ws={ws}
-          selectedFachId={selectedFachId}
-          onSelectFach={setSelectedFachId}
-          kannSchreiben={kannSchreiben}
-          onOpenLerngruppe={(lgId) => {
-            setOpenPersonId(null);
-            setRueckwegPersonId(null);
-            setOpenLgId(lgId);
-          }}
-          onMutateDone={showToast}
-        />
-      )}
+        {/* Schublade der Lerngruppe (Ort jeder Entscheidung) */}
+        {activeLg && (
+          <LerngruppenSchublade key={activeLg.lerngruppe_id} lg={activeLg} rueckwegPerson={rueckwegPerson} onClose={() => oeffne({})} />
+        )}
 
-      {schritt === 3 && (
-        <Schritt3Vorlagen
-          ws={ws}
-          kannSchreiben={kannSchreiben}
-          onSelectFachAndGoStep4={(fid) => {
-            setSelectedFachId(fid);
-            setSchritt(4);
-          }}
-          onMutateDone={showToast}
-        />
-      )}
-
-      {schritt === 4 && (
-        <Schritt4Ruecklaeufe
-          ws={ws}
-          selectedFachId={selectedFachId}
-          onSelectFach={setSelectedFachId}
-          kannSchreiben={kannSchreiben}
-          onMutateDone={showToast}
-        />
-      )}
-
-      {schritt === 5 && (
-        <Schritt5Abgleich
-          ws={ws}
-          activeSicht={sicht}
-          onChangeSicht={setSicht}
-          kannSchreiben={kannSchreiben}
-          onOpenLerngruppe={(lgId) => {
-            setOpenPersonId(null);
-            setRueckwegPersonId(null);
-            setOpenLgId(lgId);
-          }}
-          onOpenPerson={(pid) => {
-            setOpenLgId(null);
-            setRueckwegPersonId(null);
-            setOpenPersonId(pid);
-          }}
-          onMutateDone={showToast}
-        />
-      )}
-
-      {schritt === 6 && (
-        <Schritt6AbschlussExport
-          ws={ws}
-          varianteId={varianteId}
-          kannSchreiben={kannSchreiben}
-          onMutateDone={showToast}
-        />
-      )}
-
-      {/* Schublade der Lerngruppe (Ort jeder Entscheidung) */}
-      {activeLg && (
-        <LerngruppenSchublade
-          ws={ws}
-          lg={activeLg}
-          varianteId={varianteId}
-          kannSchreiben={kannSchreiben}
-          rueckwegPerson={rueckwegPerson}
-          onBackToPerson={() => {
-            if (rueckwegPersonId) {
-              setOpenLgId(null);
-              setOpenPersonId(rueckwegPersonId);
-              setRueckwegPersonId(null);
-            }
-          }}
-          onOpenPerson={(pid) => {
-            setOpenLgId(null);
-            setRueckwegPersonId(null);
-            setOpenPersonId(pid);
-          }}
-          onClose={() => {
-            setOpenLgId(null);
-            setRueckwegPersonId(null);
-          }}
-          onMutateDone={showToast}
-        />
-      )}
-
-      {/* Schublade der Person (Kontrolle + Durchklick zu Lerngruppen-Schublade mit Rückweg!) */}
-      {activePerson && (
-        <UvPersonenSchublade
-          ws={ws}
-          person={activePerson}
-          varianteId={varianteId}
-          onOpenLerngruppe={(lgId) => {
-            setRueckwegPersonId(activePerson.person_id);
-            setOpenPersonId(null);
-            setOpenLgId(lgId);
-          }}
-          onClose={() => {
-            setOpenPersonId(null);
-            setRueckwegPersonId(null);
-          }}
-        />
-      )}
+        {/* Schublade der Person (Kontrolle + Durchklick zu Lerngruppen-Schublade mit Rückweg!) */}
+        {activePerson && (
+          <UvPersonenSchublade
+            person={activePerson}
+            onOpenLerngruppe={(lgId) => oeffne({ lgId, rueckwegId: activePerson.person_id })}
+            onClose={() => oeffne({})}
+          />
+        )}
+      </UvProvider>
     </div>
   );
 }
