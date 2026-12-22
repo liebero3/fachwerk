@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { SekretariatWorkspaceDaten } from "@fachwerk/fach";
+import { Rueckmeldung } from "@/components/Rueckmeldung";
 import {
-  Auswahl,
+  AuswahlFeld,
+  Feld,
   FilterChips,
-  KleineMeldung,
   Knopf,
   LeerZeile,
   Marke,
@@ -13,7 +14,9 @@ import {
   TextFeld,
   type Farbe,
 } from "@/components/ui-formular";
+import { sendeJson } from "@/lib/api-client";
 import { useAktion, useFormular } from "@/lib/formular";
+import { useUngespeichert } from "@/lib/ungespeichert";
 
 const NACHWEIS_STATUS: Record<string, [Farbe, string]> = {
   fehlt_bei_traeger: ["rot", "▲ Nachweis fehlt"],
@@ -21,39 +24,48 @@ const NACHWEIS_STATUS: Record<string, [Farbe, string]> = {
   bald_ablaufend: ["gelb", "● Läuft bald ab"],
   demnaechst: ["blau", "○ In < 12 Mon."],
 };
+const EINGABE = "mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5";
 const NACHWEIS_GUELTIG: [Farbe, string] = ["gruen", "✓ Gültig"];
 
 export function SekretariatClient({
   initialWorkspace,
   initialTab,
+  heute,
 }: {
   initialWorkspace: SekretariatWorkspaceDaten;
   initialTab: "nachweise" | "svws";
+  heute: string;
 }) {
   const [ws, setWs] = useState<SekretariatWorkspaceDaten>(initialWorkspace);
   const [tab, setTab] = useState<"nachweise" | "svws">(initialTab);
   const [berFilter, setBerFilter] = useState<"offen" | "erledigt" | "alle">("offen");
-  const { busy, msg, sende } = useAktion();
+  const { busy, msg, setMsg, sende } = useAktion();
+  const schliesseMeldung = useCallback(() => setMsg(null), [setMsg]);
 
   // „Neuen Nachweis eintragen“-Formular (UI/UX §2: neuer Eintrag, erhält Historie!)
   const nw = useFormular({
     person_id: "",
     qualifikation_id: "",
     nachweis: "",
-    erworben_am: new Date().toISOString().slice(0, 10),
+    erworben_am: heute,
     gueltig_bis: "",
+    unbefristet: false,
   });
+  const nachweisFeld = useRef<HTMLInputElement>(null);
   // Manueller SVWS-Hinweis
   const ber = useFormular({ text: "", bezug: "" });
   // Externer Vertrag bearbeiten
   const [extEditId, setExtEditId] = useState<string | null>(null);
   const ext = useFormular({ dienstherr: "", befristet_bis: "" });
+  useUngespeichert(Boolean(nw.werte.nachweis || nw.werte.gueltig_bis || ber.werte.text || extEditId));
 
   async function reload() {
     const qs = ws.plan_id ? `?plan=${encodeURIComponent(ws.plan_id)}` : "";
-    const res = await fetch(`/api/sekretariat${qs}`);
-    const json = (await res.json()) as { ok?: boolean; workspace?: SekretariatWorkspaceDaten };
-    if (res.ok && json.ok && json.workspace) setWs(json.workspace);
+    const r = await sendeJson<{ workspace?: SekretariatWorkspaceDaten }>(`/api/sekretariat${qs}`, null, {
+      method: "GET",
+    });
+    if (!r.ok || !r.data.workspace) throw new Error("Arbeitslisten konnten nicht neu geladen werden.");
+    setWs(r.data.workspace);
   }
 
   const postAktion = (body: Record<string, unknown>, erfolg: string) =>
@@ -61,11 +73,12 @@ export function SekretariatClient({
 
   async function handleNeuerNachweis(e: React.FormEvent) {
     e.preventDefault();
+    const { unbefristet, ...angaben } = nw.werte;
     const ok = await postAktion(
-      { aktion: "neuer_nachweis", ...nw.werte, gueltig_bis: nw.werte.gueltig_bis || null },
+      { aktion: "neuer_nachweis", ...angaben, gueltig_bis: unbefristet ? null : angaben.gueltig_bis },
       "Neuer Nachweis eingetragen (frühere Nachweise bleiben in der Historie erhalten).",
     );
-    if (ok) nw.setze({ nachweis: "", gueltig_bis: "" });
+    if (ok) nw.setze({ nachweis: "", gueltig_bis: "", unbefristet: false });
   }
 
   async function handleNeueBerichtigung(e: React.FormEvent) {
@@ -97,7 +110,7 @@ export function SekretariatClient({
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Sekretariat</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Zwei fokussierte Arbeitslisten (Schutzklasse 1): <strong>Nachweise & Fristen</strong> sowie{" "}
+            Zwei Arbeitslisten: <strong>Nachweise & Fristen</strong> sowie{" "}
             <strong>Im SVWS zu berichtigen</strong>
             {ws.halbjahr ? ` · Planstand ${ws.halbjahr}` : ""}.
           </p>
@@ -107,7 +120,7 @@ export function SekretariatClient({
         </div>
       </div>
 
-      <KleineMeldung msg={msg} mass="no-print rounded-lg border px-4 py-2 text-xs" />
+      <Rueckmeldung msg={msg} onSchliessen={schliesseMeldung} />
 
       {/* Genau 2 Reiter nach UI/UX-Konzept §2 */}
       <Reiter
@@ -140,42 +153,56 @@ export function SekretariatClient({
                 Datensatz mit Ausstellungs- und Ablaufdatum gespeichert; ältere Nachweise bleiben nachvollziehbar.
               </p>
             </div>
-            <div className="grid gap-2.5 sm:grid-cols-5">
-              <Auswahl
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              <AuswahlFeld
+                label="Person"
                 leer="Person wählen…"
                 optionen={ws.personen_optionen.map((p) => [p.person_id, `${p.kuerzel} – ${p.name}`] as const)}
                 required
                 {...nw.feld("person_id")}
-                aria-label="Person wählen"
-                className="rounded border border-slate-300 bg-white px-2 py-1.5"
+                className={EINGABE}
               />
-              <Auswahl
+              <AuswahlFeld
+                label="Art des Nachweises"
                 leer="Nachweisart wählen…"
                 optionen={ws.qualifikationen_optionen.map((q) => [q.qualifikation_id, q.bezeichnung] as const)}
                 required
                 {...nw.feld("qualifikation_id")}
-                aria-label="Qualifikation wählen"
-                className="rounded border border-slate-300 bg-white px-2 py-1.5"
+                className={EINGABE}
               />
-              <input
-                required
-                {...nw.feld("nachweis")}
-                placeholder="Bescheinigung / Kurs (z. B. DRK-Kurs)"
-                className="rounded border border-slate-300 px-2.5 py-1.5"
-              />
-              <input
+              <Feld label="Bescheinigung oder Kurs">
+                <input
+                  ref={nachweisFeld}
+                  required
+                  {...nw.feld("nachweis")}
+                  placeholder="z. B. Erste-Hilfe-Kurs, 9 Std."
+                  className={EINGABE}
+                />
+              </Feld>
+              <TextFeld
+                label="Ausgestellt am"
                 type="date"
                 required
+                max={heute}
                 {...nw.feld("erworben_am")}
-                title="Ausgestellt / erworben am"
-                className="rounded border border-slate-300 px-2 py-1.5"
+                className={EINGABE}
               />
-              <input
-                type="date"
-                {...nw.feld("gueltig_bis")}
-                title="Gültig bis (optional bei unbefristet)"
-                className="rounded border border-slate-300 px-2 py-1.5"
-              />
+              <div>
+                <TextFeld
+                  label="Gültig bis"
+                  type="date"
+                  required={!nw.werte.unbefristet}
+                  disabled={nw.werte.unbefristet}
+                  min={nw.werte.erworben_am}
+                  {...nw.feld("gueltig_bis")}
+                  value={nw.werte.unbefristet ? "" : nw.werte.gueltig_bis}
+                  className={`${EINGABE} disabled:bg-slate-100`}
+                />
+                <label className="mt-1.5 flex items-center gap-1.5 text-slate-700">
+                  <input type="checkbox" {...nw.haken("unbefristet")} />
+                  <span>unbefristet gültig</span>
+                </label>
+              </div>
             </div>
             <Knopf
               art="dunkel"
@@ -223,7 +250,7 @@ export function SekretariatClient({
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-2 font-mono text-slate-700">{n.gueltig_bis ?? "unbefristet"}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700">{n.gueltig_bis ?? (n.aktueller_nachweis ? "unbefristet" : "–")}</td>
                       <td className="px-3 py-2 text-slate-600">
                         {n.betroffene_aufgaben.length > 0 ? n.betroffene_aufgaben.join(", ") : "–"}
                       </td>
@@ -232,7 +259,8 @@ export function SekretariatClient({
                           mass="px-2 py-1 text-[11px] font-medium"
                           onClick={() => {
                             nw.setze({ person_id: n.person_id, qualifikation_id: n.qualifikation_id });
-                            window.scrollTo({ top: 0, behavior: "smooth" });
+                            nachweisFeld.current?.scrollIntoView({ block: "center" });
+                            nachweisFeld.current?.focus();
                           }}
                         >
                           Neuen Nachweis eintragen
@@ -276,6 +304,7 @@ export function SekretariatClient({
                         {extEditId === e.person_id ? (
                           <input
                             {...ext.feld("dienstherr")}
+                            aria-label="Träger / Dienstherr"
                             className="rounded border border-slate-300 px-2 py-0.5 text-xs"
                           />
                         ) : (
@@ -287,6 +316,7 @@ export function SekretariatClient({
                           <input
                             type="date"
                             {...ext.feld("befristet_bis")}
+                            aria-label="Befristet bis"
                             className="rounded border border-slate-300 px-2 py-0.5 text-xs"
                           />
                         ) : (
