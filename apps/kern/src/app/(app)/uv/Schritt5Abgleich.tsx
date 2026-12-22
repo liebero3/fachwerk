@@ -8,7 +8,8 @@ import type {
   UvLerngruppeZeile,
 } from "@fachwerk/fach";
 
-import { Fehlermeldung, Tabelle } from "@/components/ui";
+import { Tabelle } from "@/components/ui";
+import { mitKomma } from "@/lib/anzeige";
 import { Auswahl, Knopf, lehrkraefteNachKuerzel, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 
 /** Bearbeitungsstand eines offenen Punktes, solange die Eingabezeile geöffnet ist. */
@@ -31,7 +32,8 @@ const EBENE_KURZ: Record<string, string> = {
 const jeStufe = (lg: UvLerngruppeZeile, blocker: string, entscheiden: string, sonst: string) =>
   lg.konflikt_stufe === "blocker" ? blocker : lg.konflikt_stufe === "entscheiden" ? entscheiden : sonst;
 
-export type AbgleichSicht = "konflikte" | "tafel" | "kurse" | "lehrkraefte";
+export const ABGLEICH_SICHTEN = ["konflikte", "tafel", "kurse", "lehrkraefte"] as const;
+export type AbgleichSicht = (typeof ABGLEICH_SICHTEN)[number];
 
 export function Schritt5Abgleich({
   activeSicht,
@@ -40,17 +42,18 @@ export function Schritt5Abgleich({
   activeSicht: AbgleichSicht;
   onChangeSicht: (s: AbgleichSicht) => void;
 }) {
-  const { ws, kannSchreiben, oeffneLerngruppe, oeffnePerson } = useUv();
-  const { busyKey, err, setErr, sendeUv } = useUvAktion();
+  const { ws, kannSchreiben, oeffneLerngruppe, oeffnePerson, entwuerfe, setzeEntwuerfe } = useUv();
+  const { busyKey, meldeFehler, sendeUv } = useUvAktion();
 
   // Sicht 1 Filter & inline Notiz-Editor
   const [kStufeFilter, setKStufeFilter] = useState<"alle" | "blocker" | "entscheiden" | "hinweis">("alle");
   const [kStatusFilter, setKStatusFilter] = useState<StatusFilter>("offen_und_klaerung");
   const [editKonflikt, setEditKonflikt] = useState<Klaerung | null>(null);
 
-  // Sichten 2 und 3: noch nicht gespeicherte Kürzel je Lerngruppe (`null` = Eingabe verworfen)
-  const [entwuerfe, setEntwuerfe] = useState<Record<string, string | null>>({});
-  const setzeEntwurf = (lgId: string, krz: string | null) => setEntwuerfe((alt) => ({ ...alt, [lgId]: krz }));
+  // Sichten 2 und 3: noch nicht gespeicherte Kürzel je Lerngruppe
+  const setzeEntwurf = (lg: UvLerngruppeZeile, krz: string | null) =>
+    setzeEntwuerfe("kuerzel", { [lg.lerngruppe_id]: krz === (lg.wirksam?.person_kuerzel ?? "") ? null : krz });
+  const offeneKuerzel = Object.keys(entwuerfe.kuerzel);
   const tafelRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   // Sicht 3 Kursliste Filter
@@ -109,43 +112,51 @@ export function Schritt5Abgleich({
     );
   }, [ws.lehrkraefte, lkSuche, lkFachFilter, lkSort]);
 
-  async function saveQuickKuerzel(lgId: string, rawKrz: string) {
-    const krz = rawKrz.trim().toUpperCase();
-    if (!krz) return;
+  async function saveQuickKuerzel(lg: UvLerngruppeZeile) {
+    const krz = kuerzelWert(lg).trim().toUpperCase();
+    if (!krz) {
+      if (lg.wirksam) {
+        meldeFehler(
+          "Ein leeres Feld ändert nichts. Zum Zurücknehmen die Lerngruppe öffnen und „Zurück auf Vorschlag“ wählen.",
+        );
+      }
+      return;
+    }
     const p = personByKrz.get(krz);
     if (!p) {
-      setErr(`Kürzel „${krz}“ nicht im Kollegium gefunden.`);
+      meldeFehler(`Kürzel „${krz}“ nicht im Kollegium gefunden.`);
       return;
     }
     const ok = await sendeUv(
       "entscheidung_speichern",
-      { lerngruppe_id: lgId, unteraktion: "setzen", person_id: p.person_id },
+      { lerngruppe_id: lg.lerngruppe_id, unteraktion: "setzen", person_id: p.person_id },
       {
-        key: lgId,
+        key: lg.lerngruppe_id,
         fehler: "Direkteingabe fehlgeschlagen.",
-        erfolg: `Zuteilung auf ${p.kuerzel} gespeichert (Strg+Z macht rückgängig).`,
+        erfolg: `${lg.fach_kuerzel} ${lg.bezeichnung}: ${p.kuerzel} gespeichert.`,
+        umkehrbar: true,
       },
     );
-    if (ok) setzeEntwurf(lgId, null);
+    if (ok) setzeEntwurf(lg, null);
   }
 
   function handleTafelKeyNav(
     rIdx: number,
     cIdx: number,
-    lgId: string,
-    val: string,
+    lg: UvLerngruppeZeile,
     e: React.KeyboardEvent<HTMLInputElement>,
   ) {
     const { selectionStart, value } = e.currentTarget;
     let [r, c] = [rIdx, cIdx];
     if (e.key === "Enter" || e.key === "ArrowDown") r = Math.min(ws.tafel.klassen.length - 1, rIdx + 1);
     else if (e.key === "ArrowUp") r = Math.max(0, rIdx - 1);
+    else if (e.key === "Escape") setzeEntwurf(lg, null);
     else if (e.key === "ArrowRight" && selectionStart === value.length) {
       c = Math.min(ws.tafel.faecher.length - 1, cIdx + 1);
     } else if (e.key === "ArrowLeft" && selectionStart === 0) c = Math.max(0, cIdx - 1);
     else return;
     e.preventDefault();
-    if (e.key === "Enter") void saveQuickKuerzel(lgId, val);
+    if (e.key === "Enter") void saveQuickKuerzel(lg);
     tafelRefs.current[`${r}:${c}`]?.focus();
   }
 
@@ -163,7 +174,7 @@ export function Schritt5Abgleich({
   }
 
   const kuerzelWert = (lg: UvLerngruppeZeile) =>
-    entwuerfe[lg.lerngruppe_id] ?? lg.wirksam?.person_kuerzel ?? "";
+    entwuerfe.kuerzel[lg.lerngruppe_id] ?? lg.wirksam?.person_kuerzel ?? "";
 
   return (
     <div className="space-y-4">
@@ -187,11 +198,24 @@ export function Schritt5Abgleich({
           sonst="text-slate-700 hover:bg-slate-100"
         />
         <span className="px-2 text-[11px] text-slate-500">
-          Klick auf jede Lerngruppe oder Person öffnet die Schublade
+          Ein Klick auf Lerngruppe oder Person öffnet die Einzelheiten
         </span>
       </div>
 
-      <Fehlermeldung text={err} />
+      {offeneKuerzel.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-950">
+          <span role="status">
+            {offeneKuerzel.length} Kürzel noch nicht gespeichert (orange umrandet). Enter in der Zelle speichert, Esc
+            verwirft.
+          </span>
+          <Knopf
+            onClick={() => setzeEntwuerfe("kuerzel", Object.fromEntries(offeneKuerzel.map((id) => [id, null])))}
+            className="rounded border border-amber-400 bg-white px-2.5 py-1 font-medium hover:bg-amber-100"
+          >
+            Alle verwerfen
+          </Knopf>
+        </div>
+      )}
 
       {/* SICHT 1: Offene Punkte in 3 Dringlichkeitsstufen mit Status */}
       {activeSicht === "konflikte" && (
@@ -255,7 +279,7 @@ export function Schritt5Abgleich({
                               ✓ Geklärt, bleibt so
                             </Marke>
                           )}
-                          <span className="text-slate-900">{k.text}</span>
+                          <span className="text-slate-900">{mitKomma(k.text)}</span>
                         </div>
                         {k.notiz && (
                           <div className="text-[11px] text-slate-600 pl-1">
@@ -305,6 +329,7 @@ export function Schritt5Abgleich({
                     {isEditing && editKonflikt && (
                       <div className="flex flex-wrap items-center gap-2 rounded border border-slate-200 bg-slate-50 p-2">
                         <Auswahl
+                          label="Status des Punktes"
                           wert={editKonflikt.status}
                           onWert={(status) => setEditKonflikt({ ...editKonflikt, status })}
                           optionen={[
@@ -319,6 +344,7 @@ export function Schritt5Abgleich({
                           value={editKonflikt.notiz}
                           onChange={(e) => setEditKonflikt({ ...editKonflikt, notiz: e.target.value })}
                           placeholder="Sachliche Kurzbegründung (z. B. Ausgleich im 2. HJ; wird nach Planjahr gelöscht)"
+                          aria-label="Notiz zum Punkt"
                           className="flex-1 min-w-52 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                         />
                         <Knopf
@@ -345,7 +371,7 @@ export function Schritt5Abgleich({
             <span>
               <strong>Tastaturbedienung:</strong> Kürzel direkt in eine Zelle tippen und mit{" "}
               <kbd className="rounded bg-slate-100 px-1 font-mono">Enter</kbd> speichern; mit Pfeiltasten
-              navigieren. Klick auf das Symbol <code>⋯</code> öffnet die Lerngruppen-Schublade.
+              navigieren. Klick auf das Symbol <code>⋯</code> öffnet die Lerngruppe.
             </span>
             <span className="font-mono text-[11px]">
               Legende: 🔴 Blocker · 🟠 Entscheiden · 📌 Vorbelegt
@@ -410,11 +436,15 @@ export function Schritt5Abgleich({
                                   }}
                                   type="text"
                                   value={displayVal}
-                                  disabled={busyKey === lg.lerngruppe_id}
+                                  readOnly={busyKey === lg.lerngruppe_id}
                                   aria-label={`${kl} ${f.kuerzel} (${formatHours(lg.wochenstunden_ch)} Std.)`}
-                                  onChange={(e) => setzeEntwurf(lg.lerngruppe_id, e.target.value.toUpperCase())}
-                                  onKeyDown={(e) => handleTafelKeyNav(rIdx, cIdx, lg.lerngruppe_id, displayVal, e)}
-                                  className="w-12 rounded border border-transparent bg-transparent px-1 py-0.5 text-center font-mono text-xs font-semibold uppercase focus:border-blue-500 focus:bg-white focus:outline-none"
+                                  onChange={(e) => setzeEntwurf(lg, e.target.value.toUpperCase())}
+                                  onKeyDown={(e) => handleTafelKeyNav(rIdx, cIdx, lg, e)}
+                                  className={`w-12 rounded border px-1 py-0.5 text-center font-mono text-xs font-semibold uppercase focus:border-blue-500 focus:bg-white focus:outline-none ${
+                                    lg.lerngruppe_id in entwuerfe.kuerzel
+                                      ? "border-amber-600 bg-amber-100"
+                                      : "border-transparent bg-transparent"
+                                  }`}
                                 />
                               ) : (
                                 <Knopf
@@ -426,7 +456,8 @@ export function Schritt5Abgleich({
                               )}
                               <Knopf
                                 onClick={() => oeffneLerngruppe(lg.lerngruppe_id)}
-                                title={`${kl} ${f.bezeichnung} (${formatHours(lg.wochenstunden_ch)} Std.) – Schublade öffnen`}
+                                title={`${kl} ${f.bezeichnung} (${formatHours(lg.wochenstunden_ch)} Std.) öffnen`}
+                                aria-label={`${kl} ${f.bezeichnung} öffnen`}
                                 className="rounded px-1 text-[10px] text-slate-500 hover:bg-slate-200 hover:text-slate-900"
                               >
                                 {jeStufe(lg, "🔴", "🟠", lg.vorbelegung && !lg.entscheidung ? "📌" : "⋯")}
@@ -526,17 +557,21 @@ export function Schritt5Abgleich({
                         <input
                           type="text"
                           value={val}
-                          disabled={busyKey === k.lerngruppe_id}
+                          readOnly={busyKey === k.lerngruppe_id}
                           aria-label={`Lehrkraft für Kurs ${k.bezeichnung}`}
-                          onChange={(e) => setzeEntwurf(k.lerngruppe_id, e.target.value.toUpperCase())}
+                          onChange={(e) => setzeEntwurf(k, e.target.value.toUpperCase())}
                           onKeyDown={(e) => {
                             if (e.key === "Enter") {
                               e.preventDefault();
-                              void saveQuickKuerzel(k.lerngruppe_id, val);
-                            }
+                              void saveQuickKuerzel(k);
+                            } else if (e.key === "Escape") setzeEntwurf(k, null);
                           }}
                           placeholder="Kürzel + ↵"
-                          className="w-24 rounded border border-slate-300 bg-white px-2 py-0.5 font-mono uppercase"
+                          className={`w-24 rounded border px-2 py-0.5 font-mono uppercase ${
+                            k.lerngruppe_id in entwuerfe.kuerzel
+                              ? "border-amber-600 bg-amber-100"
+                              : "border-slate-300 bg-white"
+                          }`}
                         />
                       ) : (
                         <span className="font-mono font-semibold">{k.wirksam?.person_kuerzel ?? "unbesetzt"}</span>
@@ -573,6 +608,7 @@ export function Schritt5Abgleich({
               value={lkSuche}
               onChange={(e) => setLkSuche(e.target.value)}
               placeholder="Kürzel oder Name suchen…"
+              aria-label="Lehrkräfte suchen"
               className="rounded border border-slate-300 px-2.5 py-1 text-xs"
             />
             <Auswahl
@@ -632,7 +668,7 @@ export function Schritt5Abgleich({
                     <td className="px-2.5 py-2 font-mono text-slate-700">
                       {lk.einsatz_je_fach.length > 0
                         ? lk.einsatz_je_fach
-                            .map((e) => `${e.kuerzel} ${(e.stunden_ch / 100).toFixed(e.stunden_ch % 100 === 0 ? 0 : 1)}`)
+                            .map((e) => `${e.kuerzel} ${formatHours(e.stunden_ch)}`)
                             .join(" · ")
                         : "–"}
                     </td>

@@ -1,17 +1,18 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
-import type { ExcelRuecklaufPruefung, UvWorkspaceDaten } from "@fachwerk/fach";
-import { Fehlermeldung, Tabelle } from "@/components/ui";
+import type { ExcelRuecklaufPruefung, UvLerngruppeZeile, UvWorkspaceDaten } from "@fachwerk/fach";
+import { Tabelle } from "@/components/ui";
+import { FACHSTATUS, lerngruppeMitJahrgang } from "@/lib/anzeige";
+import { KEINE_VERBINDUNG } from "@/lib/api-client";
 import { Fachleiste, Knopf, lehrkraefteNachKuerzel, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 
-const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
-  offen: { label: "Offen", cls: "bg-slate-100 text-slate-700" },
-  vorlage_ausgegeben: { label: "Vorlage ausgegeben", cls: "bg-blue-100 text-blue-900" },
-  eingelesen: { label: "Eingelesen", cls: "bg-amber-100 text-amber-950" },
-  entschieden: { label: "Entschieden 🔒", cls: "bg-emerald-100 text-emerald-900" },
+const STATUS_FARBE: Record<string, string> = {
+  vorlage_ausgegeben: "bg-blue-100 text-blue-900",
+  eingelesen: "bg-amber-100 text-amber-950",
+  entschieden: "bg-emerald-100 text-emerald-900",
 };
 
 interface Vorschlagseintrag {
@@ -40,16 +41,16 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
     void sendeUv(
       "fachschaftsstatus_setzen",
       { fach_id: f.fach_id, status: "vorlage_ausgegeben", quelle_formular: "Druckblatt" },
-      { key: f.fach_id, erfolg: "Status auf „Vorlage ausgegeben“ gesetzt." },
+      { key: f.fach_id, fehler: "Status konnte nicht geändert werden.", erfolg: "Status auf „Vorlage ausgegeben“ gesetzt." },
     );
   }
 
   return (
     <div className="space-y-4">
       <div className="rounded-lg border border-blue-200 bg-blue-50/50 px-4 py-3 text-xs text-blue-950">
-        <strong>Fachschaftsvorlagen ohne veraltete Quer-Stunden:</strong> Sowohl das Druckblatt als auch die
-        geschützte Excel-Vorlage (<code>.xlsx</code>, Filtern & Sortieren freigegeben, Strukturzellen und
-        📌-Vorbelegungen geschützt) zeigen bewusst <em>keine</em> Stunden einer Lehrkraft in anderen Fächern.
+        <strong>Vorlagen für die Fachschaften:</strong> Druckblatt und Excel-Vorlage zeigen bewusst <em>keine</em>{" "}
+        Stunden einer Lehrkraft in anderen Fächern, weil diese beim Ausfüllen schon veraltet sein können. In der
+        Excel-Vorlage sind nur die Vorschlagsfelder beschreibbar; Filtern und Sortieren ist möglich.
       </div>
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
@@ -63,7 +64,6 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
           ]}
         >
           {ws.faecher.map((f) => {
-            const badge = STATUS_BADGE[f.status] ?? STATUS_BADGE.offen!;
             return (
               <tr key={f.fach_id} className="hover:bg-slate-50/60">
                 <td className="px-3 py-2 font-medium text-slate-900">
@@ -71,8 +71,12 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
                   {f.bezeichnung}
                 </td>
                 <td className="px-3 py-2">
-                  <span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${badge.cls}`}>
-                    {badge.label}
+                  <span
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                      STATUS_FARBE[f.status] ?? "bg-slate-100 text-slate-700"
+                    }`}
+                  >
+                    {FACHSTATUS[f.status] ?? f.status}
                   </span>
                   {f.eingereicht_am && (
                     <span className="ml-1.5 text-[10px] text-slate-500">{f.eingereicht_am}</span>
@@ -94,6 +98,7 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
                     </Link>
                     <a
                       href={`/api/uv/vorlage?plan=${encodeURIComponent(ws.plan.plan_id)}&fach=${encodeURIComponent(f.fach_id)}&format=xlsx`}
+                      download
                       onClick={() => markAusgegeben(f)}
                       className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 font-medium text-emerald-950 hover:bg-emerald-100"
                     >
@@ -118,12 +123,14 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
 }
 
 export function Schritt4Ruecklaeufe() {
-  const { ws, fachId, setFachId, kannSchreiben } = useUv();
+  const { ws, fachId, setFachId, kannSchreiben, melde, entwuerfe, setzeEntwuerfe } = useUv();
   const [modus, setModus] = useState<"raster" | "excel">("raster");
-  const { busy: sendet, err, setErr, sendeUv } = useUvAktion();
+  const { busy: sendet, meldeFehler, sendeUv } = useUvAktion();
   const [liestDatei, setLiestDatei] = useState(false);
   const busy = sendet || liestDatei;
-  const [excelPruefung, setExcelPruefung] = useState<ExcelRuecklaufPruefung | null>(null);
+  // Der Vergleich gehört zum Fach der Datei; bei einem anderen gewählten Fach bleibt er ausgeblendet
+  const [gelesen, setGelesen] = useState<ExcelRuecklaufPruefung | null>(null);
+  const excelPruefung = gelesen?.fach_id === fachId ? gelesen : null;
 
   const fachLgs = useMemo(
     () => ws.lerngruppen.filter((l) => l.fach_id === fachId),
@@ -134,25 +141,22 @@ export function Schritt4Ruecklaeufe() {
 
   const personByKrz = useMemo(() => lehrkraefteNachKuerzel(ws), [ws]);
 
-  // Lokaler Zustand für das schnelle Erfassungsraster (Kürzel + Bemerkung je Lerngruppe)
-  const [drafts, setDrafts] = useState<Record<string, { krz: string; bem: string }>>({});
-  const entwurf = (lgId: string) => drafts[lgId] ?? { krz: "", bem: "" };
-  const setzeEntwurf = (lgId: string, teil: { krz?: string; bem?: string }) =>
-    setDrafts((prev) => ({ ...prev, [lgId]: { ...entwurf(lgId), ...teil } }));
+  // Erfassungsraster: gespeichert werden nur Eingaben, die vom übernommenen Vorschlag abweichen
+  const gespeichert = (lg: UvLerngruppeZeile) => ({
+    krz: lg.vorschlag?.person_kuerzel ?? "",
+    bem: lg.vorschlag?.bemerkung ?? "",
+  });
+  const entwurf = (lg: UvLerngruppeZeile) => entwuerfe.raster[lg.lerngruppe_id] ?? gespeichert(lg);
+  const setzeEntwurf = (lg: UvLerngruppeZeile, teil: { krz?: string; bem?: string }) => {
+    const neu = { ...entwurf(lg), ...teil };
+    const alt = gespeichert(lg);
+    setzeEntwuerfe("raster", { [lg.lerngruppe_id]: neu.krz === alt.krz && neu.bem === alt.bem ? null : neu });
+  };
+  const verwirf = () => setzeEntwuerfe("raster", Object.fromEntries(fachLgs.map((lg) => [lg.lerngruppe_id, null])));
+  const offeneLgs = ws.lerngruppen.filter((lg) => entwuerfe.raster[lg.lerngruppe_id]);
+  const offenHier = offeneLgs.filter((lg) => lg.fach_id === fachId).length;
+  const offenAndere = [...new Set(offeneLgs.filter((lg) => lg.fach_id !== fachId).map((lg) => lg.fach_kuerzel))];
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
-
-  useEffect(() => {
-    setDrafts(
-      Object.fromEntries(
-        fachLgs.map((lg) => [
-          lg.lerngruppe_id,
-          { krz: lg.vorschlag?.person_kuerzel ?? "", bem: lg.vorschlag?.bemerkung ?? "" },
-        ]),
-      ),
-    );
-    setExcelPruefung(null);
-    setErr(null);
-  }, [fachId, fachLgs, setErr]);
 
   function handleRasterKeyDown(idx: number, e: React.KeyboardEvent<HTMLInputElement>) {
     const schritt = { ArrowDown: 1, Enter: 1, ArrowUp: -1 }[e.key];
@@ -162,11 +166,10 @@ export function Schritt4Ruecklaeufe() {
   }
 
   async function handleSaveRaster() {
-    setErr(null);
     const unbekannt: string[] = [];
     const eintraege: Vorschlagseintrag[] = [];
     for (const lg of fachLgs) {
-      const d = entwurf(lg.lerngruppe_id);
+      const d = entwurf(lg);
       const krzNorm = d.krz.trim().toUpperCase();
       const p = personByKrz.get(krzNorm);
       if (krzNorm && !p) unbekannt.push(`${lg.bezeichnung}: „${krzNorm}“`);
@@ -179,11 +182,11 @@ export function Schritt4Ruecklaeufe() {
       }
     }
     if (unbekannt.length > 0) {
-      setErr(`Unbekannte Kürzel im Erfassungsraster: ${unbekannt.slice(0, 5).join(", ")}`);
+      meldeFehler(`Unbekannte Kürzel im Erfassungsraster: ${unbekannt.slice(0, 5).join(", ")}`);
       return;
     }
 
-    await sendeUv<UebernahmeErgebnis>(
+    const ok = await sendeUv<UebernahmeErgebnis>(
       "vorschlaege_uebernehmen",
       { fach_id: fachId, quelle_formular: "Erfassungsraster Bildschirm", eintraege },
       {
@@ -199,13 +202,13 @@ export function Schritt4Ruecklaeufe() {
           ".",
       },
     );
+    if (ok) verwirf();
   }
 
   async function handleExcelUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    setErr(null);
-    setExcelPruefung(null);
+    setGelesen(null);
     setLiestDatei(true);
     try {
       const bytes = await file.arrayBuffer();
@@ -216,13 +219,16 @@ export function Schritt4Ruecklaeufe() {
       });
       const json = (await res.json()) as { ok?: boolean; pruefung?: ExcelRuecklaufPruefung; error?: string };
       if (!res.ok || !json.ok || !json.pruefung) {
-        setErr(json.error || "Excel-Datei konnte nicht geprüft werden.");
+        meldeFehler(json.error || "Excel-Datei konnte nicht geprüft werden.");
         return;
       }
-      setExcelPruefung(json.pruefung);
-      setFachId(json.pruefung.fach_id);
+      setGelesen(json.pruefung);
+      if (json.pruefung.fach_id !== fachId) {
+        setFachId(json.pruefung.fach_id);
+        melde({ type: "ok", text: `Die Datei gehört zum Fach ${json.pruefung.fach_kuerzel}; die Fachauswahl wurde umgestellt.` });
+      }
     } catch {
-      setErr("Fehler beim Lesen der Excel-Datei.");
+      meldeFehler(KEINE_VERBINDUNG);
     } finally {
       e.target.value = "";
       setLiestDatei(false);
@@ -246,15 +252,15 @@ export function Schritt4Ruecklaeufe() {
       },
       {
         fehler: "Excel-Übernahme fehlgeschlagen.",
-        erfolg: (r) => `Excel-Rücklauf übernommen: ${uebernahmeText(r)} (idempotent).`,
+        erfolg: (r) => `Excel-Rücklauf übernommen: ${uebernahmeText(r)}.`,
       },
     );
-    if (ok) setExcelPruefung(null);
+    if (ok) setGelesen(null);
   }
 
   return (
     <div className="space-y-4">
-      <Fachleiste id="schritt4-fach" zusatz={(f) => STATUS_BADGE[f.status]?.label ?? f.status}>
+      <Fachleiste id="schritt4-fach" zusatz={(f) => FACHSTATUS[f.status] ?? f.status}>
         <Umschalter
           wert={modus}
           onWert={setModus}
@@ -265,8 +271,6 @@ export function Schritt4Ruecklaeufe() {
         />
       </Fachleiste>
 
-      <Fehlermeldung text={err} />
-
       {modus === "raster" ? (
         <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -274,16 +278,31 @@ export function Schritt4Ruecklaeufe() {
               Kürzel tippen und mit <kbd className="rounded bg-slate-100 px-1 font-mono">Enter</kbd> oder{" "}
               <kbd className="rounded bg-slate-100 px-1 font-mono">↑</kbd>/
               <kbd className="rounded bg-slate-100 px-1 font-mono">↓</kbd> direkt zur nächsten Zeile springen.
-              Bestehende SL-Entscheidungen werden durch die Ebenen-Überlagerung nie überschrieben.
+              Entscheidungen der Schulleitung bleiben dabei immer erhalten.
             </p>
             {kannSchreiben && !fachGesperrt && (
-              <Knopf
-                disabled={busy}
-                onClick={handleSaveRaster}
-                className="rounded bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-              >
-                {busy ? "Speichert…" : "Vorschläge übernehmen"}
-              </Knopf>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span role="status" className="font-medium text-amber-900">
+                  {offenHier > 0 && `${offenHier} ${offenHier === 1 ? "Zeile" : "Zeilen"} noch nicht übernommen`}
+                  {offenHier > 0 && offenAndere.length > 0 && " · "}
+                  {offenAndere.length > 0 && `offen auch in ${offenAndere.join(", ")}`}
+                </span>
+                {offenHier > 0 && (
+                  <Knopf
+                    onClick={verwirf}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Eingaben verwerfen
+                  </Knopf>
+                )}
+                <Knopf
+                  disabled={busy}
+                  onClick={handleSaveRaster}
+                  className="rounded bg-emerald-700 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  {busy ? "Speichert…" : "Vorschläge übernehmen"}
+                </Knopf>
+              </div>
             )}
           </div>
 
@@ -302,14 +321,19 @@ export function Schritt4Ruecklaeufe() {
               ]}
             >
               {fachLgs.map((lg, idx) => {
-                const d = entwurf(lg.lerngruppe_id);
+                const d = entwurf(lg);
                 const krzNorm = d.krz.trim().toUpperCase();
                 const bekannt = !krzNorm || personByKrz.has(krzNorm);
                 const weichtVonVorbAb =
                   Boolean(lg.vorbelegung) && Boolean(krzNorm) && krzNorm !== lg.vorbelegung?.person_kuerzel.toUpperCase();
                 return (
                   <tr key={lg.lerngruppe_id} className={weichtVonVorbAb ? "bg-amber-50/50" : ""}>
-                    <td className="px-2.5 py-1.5 font-mono">{lg.jahrgang}</td>
+                    <td className="px-2.5 py-1.5 font-mono">
+                      {entwuerfe.raster[lg.lerngruppe_id] && (
+                        <span className="mr-1 text-amber-700" title="Noch nicht übernommen">●</span>
+                      )}
+                      {lg.jahrgang}
+                    </td>
                     <td className="px-2.5 py-1.5 font-medium text-slate-900">
                       {lg.bezeichnung}{" "}
                       <span className="text-[10px] text-slate-500">({lg.gilt_in})</span>
@@ -333,7 +357,7 @@ export function Schritt4Ruecklaeufe() {
                         type="text"
                         disabled={!kannSchreiben || fachGesperrt}
                         value={d.krz}
-                        onChange={(e) => setzeEntwurf(lg.lerngruppe_id, { krz: e.target.value.toUpperCase() })}
+                        onChange={(e) => setzeEntwurf(lg, { krz: e.target.value.toUpperCase() })}
                         onKeyDown={(e) => handleRasterKeyDown(idx, e)}
                         placeholder="Kürzel"
                         aria-label={`Vorschlag für ${lg.bezeichnung}`}
@@ -352,7 +376,8 @@ export function Schritt4Ruecklaeufe() {
                         type="text"
                         disabled={!kannSchreiben || fachGesperrt}
                         value={d.bem}
-                        onChange={(e) => setzeEntwurf(lg.lerngruppe_id, { bem: e.target.value })}
+                        onChange={(e) => setzeEntwurf(lg, { bem: e.target.value })}
+                        aria-label={`Bemerkung zu ${lg.bezeichnung}`}
                         placeholder={lg.vorbelegung ? "Hinweis zu 📌…" : "Bemerkung (optional)"}
                         className="w-48 rounded border border-slate-300 px-2 py-1 text-xs"
                       />
@@ -376,17 +401,18 @@ export function Schritt4Ruecklaeufe() {
         <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Excel-Fachschaftsvorlage prüfen & einlesen (idempotent)
+              Excel-Fachschaftsvorlage prüfen & einlesen
             </h3>
             <p className="mt-0.5 text-xs text-slate-600">
-              Fachwerk prüft Formularversion, Planstand und zeilenweisen Struktur-Fingerprint. Zweimaliges
-              Einlesen derselben Datei verändert den Bestand kein zweites Mal.
+              Fachwerk prüft zuerst, ob die Datei zu diesem Planstand gehört und ihr Aufbau unverändert ist.
+              Übernommen wird erst nach dem Vergleich; dieselbe Datei noch einmal einzulesen, ändert nichts.
             </p>
             <input
               type="file"
               accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               disabled={busy || !kannSchreiben || fachGesperrt}
               onChange={handleExcelUpload}
+              aria-label="Ausgefüllte Excel-Vorlage"
               className="mt-3 block text-xs text-slate-700 file:mr-3 file:rounded file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white hover:file:bg-slate-800"
             />
           </div>
@@ -418,7 +444,7 @@ export function Schritt4Ruecklaeufe() {
                   Folgende Lerngruppen des Fachs fehlen in der hochgeladenen Datei und bleiben unverändert:{" "}
                   {excelPruefung.fehlende_lerngruppen
                     .slice(0, 8)
-                    .map((l) => `${l.jahrgang} ${l.bezeichnung}`)
+                    .map((l) => lerngruppeMitJahrgang(l.jahrgang, l.bezeichnung))
                     .join(", ")}
                   {excelPruefung.fehlende_lerngruppen.length > 8 ? " …" : ""}
                 </div>
@@ -441,7 +467,7 @@ export function Schritt4Ruecklaeufe() {
                       }
                     >
                       <td className="px-2.5 py-1.5 font-medium text-slate-900">
-                        {z.jahrgang} {z.bezeichnung}
+                        {lerngruppeMitJahrgang(z.jahrgang, z.bezeichnung)}
                       </td>
                       <td className="px-2.5 py-1.5 font-mono">{z.vorbelegung_kuerzel ?? "–"}</td>
                       <td className="px-2.5 py-1.5 font-mono font-semibold">{z.eingelesen_kuerzel ?? "–"}</td>

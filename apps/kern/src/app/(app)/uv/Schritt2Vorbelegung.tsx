@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { formatHours } from "@fachwerk/schema/client";
 import type { UvLehrkraftZeile } from "@fachwerk/fach";
-import { Fehlermeldung, Tabelle } from "@/components/ui";
+import { Tabelle } from "@/components/ui";
 import { Auswahl, Fachleiste, Knopf, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 import { stundenAlsCh, umgeschaltet } from "./uv-bausteine";
 
@@ -37,7 +37,7 @@ export function Schritt2Vorbelegung() {
   const { ws, fachId, kannSchreiben, oeffneLerngruppe } = useUv();
   const [subTab, setSubTab] = useState<"lerngruppen" | "fachrahmen">("lerngruppen");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const { busy, err, sendeUv } = useUvAktion();
+  const { busy, sendeUv } = useUvAktion();
   const [fr, setFr] = useState({
     personId: ws.lehrkraefte[0]?.person_id ?? "",
     stufe: "alle" as "alle" | "Sek I" | "Sek II",
@@ -79,6 +79,7 @@ export function Schritt2Vorbelegung() {
           `📌 ${d.vorbelegt ?? 0} Lerngruppen mit bisheriger Lehrkraft vorbelegt${
             d.uebersprungen ? ` (${d.uebersprungen} übersprungen)` : ""
           }.`,
+        umkehrbar: true,
       },
     );
     if (ok) setSelectedIds([]);
@@ -88,6 +89,7 @@ export function Schritt2Vorbelegung() {
     await sendeUv("vorbelegung_setzen", { lerngruppe_id: lgId, person_id: personId }, {
       fehler: "Vorbelegung konnte nicht gespeichert werden.",
       erfolg: personId ? "📌 Vorbelegung gespeichert." : "Vorbelegung entfernt.",
+      umkehrbar: true,
     });
   }
 
@@ -131,8 +133,6 @@ export function Schritt2Vorbelegung() {
           ]}
         />
       </Fachleiste>
-
-      <Fehlermeldung text={err} />
 
       {subTab === "lerngruppen" ? (
         <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
@@ -301,7 +301,10 @@ export function Schritt2Vorbelegung() {
                           sendeUv(
                             "fachrahmen_entfernen",
                             { person_id: z.person_id, fach_id: fachId, stufe: z.stufe },
-                            { erfolg: "Fachrahmen-Eintrag entfernt." },
+                            {
+                              fehler: "Fachrahmen konnte nicht entfernt werden.",
+                              erfolg: "Fachrahmen-Eintrag entfernt.",
+                            },
                           )
                         }
                         className="text-red-700 hover:underline"

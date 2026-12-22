@@ -4,10 +4,11 @@ import { useState } from "react";
 import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { UvFassungAenderung } from "@fachwerk/fach";
-import { Fehlermeldung, Tabelle } from "@/components/ui";
+import { Tabelle } from "@/components/ui";
+import { FACHSTATUS, heuteDe, mitKomma } from "@/lib/anzeige";
 import { Auswahl, Knopf, Marke, rechts, useUv, useUvAktion } from "./uv-bausteine";
 
-const fassungsVorschlag = (nummer: number) => `Fassung ${nummer} (${new Date().toISOString().slice(0, 10)})`;
+const fassungsVorschlag = (nummer: number) => `Fassung ${nummer} (${heuteDe()})`;
 
 interface Fassungsvergleich {
   fassung_bezeichnung: string;
@@ -19,7 +20,7 @@ export function Schritt6AbschlussExport() {
   const [fassungName, setFassungName] = useState(fassungsVorschlag(ws.fassungen.length + 1));
   const [selectedFassungId, setSelectedFassungId] = useState<string>(ws.fassungen[0]?.fassung_id ?? "");
   const [diffResult, setDiffResult] = useState<Fassungsvergleich | null>(null);
-  const { busy, err, sendeUv } = useUvAktion();
+  const { busy, sendeUv } = useUvAktion();
 
   const planQs = new URLSearchParams({ plan: ws.plan.plan_id });
   if (varianteId) planQs.set("variante", varianteId);
@@ -44,7 +45,7 @@ export function Schritt6AbschlussExport() {
       { bezeichnung: fassungName },
       {
         fehler: "UV-Fassung konnte nicht gespeichert werden.",
-        erfolg: (d) => `UV-Fassung gespeichert${d.backup_datei ? ` (Vorab-Backup: ${d.backup_datei})` : ""}.`,
+        erfolg: (d) => `UV-Fassung gespeichert${d.backup_datei ? ` (Sicherung vorab: ${d.backup_datei})` : ""}.`,
       },
     );
     if (!daten) return;
@@ -71,8 +72,6 @@ export function Schritt6AbschlussExport() {
 
   return (
     <div className="space-y-5">
-      <Fehlermeldung text={err} />
-
       {/* 1. Schrittweise je Fach festschreiben & Rückmeldeblätter */}
       <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
         <div>
@@ -119,7 +118,7 @@ export function Schritt6AbschlussExport() {
                           : "bg-slate-100 text-slate-700"
                       }`}
                     >
-                      {entschieden ? "🔒 Entschieden" : f.status}
+                      {FACHSTATUS[f.status] ?? f.status}
                     </span>
                   </td>
                   <td className="px-2.5 py-2 text-right">
@@ -161,8 +160,7 @@ export function Schritt6AbschlussExport() {
               2. Benannte UV-Fassungen & Änderungsliste ({ws.fassungen.length})
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Eine UV-Fassung hält den aktuellen Stand (inkl. automatischem <code>VACUUM INTO</code>-Vorab-Backup)
-              fest. Spätere Nachbesserungen aus Stundenplan-Rückkopplung oder Ausfällen erscheinen automatisch als
+              Eine UV-Fassung hält den aktuellen Stand fest; vorher legt Fachwerk automatisch eine Sicherung an. Spätere Nachbesserungen aus Stundenplan-Rückkopplung oder Ausfällen erscheinen automatisch als
               Änderungsliste seit der letzten Fassung.
             </p>
           </div>
@@ -175,6 +173,7 @@ export function Schritt6AbschlussExport() {
                 value={fassungName}
                 onChange={(e) => setFassungName(e.target.value)}
                 placeholder="z. B. Fassung 1 vom 20.06."
+                aria-label="Name der neuen UV-Fassung"
                 className="w-56 rounded border border-slate-300 px-2.5 py-1.5"
               />
               <button
@@ -229,7 +228,7 @@ export function Schritt6AbschlussExport() {
                       <li key={`${a.lerngruppe_id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
                         <div>
                           <span className="font-mono font-semibold text-slate-900">{a.fach_kuerzel}</span>{" "}
-                          <strong>{a.bezeichnung}</strong> (Jg. {a.jahrgang}): {a.detail}
+                          <strong>{a.bezeichnung}</strong> (Jg. {a.jahrgang}): {mitKomma(a.detail)}
                         </div>
                         <Marke farbe="blau" form="px-1.5 py-0.5 text-[10px] font-semibold uppercase">
                           {a.typ}
@@ -249,7 +248,7 @@ export function Schritt6AbschlussExport() {
         <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
           <h2 className="text-sm font-semibold text-slate-900">3. Druckausgaben für Schule & Kollegium</h2>
           <p className="text-xs text-slate-600">
-            Sofort nutzbar ohne separates Portal (Schutzklasse 1, ohne Geburtsdaten, mit Entwurf-/Übungsdaten-Hinweis).
+            Zum Drucken oder als PDF, ohne Geburtsdaten. Entwürfe und Übungsdaten sind auf dem Blatt gekennzeichnet.
           </p>
           <div className="flex flex-wrap gap-2 text-xs">
             {(
@@ -272,21 +271,23 @@ export function Schritt6AbschlussExport() {
 
         <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
           <h2 className="text-sm font-semibold text-slate-900">
-            4. Weg 1: Übergabeliste für SVWS / SchILD & Rückkontrolle
+            4. Übergabeliste für SVWS / SchILD & Rückkontrolle
           </h2>
           <p className="text-xs text-slate-700">
-            Strukturiert in exakter SVWS-Pflegereihenfolge (1. Klassenleitungen · 2. Kurse · 3. Klassenverband für
-            Gruppenprozess · 4. Änderungsliste). Danach über den <strong>Rückkontroll-Import</strong> abnehmen.
+            In der Reihenfolge der Eingabe im SVWS: 1. Klassenleitungen · 2. Kurse · 3. Unterricht im Klassenverband ·
+            4. Änderungsliste. Danach zeigt der <strong>Rückkontroll-Import</strong>, ob alles richtig angekommen ist.
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <a
               href={`/api/uv/export?${planQs.toString()}&format=xlsx`}
+              download
               className="rounded bg-emerald-800 px-3 py-1.5 font-semibold text-white hover:bg-emerald-900"
             >
               Übergabeliste komplett (.xlsx)
             </a>
             <a
               href={`/api/uv/export?${planQs.toString()}&format=csv`}
+              download
               className="rounded border border-emerald-400 bg-white px-3 py-1.5 font-medium text-emerald-950 hover:bg-emerald-50"
             >
               Übergabeliste (.csv)
@@ -294,9 +295,10 @@ export function Schritt6AbschlussExport() {
             {selectedFassungId && (
               <a
                 href={`/api/uv/export?${deltaQs.toString()}&format=xlsx`}
+                download
                 className="rounded border border-blue-300 bg-blue-50 px-3 py-1.5 font-medium text-blue-950 hover:bg-blue-100"
               >
-                Nur Delta seit Fassung (.xlsx)
+                Nur Änderungen seit Fassung (.xlsx)
               </a>
             )}
             <Link
