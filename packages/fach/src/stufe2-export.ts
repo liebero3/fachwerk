@@ -1,8 +1,6 @@
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import {
-  aenderungsprotokoll,
-  createVerifiedBackup,
   newId,
   planstand,
   uv_fassung,
@@ -12,20 +10,19 @@ import {
   type FachwerkConnection,
   type ImportPaketV1,
 } from "@fachwerk/schema";
-import { ermittleWirksameZuteilungen, pruefeUnterrichtsQualifikation } from "./abfragen.ts";
+import { ermittleWirksameZuteilungen } from "./abfragen.ts";
 import { ladePlanAbzugAusDb, uebernehmeImportPaketInTransaktion } from "./import-service.ts";
+import { protokolliere } from "./protokoll.ts";
 import {
   berechneUvWorkspace,
-  EBENE_ENTSCHEIDUNG,
-  EBENE_VORBELEGUNG,
-  EBENE_VORSCHLAG,
   ermittleJahrespaar,
   giltLerngruppeImPlan,
   holeJahrespaarLerngruppen,
   istKlassenverbandKursart,
 } from "./stufe2-uv.ts";
+import { anhaengen, felder, legeVorabBackupAn, personName } from "./uv-helfer.ts";
 import { Fachfehler, kanonischerJahrgang } from "./validierung.ts";
-import type { PlanAbzug, QualifikationsRang, ZuteilungRec } from "./types.ts";
+import type { EinsatzRec, LerngruppeRec, PlanAbzug, QualifikationsRang, ZuteilungRec } from "./types.ts";
 
 // ---------------------------------------------------------------------------
 // 1. UV-Fassungen & Änderungsliste seit letzter Fassung (Schritt 6)
@@ -77,6 +74,14 @@ export interface UvFassungAenderung {
   detail: string;
 }
 
+/** Klassenleitungen und Stellvertretungen eines Planstands. */
+function klassenleitungsEinsaetze(abzug: PlanAbzug, planId: string): EinsatzRec[] {
+  const klAufgabeIds = new Set(abzug.aufgaben.filter((a) => a.art === "Klassenleitung").map((a) => a.aufgabe_id));
+  return abzug.einsaetze.filter((e) => e.plan_id === planId && klAufgabeIds.has(e.aufgabe_id));
+}
+
+const nachKlasseUndRolle = (a: { klasse: string; rolle: string }, b: { klasse: string; rolle: string }): number =>
+  a.klasse.localeCompare(b.klasse, "de", { numeric: true }) || a.rolle.localeCompare(b.rolle, "de");
 export function erstelleUvSnapshot(
   abzug: PlanAbzug,
   planId: string,
@@ -88,29 +93,18 @@ export function erstelleUvSnapshot(
   if (!ws) throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
 
   const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
-  const klAufgabeIds = new Set(abzug.aufgaben.filter((a) => a.art === "Klassenleitung").map((a) => a.aufgabe_id));
-  const klassenleitungen = abzug.einsaetze
-    .filter((e) => e.plan_id === ws.plan.plan_id && klAufgabeIds.has(e.aufgabe_id))
+  const klassenleitungen = klassenleitungsEinsaetze(abzug, ws.plan.plan_id)
     .map((e) => ({
       klasse: e.detail,
       person_kuerzel: personById.get(e.person_id)?.kuerzel ?? e.person_id,
       rolle: e.rolle,
     }))
-    .sort((a, b) => a.klasse.localeCompare(b.klasse, "de", { numeric: true }) || a.rolle.localeCompare(b.rolle, "de"));
+    .sort(nachKlasseUndRolle);
 
   // P1-19: Temporäre Freitext-Bemerkungen werden nicht dauerhaft in unveränderliche UV-Fassungen aufgenommen.
   const lerngruppen: UvFassungSnapshotZeile[] = ws.lerngruppen.map((l) => ({
-    lerngruppe_id: l.lerngruppe_id,
-    fach_id: l.fach_id,
-    fach_kuerzel: l.fach_kuerzel,
-    jahrgang: l.jahrgang,
-    bezeichnung: l.bezeichnung,
-    kursart: l.kursart,
-    ist_klassenverband: l.ist_klassenverband,
-    klassen_kuerzel: l.klassen_kuerzel,
-    svws_kurzbez: l.svws_kurzbez,
-    wochenstunden_ch: l.wochenstunden_ch,
-    gilt_in: l.gilt_in,
+    ...felder(l, "lerngruppe_id", "fach_id", "fach_kuerzel", "jahrgang", "bezeichnung", "kursart"),
+    ...felder(l, "ist_klassenverband", "klassen_kuerzel", "svws_kurzbez", "wochenstunden_ch", "gilt_in"),
     schiene: l.schiene,
     person_id: l.wirksam?.person_id ?? null,
     person_kuerzel: l.wirksam?.person_kuerzel ?? null,
@@ -119,29 +113,16 @@ export function erstelleUvSnapshot(
     bemerkung: null,
   }));
 
-  const zuteilungen: UvFassungSnapshot["zuteilungen"] = [];
-  for (const l of ws.lerngruppen) {
-    for (const z of l.zeitscheiben) {
-      zuteilungen.push({
-        lerngruppe_id: l.lerngruppe_id,
-        person_kuerzel: z.person_kuerzel,
-        gilt_ab: z.gilt_ab,
-        gilt_bis: z.gilt_bis,
-        deputat_ch: z.deputat_stunden_ch,
-        doppelbesetzung: false,
-      });
-    }
-    for (const d of l.doppelbesetzungen) {
-      zuteilungen.push({
-        lerngruppe_id: l.lerngruppe_id,
-        person_kuerzel: d.person_kuerzel,
-        gilt_ab: d.gilt_ab,
-        gilt_bis: d.gilt_bis,
-        deputat_ch: d.deputat_stunden_ch,
-        doppelbesetzung: true,
-      });
-    }
-  }
+  const zuteilungen = ws.lerngruppen.flatMap((l) =>
+    [...l.zeitscheiben, ...l.doppelbesetzungen].map((z) => ({
+      lerngruppe_id: l.lerngruppe_id,
+      person_kuerzel: z.person_kuerzel,
+      gilt_ab: z.gilt_ab,
+      gilt_bis: z.gilt_bis,
+      deputat_ch: z.deputat_stunden_ch,
+      doppelbesetzung: z.doppelbesetzung,
+    })),
+  );
 
   return {
     format: "fachwerk-uv-fassung.v1",
@@ -156,6 +137,28 @@ export function erstelleUvSnapshot(
   };
 }
 
+/** Speichert eine UV-Fassung samt Protokolleintrag (innerhalb der laufenden Transaktion). */
+function speichereFassung(
+  conn: FachwerkConnection,
+  fassungId: string,
+  snapshot: UvFassungSnapshot,
+  backupDatei: string | null,
+  benutzerKennung: string,
+): void {
+  const { plan_id, bezeichnung, erstellt_am } = snapshot;
+  conn.db
+    .insert(uv_fassung)
+    .values({ fassung_id: fassungId, plan_id, bezeichnung, erstellt_am, abzug_json: JSON.stringify(snapshot) })
+    .run();
+  protokolliere(conn, {
+    zeitpunkt: erstellt_am,
+    benutzer_kennung: benutzerKennung,
+    tabelle: "uv_fassung",
+    datensatz_id: fassungId,
+    aktion: "uv_fassung_erstellt",
+    neu: { plan_id, bezeichnung, backup_datei: backupDatei },
+  });
+}
 /** Hält eine benannte UV-Fassung fest (legt vorher automatisch ein VACUUM-INTO-Backup an!). */
 export function erstelleUvFassung(
   conn: FachwerkConnection,
@@ -177,47 +180,13 @@ export function erstelleUvFassung(
     throw new Fachfehler("UV-Fassungen werden nur für Planstände im Status „Planung“ erzeugt.", 400);
   }
 
-  let backupDatei: string | null = null;
-  if (conn.dbPath !== ":memory:" && params.backup_dir) {
-    const ts = new Date().toISOString().replace(/[:.]/g, "-");
-    const target = path.join(params.backup_dir, `vor-uv-fassung-${ts}.sqlite`);
-    const res = createVerifiedBackup(conn.sqlite, target, {
-      maxBackups: 30,
-      prefix: "vor-uv-fassung-",
-    });
-    backupDatei = path.basename(res.backupPath);
-  }
-
-  const jetzt = new Date().toISOString();
-  const snapshot = erstelleUvSnapshot(abzug, paar.plan.plan_id, bez, jetzt);
+  const backupPath = legeVorabBackupAn(conn, params.backup_dir, "vor-uv-fassung", 30);
+  const backupDatei = backupPath ? path.basename(backupPath) : null;
+  const snapshot = erstelleUvSnapshot(abzug, paar.plan.plan_id, bez, new Date().toISOString());
   const fassungId = newId("UVF");
-
-  withImmediateTransaction(conn.sqlite, () => {
-    conn.db
-      .insert(uv_fassung)
-      .values({
-        fassung_id: fassungId,
-        plan_id: paar.plan.plan_id,
-        bezeichnung: bez,
-        erstellt_am: jetzt,
-        abzug_json: JSON.stringify(snapshot),
-      })
-      .run();
-
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "uv_fassung",
-        datensatz_id: fassungId,
-        aktion: "uv_fassung_erstellt",
-        alt_wert_json: null,
-        neu_wert_json: JSON.stringify({ plan_id: paar.plan.plan_id, bezeichnung: bez, backup_datei: backupDatei }),
-      })
-      .run();
-  });
+  withImmediateTransaction(conn.sqlite, () =>
+    speichereFassung(conn, fassungId, snapshot, backupDatei, params.benutzer_kennung),
+  );
 
   return {
     fassung_id: fassungId,
@@ -253,18 +222,17 @@ export function berechneUvFassungsDiff(
   const altSnap = JSON.parse(fRow.abzug_json) as UvFassungSnapshot;
   const neuSnap = erstelleUvSnapshot(abzug, planId, "Aktueller Stand", new Date().toISOString(), zuteilungenOverride);
 
+  /** Vergleichszeichenkette aller Zeitscheiben (Haupt- und Doppelbesetzung) je Lerngruppe. */
   const zSigByLg = (list: UvFassungSnapshot["zuteilungen"] | undefined): Map<string, string> => {
     const grouped = new Map<string, string[]>();
     for (const z of list ?? []) {
-      const arr = grouped.get(z.lerngruppe_id) ?? [];
-      arr.push(`${z.doppelbesetzung ? "D" : "H"}|${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`);
-      grouped.set(z.lerngruppe_id, arr);
+      anhaengen(
+        grouped,
+        z.lerngruppe_id,
+        `${z.doppelbesetzung ? "D" : "H"}|${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`,
+      );
     }
-    const out = new Map<string, string>();
-    for (const [lgId, arr] of grouped.entries()) {
-      out.set(lgId, arr.sort().join(";;"));
-    }
-    return out;
+    return new Map([...grouped].map(([lgId, arr]) => [lgId, arr.sort().join(";;")]));
   };
   const altZSig = zSigByLg(altSnap.zuteilungen);
   const neuZSig = zSigByLg(neuSnap.zuteilungen);
@@ -272,24 +240,27 @@ export function berechneUvFassungsDiff(
   const altById = new Map(altSnap.lerngruppen.map((l) => [l.lerngruppe_id, l]));
   const neuById = new Map(neuSnap.lerngruppen.map((l) => [l.lerngruppe_id, l]));
   const aenderungen: UvFassungAenderung[] = [];
+  const melde = (
+    typ: UvFassungAenderung["typ"],
+    lg: UvFassungSnapshotZeile,
+    altKrz: string | null,
+    neuKrz: string | null,
+    detail: string,
+  ) =>
+    aenderungen.push({
+      typ,
+      bereich: lg.ist_klassenverband ? "Klassenverband" : "Kurs",
+      ...felder(lg, "lerngruppe_id", "fach_kuerzel", "jahrgang", "bezeichnung", "kursart"),
+      wochenstunden_ch: lg.wochenstunden_ch,
+      alt_person_kuerzel: altKrz,
+      neu_person_kuerzel: neuKrz,
+      detail,
+    });
 
   for (const neu of neuSnap.lerngruppen) {
-    const bereich = neu.ist_klassenverband ? "Klassenverband" : "Kurs";
     const alt = altById.get(neu.lerngruppe_id);
     if (!alt) {
-      aenderungen.push({
-        typ: "neu",
-        bereich,
-        lerngruppe_id: neu.lerngruppe_id,
-        fach_kuerzel: neu.fach_kuerzel,
-        jahrgang: neu.jahrgang,
-        bezeichnung: neu.bezeichnung,
-        kursart: neu.kursart,
-        wochenstunden_ch: neu.wochenstunden_ch,
-        alt_person_kuerzel: null,
-        neu_person_kuerzel: neu.person_kuerzel,
-        detail: "Neue Lerngruppe seit Fassung",
-      });
+      melde("neu", neu, null, neu.person_kuerzel, "Neue Lerngruppe seit Fassung");
       continue;
     }
     const gr: string[] = [];
@@ -316,83 +287,29 @@ export function berechneUvFassungsDiff(
     }
     // P1-14 & R7 & N9 & Z5: Unterjährige Zeitscheiben (Haupt- & Doppelbesetzung) und Deputatsabweichungen vollständig vergleichen
     if ((altZSig.get(neu.lerngruppe_id) ?? "") !== (neuZSig.get(neu.lerngruppe_id) ?? "")) {
-      const neuZList = (neuSnap.zuteilungen ?? []).filter((z) => z.lerngruppe_id === neu.lerngruppe_id);
-      const neuScheiben = neuZList
+      const neuScheiben = (neuSnap.zuteilungen ?? [])
+        .filter((z) => z.lerngruppe_id === neu.lerngruppe_id)
         .map(
           (z) =>
             `${z.doppelbesetzung ? "Doppel " : ""}${z.person_kuerzel} (${z.gilt_ab}–${z.gilt_bis}, ${(z.deputat_ch / 100).toFixed(1)} Std.)`,
         )
         .join("; ");
-      const altHauptSig = (altSnap.zuteilungen ?? [])
-        .filter((z) => z.lerngruppe_id === neu.lerngruppe_id && !z.doppelbesetzung)
-        .map((z) => `${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`)
-        .sort()
-        .join(";");
-      const neuHauptSig = neuZList
-        .filter((z) => !z.doppelbesetzung)
-        .map((z) => `${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`)
-        .sort()
-        .join(";");
-      const altDoppelSig = (altSnap.zuteilungen ?? [])
-        .filter((z) => z.lerngruppe_id === neu.lerngruppe_id && z.doppelbesetzung)
-        .map((z) => `${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`)
-        .sort()
-        .join(";");
-      const neuDoppelSig = neuZList
-        .filter((z) => z.doppelbesetzung)
-        .map((z) => `${z.person_kuerzel}|${z.gilt_ab}|${z.gilt_bis}|${z.deputat_ch}`)
-        .sort()
-        .join(";");
-      const hauptGeaendert = altHauptSig !== neuHauptSig;
-      const doppelGeaendert = altDoppelSig !== neuDoppelSig;
-      if (hauptGeaendert || doppelGeaendert || !gr.some((g) => g.startsWith("Lehrkraft") || g.startsWith("Doppelbesetzung"))) {
-        gr.push(`Zeitscheiben/Deputat geändert: ${neuScheiben || "unbesetzt"}`);
-      }
+      gr.push(`Zeitscheiben/Deputat geändert: ${neuScheiben || "unbesetzt"}`);
     }
-    if (gr.length > 0) {
-      aenderungen.push({
-        typ: "geaendert",
-        bereich,
-        lerngruppe_id: neu.lerngruppe_id,
-        fach_kuerzel: neu.fach_kuerzel,
-        jahrgang: neu.jahrgang,
-        bezeichnung: neu.bezeichnung,
-        kursart: neu.kursart,
-        wochenstunden_ch: neu.wochenstunden_ch,
-        alt_person_kuerzel: alt.person_kuerzel,
-        neu_person_kuerzel: neu.person_kuerzel,
-        detail: gr.join(" · "),
-      });
-    }
+    if (gr.length > 0) melde("geaendert", neu, alt.person_kuerzel, neu.person_kuerzel, gr.join(" · "));
   }
 
   for (const alt of altSnap.lerngruppen) {
     if (!neuById.has(alt.lerngruppe_id)) {
-      aenderungen.push({
-        typ: "entfernt",
-        bereich: alt.ist_klassenverband ? "Klassenverband" : "Kurs",
-        lerngruppe_id: alt.lerngruppe_id,
-        fach_kuerzel: alt.fach_kuerzel,
-        jahrgang: alt.jahrgang,
-        bezeichnung: alt.bezeichnung,
-        kursart: alt.kursart,
-        wochenstunden_ch: alt.wochenstunden_ch,
-        alt_person_kuerzel: alt.person_kuerzel,
-        neu_person_kuerzel: null,
-        detail: "Lerngruppe entfallen seit Fassung",
-      });
+      melde("entfernt", alt, alt.person_kuerzel, null, "Lerngruppe entfallen seit Fassung");
     }
   }
 
   // P1-14: Klassenleitungen zwischen Fassung und aktuellem Stand ebenfalls vergleichen
   const klMap = (list: UvFassungSnapshot["klassenleitungen"] | undefined) => {
     const m = new Map<string, string[]>();
-    for (const k of list ?? []) {
-      const key = `${k.klasse}|${k.rolle}`;
-      const arr = m.get(key) ?? [];
-      arr.push(k.person_kuerzel);
-      m.set(key, arr.sort());
-    }
+    for (const k of list ?? []) anhaengen(m, `${k.klasse}|${k.rolle}`, k.person_kuerzel);
+    for (const kuerzel of m.values()) kuerzel.sort();
     return m;
   };
   const altKl = klMap(altSnap.klassenleitungen);
@@ -482,15 +399,8 @@ export function berechneFachschaftsVorlageDaten(
   const lgs = ws.lerngruppen
     .filter((l) => l.fach_id === fachId)
     .map((l) => ({
-      lerngruppe_id: l.lerngruppe_id,
-      jahrgang: l.jahrgang,
-      bezeichnung: l.bezeichnung,
-      kursart: l.kursart,
-      wochenstunden_ch: l.wochenstunden_ch,
-      gilt_in: l.gilt_in,
-      schuelerzahl: l.schuelerzahl,
-      kooperation: l.kooperation,
-      vorgaenger_kuerzel: l.vorgaenger_kuerzel,
+      ...felder(l, "lerngruppe_id", "jahrgang", "bezeichnung", "kursart", "wochenstunden_ch", "gilt_in"),
+      ...felder(l, "schuelerzahl", "kooperation", "vorgaenger_kuerzel"),
       vorbelegung_kuerzel: l.vorbelegung?.person_kuerzel ?? null,
       vorschlag_kuerzel: l.vorschlag?.person_kuerzel ?? null,
       vorschlag_bemerkung: l.vorschlag?.bemerkung ?? null,
@@ -506,11 +416,7 @@ export function berechneFachschaftsVorlageDaten(
     .map((lk) => {
       const q = lk.qualifikationen_je_fach[fachId]!;
       return {
-        person_id: lk.person_id,
-        kuerzel: lk.kuerzel,
-        name: lk.name,
-        vorname: lk.vorname,
-        ist_platzhalter: lk.ist_platzhalter,
+        ...felder(lk, "person_id", "kuerzel", "name", "vorname", "ist_platzhalter"),
         rang_sek1: q.sek1,
         rang_sek2: q.sek2,
         // P1-18: Keine Abgangsdaten (weder rechnerisch noch angekündigte Versetzungen) an Fachschaften herausgeben
@@ -634,22 +540,20 @@ export function berechneWeg1Uebergabeliste(
   }
 
   // 1. Klassenleitungen (im Delta-Modus auf geänderte/neue/entfallene Klassen gefiltert, P1-14)
-  const klAufgabeIds = new Set(abzug.aufgaben.filter((a) => a.art === "Klassenleitung").map((a) => a.aufgabe_id));
   const klassenleitungen = [
-    ...abzug.einsaetze
-      .filter((e) => e.plan_id === ws.plan.plan_id && klAufgabeIds.has(e.aufgabe_id))
+    ...klassenleitungsEinsaetze(abzug, ws.plan.plan_id)
       .filter((e) => !deltaKlKeys || deltaKlKeys.has(`${e.detail}|${e.rolle}`))
       .map((e) => {
         const p = personById.get(e.person_id);
         return {
           klasse: e.detail,
           person_kuerzel: p?.kuerzel ?? e.person_id,
-          person_name: p ? `${p.name}${p.vorname ? `, ${p.vorname}` : ""}` : e.person_id,
+          person_name: p ? personName(p) : e.person_id,
           rolle: e.rolle,
         };
       }),
     ...entfernteKlEintraege,
-  ].sort((a, b) => a.klasse.localeCompare(b.klasse, "de", { numeric: true }) || a.rolle.localeCompare(b.rolle, "de"));
+  ].sort(nachKlasseUndRolle);
 
   const zielLgs = filterIds
     ? ws.lerngruppen.filter((l) => filterIds!.has(l.lerngruppe_id))
@@ -678,40 +582,45 @@ export function berechneWeg1Uebergabeliste(
     return teile.join(" · ");
   };
 
+  const besetzung = (l: (typeof ws.lerngruppen)[number], inklKoop: boolean) => ({
+    lehrkraft_kuerzel: l.wirksam?.person_kuerzel ?? "UNBESETZT",
+    lehrkraft_name: l.wirksam?.person_name ?? "",
+    doppelbesetzung: formatDoppelUebergabe(l),
+    hinweis: formatHinweisUebergabe(l, inklKoop),
+  });
+  const entfalleneBesetzung = (l: UvFassungSnapshotZeile) => ({
+    lehrkraft_kuerzel: "ENTFALLEN",
+    lehrkraft_name: `war ${l.person_kuerzel ?? "unbesetzt"}`,
+    doppelbesetzung: "",
+    hinweis: "ENTFALLEN seit Fassung – im SVWS entfernen",
+  });
+  const istOberstufe = (l: UvFassungSnapshotZeile) => /^(EF|Q1|Q2)$/i.test(l.jahrgang);
+  type UebergabeLg = Omit<
+    UvFassungSnapshotZeile,
+    "person_id" | "person_kuerzel" | "ebene" | "doppel_kuerzel" | "bemerkung"
+  >;
+  const kursZeile = (l: UebergabeLg) => ({
+    lerngruppe_id: l.lerngruppe_id,
+    kurzbez: l.svws_kurzbez || l.bezeichnung,
+    ...felder(l, "jahrgang", "fach_kuerzel", "kursart", "wochenstunden_ch", "gilt_in"),
+    schiene: l.schiene ?? "",
+  });
+  const klassenZeile = (l: UebergabeLg) => ({
+    lerngruppe_id: l.lerngruppe_id,
+    klasse: l.klassen_kuerzel || l.bezeichnung,
+    jahrgang: l.jahrgang,
+    fach_kuerzel: l.fach_kuerzel,
+    wochenstunden_ch: l.wochenstunden_ch,
+    gilt_in: l.gilt_in,
+  });
   // 2. Kurse & Kurslehrkräfte (inkl. entfallener Kurse im Delta-Modus, P1-14, R7, N9)
   const kurse = [
     ...zielLgs
       .filter((l) => !l.ist_klassenverband || l.stufe === "Sek II")
-      .map((l) => ({
-        lerngruppe_id: l.lerngruppe_id,
-        kurzbez: l.svws_kurzbez || l.bezeichnung,
-        jahrgang: l.jahrgang,
-        fach_kuerzel: l.fach_kuerzel,
-        kursart: l.kursart,
-        wochenstunden_ch: l.wochenstunden_ch,
-        gilt_in: l.gilt_in,
-        schiene: l.schiene ?? "",
-        lehrkraft_kuerzel: l.wirksam?.person_kuerzel ?? "UNBESETZT",
-        lehrkraft_name: l.wirksam?.person_name ?? "",
-        doppelbesetzung: formatDoppelUebergabe(l),
-        hinweis: formatHinweisUebergabe(l, true),
-      })),
+      .map((l) => ({ ...kursZeile(l), ...besetzung(l, true) })),
     ...entfernteLgEintraege
-      .filter((l) => !l.ist_klassenverband || /^(EF|Q1|Q2)$/i.test(l.jahrgang))
-      .map((l) => ({
-        lerngruppe_id: l.lerngruppe_id,
-        kurzbez: l.svws_kurzbez || l.bezeichnung,
-        jahrgang: l.jahrgang,
-        fach_kuerzel: l.fach_kuerzel,
-        kursart: l.kursart,
-        wochenstunden_ch: l.wochenstunden_ch,
-        gilt_in: l.gilt_in,
-        schiene: l.schiene ?? "",
-        lehrkraft_kuerzel: "ENTFALLEN",
-        lehrkraft_name: `war ${l.person_kuerzel ?? "unbesetzt"}`,
-        doppelbesetzung: "",
-        hinweis: "ENTFALLEN seit Fassung – im SVWS entfernen",
-      })),
+      .filter((l) => !l.ist_klassenverband || istOberstufe(l))
+      .map((l) => ({ ...kursZeile(l), ...entfalleneBesetzung(l) })),
   ].sort(
     (a, b) =>
       a.jahrgang.localeCompare(b.jahrgang, "de", { numeric: true }) ||
@@ -723,32 +632,10 @@ export function berechneWeg1Uebergabeliste(
   const klassenverband = [
     ...zielLgs
       .filter((l) => l.ist_klassenverband && l.stufe !== "Sek II")
-      .map((l) => ({
-        lerngruppe_id: l.lerngruppe_id,
-        klasse: l.klassen_kuerzel || l.bezeichnung,
-        jahrgang: l.jahrgang,
-        fach_kuerzel: l.fach_kuerzel,
-        wochenstunden_ch: l.wochenstunden_ch,
-        gilt_in: l.gilt_in,
-        lehrkraft_kuerzel: l.wirksam?.person_kuerzel ?? "UNBESETZT",
-        lehrkraft_name: l.wirksam?.person_name ?? "",
-        doppelbesetzung: formatDoppelUebergabe(l),
-        hinweis: formatHinweisUebergabe(l, false),
-      })),
+      .map((l) => ({ ...klassenZeile(l), ...besetzung(l, false) })),
     ...entfernteLgEintraege
-      .filter((l) => l.ist_klassenverband && !/^(EF|Q1|Q2)$/i.test(l.jahrgang))
-      .map((l) => ({
-        lerngruppe_id: l.lerngruppe_id,
-        klasse: l.klassen_kuerzel || l.bezeichnung,
-        jahrgang: l.jahrgang,
-        fach_kuerzel: l.fach_kuerzel,
-        wochenstunden_ch: l.wochenstunden_ch,
-        gilt_in: l.gilt_in,
-        lehrkraft_kuerzel: "ENTFALLEN",
-        lehrkraft_name: `war ${l.person_kuerzel ?? "unbesetzt"}`,
-        doppelbesetzung: "",
-        hinweis: "ENTFALLEN seit Fassung – im SVWS entfernen",
-      })),
+      .filter((l) => l.ist_klassenverband && !istOberstufe(l))
+      .map((l) => ({ ...klassenZeile(l), ...entfalleneBesetzung(l) })),
   ].sort(
     (a, b) =>
       a.klasse.localeCompare(b.klasse, "de", { numeric: true }) ||
@@ -757,11 +644,6 @@ export function berechneWeg1Uebergabeliste(
 
   // 4. Abweichungen gegenüber Fachschaftsvorschlag und Vorjahr (P2-23: ohne interne SL-Freitextbegründung ans Sekretariat)
   const aenderungenGegenueberVorschlag = ws.lerngruppen
-    .filter(
-      (l) =>
-        (l.vorschlag && l.wirksam && l.vorschlag.person_id !== l.wirksam.person_id) ||
-        (l.vorgaenger_kuerzel && l.wirksam && l.vorgaenger_kuerzel !== l.wirksam.person_kuerzel),
-    )
     .map((l) => {
       const gruende: string[] = [];
       if (l.vorschlag && l.wirksam && l.vorschlag.person_id !== l.wirksam.person_id) {
@@ -779,7 +661,8 @@ export function berechneWeg1Uebergabeliste(
         entscheidung_kuerzel: l.wirksam?.person_kuerzel ?? "–",
         begruendung: gruende.join(" · "),
       };
-    });
+    })
+    .filter((zeile) => zeile.begruendung !== "");
 
   return {
     schulname: abzug.schule_einstellung?.schulname ?? "Fachwerk",
@@ -812,95 +695,41 @@ function csvCell(val: string | number | null | undefined): string {
 /** Erzeugt Weg 1 Übergabeliste als sauberes Semikolon-CSV (UTF-8 mit BOM für deutsches Excel/LibreOffice). */
 export function erzeugeWeg1UebergabelisteCsv(daten: UebergabelisteDaten): string {
   const lines: string[] = [];
-  lines.push(["Bereich", "Klasse/KurzBez", "Jahrgang", "Fach", "Kursart/Rolle", "Std", "Halbjahre", "Schiene", "Lehrkraft", "Name", "Doppelbesetzung", "Hinweis"].map(csvCell).join(";"));
+  const zeile = (...zellen: Array<string | null>) => lines.push(zellen.map(csvCell).join(";"));
+  const std = (ch: Centihours) => (ch / 100).toFixed(2).replace(".", ",");
+  const kopf = ["Bereich", "Klasse/KurzBez", "Jahrgang", "Fach", "Kursart/Rolle", "Std", "Halbjahre", "Schiene"];
+  zeile(...kopf, "Lehrkraft", "Name", "Doppelbesetzung", "Hinweis");
 
   for (const kl of daten.klassenleitungen) {
-    lines.push(
-      ["1_Klassenleitung", kl.klasse, "", "", kl.rolle, "", "beide", "", kl.person_kuerzel, kl.person_name, "", ""].map(csvCell).join(";"),
-    );
+    zeile("1_Klassenleitung", kl.klasse, "", "", kl.rolle, "", "beide", "", kl.person_kuerzel, kl.person_name, "", "");
   }
+  const besetzung = (l: UebergabelisteDaten["kurse"][number] | UebergabelisteDaten["klassenverband"][number]) =>
+    [l.lehrkraft_kuerzel, l.lehrkraft_name, l.doppelbesetzung, l.hinweis] as const;
   for (const k of daten.kurse) {
-    lines.push(
-      [
-        "2_Kurs",
-        k.kurzbez,
-        k.jahrgang,
-        k.fach_kuerzel,
-        k.kursart,
-        (k.wochenstunden_ch / 100).toFixed(2).replace(".", ","),
-        k.gilt_in,
-        k.schiene,
-        k.lehrkraft_kuerzel,
-        k.lehrkraft_name,
-        k.doppelbesetzung,
-        k.hinweis,
-      ]
-        .map(csvCell)
-        .join(";"),
-    );
+    const kurs = [k.kurzbez, k.jahrgang, k.fach_kuerzel, k.kursart, std(k.wochenstunden_ch), k.gilt_in, k.schiene];
+    zeile("2_Kurs", ...kurs, ...besetzung(k));
   }
   for (const kv of daten.klassenverband) {
-    lines.push(
-      [
-        "3_Klassenverband",
-        kv.klasse,
-        kv.jahrgang,
-        kv.fach_kuerzel,
-        "Klassenverband",
-        (kv.wochenstunden_ch / 100).toFixed(2).replace(".", ","),
-        kv.gilt_in,
-        "",
-        kv.lehrkraft_kuerzel,
-        kv.lehrkraft_name,
-        kv.doppelbesetzung,
-        kv.hinweis,
-      ]
-        .map(csvCell)
-        .join(";"),
-    );
+    const klasse = [kv.klasse, kv.jahrgang, kv.fach_kuerzel, "Klassenverband", std(kv.wochenstunden_ch), kv.gilt_in, ""];
+    zeile("3_Klassenverband", ...klasse, ...besetzung(kv));
   }
   // N9: Abschnitt 4 (Änderungsliste) analog zum Excel-Blatt 4 auch in der CSV-Ausgabe mitführen
+  const aenderung = (
+    a: { bezeichnung: string; jahrgang: string; fach_kuerzel: string },
+    [art, stunden, lehrkraft, vorher, grund]: [string, string, string, string, string],
+  ) => {
+    const lg = [a.bezeichnung, a.jahrgang, a.fach_kuerzel];
+    zeile("4_Aenderungsliste", ...lg, art, stunden, "", "", lehrkraft, vorher, "", grund);
+  };
   if (daten.delta_seit_fassung) {
     for (const a of daten.aenderungen_seit_fassung) {
-      lines.push(
-        [
-          "4_Aenderungsliste",
-          a.bezeichnung,
-          a.jahrgang,
-          a.fach_kuerzel,
-          a.typ,
-          (a.wochenstunden_ch / 100).toFixed(2).replace(".", ","),
-          "",
-          "",
-          a.neu_person_kuerzel ?? "–",
-          `Vorher: ${a.alt_person_kuerzel ?? "–"}`,
-          "",
-          a.detail,
-        ]
-          .map(csvCell)
-          .join(";"),
-      );
+      const vorher = `Vorher: ${a.alt_person_kuerzel ?? "–"}`;
+      aenderung(a, [a.typ, std(a.wochenstunden_ch), a.neu_person_kuerzel ?? "–", vorher, a.detail]);
     }
   } else {
     for (const a of daten.aenderungen_gegenueber_vorschlag) {
-      lines.push(
-        [
-          "4_Aenderungsliste",
-          a.bezeichnung,
-          a.jahrgang,
-          a.fach_kuerzel,
-          "Abweichung",
-          "",
-          "",
-          "",
-          a.entscheidung_kuerzel,
-          `Vorjahr: ${a.vorjahr_kuerzel} / FS: ${a.vorschlag_kuerzel}`,
-          "",
-          a.begruendung,
-        ]
-          .map(csvCell)
-          .join(";"),
-      );
+      const vorher = `Vorjahr: ${a.vorjahr_kuerzel} / FS: ${a.vorschlag_kuerzel}`;
+      aenderung(a, ["Abweichung", "", a.entscheidung_kuerzel, vorher, a.begruendung]);
     }
   }
   return "\uFEFF" + lines.join("\r\n") + "\r\n";
@@ -945,6 +774,33 @@ function normKey(s: string | null | undefined): string {
   return (s ?? "").trim().toUpperCase().replace(/\s+/g, "");
 }
 
+/** Bereich, Anzeigename und Abgleichsschlüssel einer Lerngruppe (UV wie SVWS nach denselben Regeln). */
+function abgleichsZuordnung(
+  lg: Pick<LerngruppeRec, "kursart" | "bezeichnung" | "jahrgang" | "klassen_kuerzel" | "svws_kurzbez">,
+  stufe: string | null | undefined,
+  fachKrz: string,
+): { bereich: "Kurs" | "Klassenverband"; bezeichnung: string; schluessel: string } {
+  if (istKlassenverbandKursart(lg.kursart) && stufe !== "Sek II") {
+    const bezeichnung = lg.klassen_kuerzel || lg.bezeichnung;
+    return { bereich: "Klassenverband", bezeichnung, schluessel: `KV|${normKey(bezeichnung)}|${normKey(fachKrz)}` };
+  }
+  const bezeichnung = lg.svws_kurzbez || lg.bezeichnung;
+  const jahrgang = normKey(kanonischerJahrgang(lg.jahrgang));
+  return { bereich: "Kurs", bezeichnung, schluessel: `K|${normKey(bezeichnung)}|${normKey(fachKrz)}|${jahrgang}` };
+}
+
+function planFachKuerzel(abzug: PlanAbzug, aufgabeId: string): { fachKrz: string; stufe: string | null | undefined } {
+  const aufg = abzug.aufgaben.find((a) => a.aufgabe_id === aufgabeId);
+  const f = aufg?.fach_id ? abzug.faecher.find((x) => x.fach_id === aufg.fach_id) : undefined;
+  return { fachKrz: (f?.kuerzel ?? "?").toUpperCase(), stufe: aufg?.stufe };
+}
+
+/** Lerngruppen des Pakets mit echtem Bedarf samt Fachkürzel für den Abgleich. */
+function abzugleichendePaketLerngruppen(paket: ImportPaketV1) {
+  return paket.lerngruppen
+    .filter((slg) => !slg.scheingruppe_ohne_bedarf && slg.wochenstunden_ch > 0)
+    .map((slg) => ({ slg, fachKrz: (slg.fach_statistik_krz || slg.fach_krz).trim().toUpperCase() }));
+}
 /**
  * Vergleicht ein SVWS-Importpaket Zeile für Zeile gegen einen geplanten/entschiedenen UV-Plan
  * (Weg 1 Rückkontroll-Abgleich, rein lesend – verändert die Datenbank nicht!).
@@ -957,113 +813,68 @@ export function vergleicheImportPaketMitUvPlan(
   const paar = ermittleJahrespaar(abzug, uvPlanId);
   if (!paar) throw new Fachfehler(`UV-Planstand nicht gefunden: ${uvPlanId}`, 404);
 
-  const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
-  const fachById = new Map(abzug.faecher.map((f) => [f.fach_id, f]));
   const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
+  const uvKuerzel = (pid: string) => personById.get(pid)?.kuerzel.trim().toUpperCase() ?? pid;
   const svwsLehrerKrz = new Map(paket.personen.map((p) => [p.svws_id, p.kuerzel.trim().toUpperCase()]));
+  const svwsKuerzel = (id: number) => svwsLehrerKrz.get(id) ?? `#${id}`;
 
   // UV-Bestand im Ziel-Halbjahr aufbauen (P1-15: alle Teilgruppen + Doppelbesetzungen + Deputat vergleichen!)
   const uvLgs = holeJahrespaarLerngruppen(abzug, paar).filter(
     (l) => giltLerngruppeImPlan(l, paar.plan) && l.wochenstunden_ch > 0 && l.kooperation !== "Kurs an Partnerschule",
   );
   const wirksamUv = ermittleWirksameZuteilungen(abzug, paar.plan.plan_id);
-  const uvHauptByLg = new Map<string, Array<{ kuerzel: string; depCh: Centihours }>>();
-  const uvDoppelByLg = new Map<string, Array<{ kuerzel: string; depCh: Centihours }>>();
-  for (const w of wirksamUv) {
-    const krz = personById.get(w.zuteilung.person_id)?.kuerzel.trim().toUpperCase() ?? w.zuteilung.person_id;
-    const targetMap = w.zuteilung.doppelbesetzung ? uvDoppelByLg : uvHauptByLg;
-    const arr = targetMap.get(w.lerngruppe.lerngruppe_id) ?? [];
-    arr.push({ kuerzel: krz, depCh: w.zuteilung.deputat_stunden_ch });
-    targetMap.set(w.lerngruppe.lerngruppe_id, arr);
+  type Besetzung = { kuerzel: string; depCh: Centihours; doppel: boolean };
+  const uvBesetzungByLg = new Map<string, Besetzung[]>();
+  for (const { lerngruppe: lg, zuteilung: z } of wirksamUv) {
+    const eintrag = { kuerzel: uvKuerzel(z.person_id), depCh: z.deputat_stunden_ch, doppel: z.doppelbesetzung };
+    anhaengen(uvBesetzungByLg, lg.lerngruppe_id, eintrag);
   }
 
-  type NormLg = {
-    bereich: "Kurs" | "Klassenverband";
-    schluessel: string;
-    bezeichnung: string;
+  type NormLg = ReturnType<typeof abgleichsZuordnung> & {
     fachKrz: string;
     jahrgang: string;
     lehrkraft: string | null;
     stundenCh: Centihours;
     deputatCh: Centihours;
     doppel: string[];
-    signatur: string;
   };
-
-  const buildNormLg = (input: Omit<NormLg, "signatur">): NormLg => {
-    const doppelSort = [...input.doppel].sort();
+  const buildNormLg = (
+    lg: Parameters<typeof abgleichsZuordnung>[0] & { wochenstunden_ch: Centihours },
+    stufe: string | null | undefined,
+    fachKrz: string,
+    besetzung: Besetzung[],
+  ): NormLg => {
+    const haupt = besetzung.filter((b) => !b.doppel).sort((a, b) => a.kuerzel.localeCompare(b.kuerzel));
     return {
-      ...input,
-      doppel: doppelSort,
-      signatur: `${input.lehrkraft ?? "UNBESETZT"}|${input.stundenCh}|${input.deputatCh}|${doppelSort.join(",")}`,
+      ...abgleichsZuordnung(lg, stufe, fachKrz),
+      fachKrz,
+      jahrgang: kanonischerJahrgang(lg.jahrgang),
+      lehrkraft: haupt.length > 0 ? haupt.map((h) => h.kuerzel).join("+") : null,
+      stundenCh: lg.wochenstunden_ch,
+      deputatCh: haupt.length > 0 ? haupt.reduce((acc, h) => acc + h.depCh, 0) : lg.wochenstunden_ch,
+      doppel: besetzung
+        .filter((b) => b.doppel)
+        .map((d) => `${d.kuerzel}:${d.depCh}`)
+        .sort(),
     };
   };
 
   const uvBuckets = new Map<string, NormLg[]>();
   for (const lg of uvLgs) {
-    const aufg = aufgabeById.get(lg.aufgabe_id);
-    const f = aufg?.fach_id ? fachById.get(aufg.fach_id) : undefined;
-    const fKrz = (f?.kuerzel ?? "?").toUpperCase();
-    const istKv = istKlassenverbandKursart(lg.kursart) && aufg?.stufe !== "Sek II";
-    const key = istKv
-      ? `KV|${normKey(lg.klassen_kuerzel || lg.bezeichnung)}|${normKey(fKrz)}`
-      : `K|${normKey(lg.svws_kurzbez || lg.bezeichnung)}|${normKey(fKrz)}|${normKey(kanonischerJahrgang(lg.jahrgang))}`;
-    const hauptList = (uvHauptByLg.get(lg.lerngruppe_id) ?? []).sort((a, b) => a.kuerzel.localeCompare(b.kuerzel));
-    const hauptKrz = hauptList.length > 0 ? hauptList.map((h) => h.kuerzel).join("+") : null;
-    const hauptDep = hauptList.length > 0 ? hauptList.reduce((acc, h) => acc + h.depCh, 0) : lg.wochenstunden_ch;
-    const doppel = (uvDoppelByLg.get(lg.lerngruppe_id) ?? []).map((d) => `${d.kuerzel}:${d.depCh}`);
-    const list = uvBuckets.get(key) ?? [];
-    list.push(
-      buildNormLg({
-        bereich: istKv ? "Klassenverband" : "Kurs",
-        schluessel: key,
-        bezeichnung: istKv ? (lg.klassen_kuerzel || lg.bezeichnung) : (lg.svws_kurzbez || lg.bezeichnung),
-        fachKrz: fKrz,
-        jahrgang: kanonischerJahrgang(lg.jahrgang),
-        lehrkraft: hauptKrz,
-        stundenCh: lg.wochenstunden_ch,
-        deputatCh: hauptDep,
-        doppel,
-      }),
-    );
-    uvBuckets.set(key, list);
+    const { fachKrz, stufe } = planFachKuerzel(abzug, lg.aufgabe_id);
+    const norm = buildNormLg(lg, stufe, fachKrz, uvBesetzungByLg.get(lg.lerngruppe_id) ?? []);
+    anhaengen(uvBuckets, norm.schluessel, norm);
   }
 
   const svwsBuckets = new Map<string, NormLg[]>();
-  for (const slg of paket.lerngruppen) {
-    if (slg.scheingruppe_ohne_bedarf || slg.wochenstunden_ch <= 0) continue;
-    const fKrz = (slg.fach_statistik_krz || slg.fach_krz).trim().toUpperCase();
-    const istKv = istKlassenverbandKursart(slg.kursart) && slg.stufe !== "Sek II";
-    const key = istKv
-      ? `KV|${normKey(slg.klassen_kuerzel || slg.bezeichnung)}|${normKey(fKrz)}`
-      : `K|${normKey(slg.svws_kurzbez || slg.bezeichnung)}|${normKey(fKrz)}|${normKey(kanonischerJahrgang(slg.jahrgang))}`;
-    const hauptList = slg.zuteilungen
-      .filter((z) => !z.doppelbesetzung)
-      .map((z) => ({
-        kuerzel: svwsLehrerKrz.get(z.svws_lehrer_id) ?? `#${z.svws_lehrer_id}`,
-        depCh: z.deputat_stunden_ch,
-      }))
-      .sort((a, b) => a.kuerzel.localeCompare(b.kuerzel));
-    const hauptKrz = hauptList.length > 0 ? hauptList.map((h) => h.kuerzel).join("+") : null;
-    const hauptDep = hauptList.length > 0 ? hauptList.reduce((acc, h) => acc + h.depCh, 0) : slg.wochenstunden_ch;
-    const doppel = slg.zuteilungen
-      .filter((z) => z.doppelbesetzung)
-      .map((z) => `${svwsLehrerKrz.get(z.svws_lehrer_id) ?? `#${z.svws_lehrer_id}`}:${z.deputat_stunden_ch}`);
-    const list = svwsBuckets.get(key) ?? [];
-    list.push(
-      buildNormLg({
-        bereich: istKv ? "Klassenverband" : "Kurs",
-        schluessel: key,
-        bezeichnung: istKv ? (slg.klassen_kuerzel || slg.bezeichnung) : (slg.svws_kurzbez || slg.bezeichnung),
-        fachKrz: fKrz,
-        jahrgang: kanonischerJahrgang(slg.jahrgang),
-        lehrkraft: hauptKrz,
-        stundenCh: slg.wochenstunden_ch,
-        deputatCh: hauptDep,
-        doppel,
-      }),
-    );
-    svwsBuckets.set(key, list);
+  for (const { slg, fachKrz } of abzugleichendePaketLerngruppen(paket)) {
+    const besetzung = slg.zuteilungen.map((z) => ({
+      kuerzel: svwsKuerzel(z.svws_lehrer_id),
+      depCh: z.deputat_stunden_ch,
+      doppel: Boolean(z.doppelbesetzung),
+    }));
+    const norm = buildNormLg(slg, slg.stufe, fachKrz, besetzung);
+    anhaengen(svwsBuckets, norm.schluessel, norm);
   }
 
   const eintraege: RueckkontrolleEintrag[] = [];
@@ -1073,15 +884,36 @@ export function vergleicheImportPaketMitUvPlan(
     return dStr ? `${n.lehrkraft ?? "unbesetzt"} (+${dStr})` : n.lehrkraft;
   };
 
+  const std = (ch: Centihours) => (ch / 100).toFixed(1);
   const alleKeys = new Set([...uvBuckets.keys(), ...svwsBuckets.keys()]);
   for (const key of alleKeys) {
     const uvList = [...(uvBuckets.get(key) ?? [])];
     const svList = [...(svwsBuckets.get(key) ?? [])];
     const mehrteilig = uvList.length > 1 || svList.length > 1;
     let teilIdx = 0;
-    const nextSchluessel = () => {
+    const melde = (
+      status: RueckkontrolleEintrag["status"],
+      uv: NormLg | null,
+      sv: NormLg | null,
+      detail: (uvLabel: string | null, svLabel: string | null) => string,
+    ) => {
       teilIdx += 1;
-      return mehrteilig ? `${key}#${teilIdx}` : key;
+      const lg = (uv ?? sv)!;
+      const uvLabel = uv ? formatLkMitDoppel(uv) : null;
+      const svLabel = sv ? formatLkMitDoppel(sv) : null;
+      eintraege.push({
+        status,
+        bereich: lg.bereich,
+        schluessel: mehrteilig ? `${key}#${teilIdx}` : key,
+        bezeichnung: lg.bezeichnung,
+        fach_kuerzel: lg.fachKrz,
+        jahrgang: lg.jahrgang,
+        uv_lehrkraft: uvLabel,
+        svws_lehrkraft: svLabel,
+        uv_stunden_ch: uv?.stundenCh ?? null,
+        svws_stunden_ch: sv?.stundenCh ?? null,
+        detail: detail(uvLabel, svLabel),
+      });
     };
 
     // 1. Exakte Treffer (Multimenge) abgleichen
@@ -1095,20 +927,7 @@ export function vergleicheImportPaketMitUvPlan(
           sv.doppel.join(",") === uv.doppel.join(","),
       );
       if (exactIdx >= 0) {
-        const sv = svList.splice(exactIdx, 1)[0]!;
-        eintraege.push({
-          status: "ok",
-          bereich: uv.bereich,
-          schluessel: nextSchluessel(),
-          bezeichnung: uv.bezeichnung,
-          fach_kuerzel: uv.fachKrz,
-          jahrgang: uv.jahrgang,
-          uv_lehrkraft: formatLkMitDoppel(uv),
-          svws_lehrkraft: formatLkMitDoppel(sv),
-          uv_stunden_ch: uv.stundenCh,
-          svws_stunden_ch: sv.stundenCh,
-          detail: "Übereinstimmend",
-        });
+        melde("ok", uv, svList.splice(exactIdx, 1)[0]!, () => "Übereinstimmend");
       } else {
         restUv.push(uv);
       }
@@ -1119,183 +938,102 @@ export function vergleicheImportPaketMitUvPlan(
     for (let i = 0; i < paarAnzahl; i++) {
       const uv = restUv[i]!;
       const sv = svList[i]!;
-      const uvLabel = formatLkMitDoppel(uv);
-      const svLabel = formatLkMitDoppel(sv);
       if (uv.lehrkraft !== sv.lehrkraft || uv.doppel.join(",") !== sv.doppel.join(",")) {
-        eintraege.push({
-          status: "abweichende_lehrkraft",
-          bereich: uv.bereich,
-          schluessel: nextSchluessel(),
-          bezeichnung: uv.bezeichnung,
-          fach_kuerzel: uv.fachKrz,
-          jahrgang: uv.jahrgang,
-          uv_lehrkraft: uvLabel,
-          svws_lehrkraft: svLabel,
-          uv_stunden_ch: uv.stundenCh,
-          svws_stunden_ch: sv.stundenCh,
-          detail: `Besetzung weicht ab: UV = ${uvLabel ?? "unbesetzt"} vs. SVWS = ${svLabel ?? "unbesetzt"}.`,
-        });
+        melde(
+          "abweichende_lehrkraft",
+          uv,
+          sv,
+          (u, s) => `Besetzung weicht ab: UV = ${u ?? "unbesetzt"} vs. SVWS = ${s ?? "unbesetzt"}.`,
+        );
       } else {
-        eintraege.push({
-          status: "abweichende_stunden",
-          bereich: uv.bereich,
-          schluessel: nextSchluessel(),
-          bezeichnung: uv.bezeichnung,
-          fach_kuerzel: uv.fachKrz,
-          jahrgang: uv.jahrgang,
-          uv_lehrkraft: uvLabel,
-          svws_lehrkraft: svLabel,
-          uv_stunden_ch: uv.stundenCh,
-          svws_stunden_ch: sv.stundenCh,
-          detail: `Stunden/Deputat weichen ab: UV = ${(uv.stundenCh / 100).toFixed(1)}/${(uv.deputatCh / 100).toFixed(1)} Std. vs. SVWS = ${(sv.stundenCh / 100).toFixed(1)}/${(sv.deputatCh / 100).toFixed(1)} Std.`,
-        });
+        const beide = (n: NormLg) => `${std(n.stundenCh)}/${std(n.deputatCh)} Std.`;
+        melde(
+          "abweichende_stunden",
+          uv,
+          sv,
+          () => `Stunden/Deputat weichen ab: UV = ${beide(uv)} vs. SVWS = ${beide(sv)}`,
+        );
       }
     }
 
     // 3. Überschüssige UV-Gruppen → fehlt_im_svws
-    for (let i = paarAnzahl; i < restUv.length; i++) {
-      const uv = restUv[i]!;
-      const uvLabel = formatLkMitDoppel(uv);
-      eintraege.push({
-        status: "fehlt_im_svws",
-        bereich: uv.bereich,
-        schluessel: nextSchluessel(),
-        bezeichnung: uv.bezeichnung,
-        fach_kuerzel: uv.fachKrz,
-        jahrgang: uv.jahrgang,
-        uv_lehrkraft: uvLabel,
-        svws_lehrkraft: null,
-        uv_stunden_ch: uv.stundenCh,
-        svws_stunden_ch: null,
-        detail: `In UV geplant (${uvLabel ?? "unbesetzt"}, ${(uv.stundenCh / 100).toFixed(1)} Std.), im SVWS-Paket nicht gefunden.`,
-      });
+    for (const uv of restUv.slice(paarAnzahl)) {
+      melde(
+        "fehlt_im_svws",
+        uv,
+        null,
+        (u) => `In UV geplant (${u ?? "unbesetzt"}, ${std(uv.stundenCh)} Std.), im SVWS-Paket nicht gefunden.`,
+      );
     }
 
     // 4. Überschüssige SVWS-Gruppen (z. B. zusätzliche Teilgruppe) → neu_im_svws
-    for (let i = paarAnzahl; i < svList.length; i++) {
-      const sv = svList[i]!;
-      const svLabel = formatLkMitDoppel(sv);
-      eintraege.push({
-        status: "neu_im_svws",
-        bereich: sv.bereich,
-        schluessel: nextSchluessel(),
-        bezeichnung: sv.bezeichnung,
-        fach_kuerzel: sv.fachKrz,
-        jahrgang: sv.jahrgang,
-        uv_lehrkraft: null,
-        svws_lehrkraft: svLabel,
-        uv_stunden_ch: null,
-        svws_stunden_ch: sv.stundenCh,
-        detail: `Im SVWS vorhanden (${svLabel ?? "unbesetzt"}, ${(sv.stundenCh / 100).toFixed(1)} Std.), in UV nicht geplant.`,
-      });
+    for (const sv of svList.slice(paarAnzahl)) {
+      melde(
+        "neu_im_svws",
+        null,
+        sv,
+        (_, s) => `Im SVWS vorhanden (${s ?? "unbesetzt"}, ${std(sv.stundenCh)} Std.), in UV nicht geplant.`,
+      );
     }
   }
 
   // Klassenleitungen (Leitung UND Stellvertretung, P1-15) ebenfalls gegenprüfen
-  const klAufgabeIds = new Set(abzug.aufgaben.filter((a) => a.art === "Klassenleitung").map((a) => a.aufgabe_id));
   const uvKlMap = new Map<string, string[]>();
-  for (const e of abzug.einsaetze) {
-    if (e.plan_id === paar.plan.plan_id && klAufgabeIds.has(e.aufgabe_id)) {
-      const krz = personById.get(e.person_id)?.kuerzel.trim().toUpperCase() ?? e.person_id;
-      const k = `${normKey(e.detail)}|${e.rolle}`;
-      const arr = uvKlMap.get(k) ?? [];
-      arr.push(krz);
-      uvKlMap.set(k, arr.sort());
-    }
+  for (const e of klassenleitungsEinsaetze(abzug, paar.plan.plan_id)) {
+    anhaengen(uvKlMap, `${normKey(e.detail)}|${e.rolle}`, uvKuerzel(e.person_id));
   }
   const svKlMap = new Map<string, string[]>();
   for (const kl of paket.klassenleitungen) {
-    const krz = svwsLehrerKrz.get(kl.svws_lehrer_id) ?? `#${kl.svws_lehrer_id}`;
-    const k = `${normKey(kl.klassen_kuerzel)}|${kl.rolle}`;
-    const arr = svKlMap.get(k) ?? [];
-    arr.push(krz);
-    svKlMap.set(k, arr.sort());
+    anhaengen(svKlMap, `${normKey(kl.klassen_kuerzel)}|${kl.rolle}`, svwsKuerzel(kl.svws_lehrer_id));
   }
   const alleKl = new Set([...uvKlMap.keys(), ...svKlMap.keys()]);
   for (const klComposite of alleKl) {
     const [klKey = "", rolle = "Leitung"] = klComposite.split("|");
-    const uvK = (uvKlMap.get(klComposite) ?? []).join("/") || null;
-    const svK = (svKlMap.get(klComposite) ?? []).join("/") || null;
+    const uvK = (uvKlMap.get(klComposite) ?? []).sort().join("/") || null;
+    const svK = (svKlMap.get(klComposite) ?? []).sort().join("/") || null;
     const schluessel = rolle === "Leitung" ? `KL|${klKey}` : `KL|${klKey}|${rolle}`;
     const bez = rolle === "Leitung" ? klKey : `${klKey} (${rolle})`;
-    if (uvK === svK) {
-      eintraege.push({
-        status: "ok",
-        bereich: "Klassenleitung",
-        schluessel,
-        bezeichnung: bez,
-        fach_kuerzel: "KL",
-        jahrgang: klKey.replace(/[A-Z]+$/i, ""),
-        uv_lehrkraft: uvK,
-        svws_lehrkraft: svK,
-        uv_stunden_ch: null,
-        svws_stunden_ch: null,
-        detail: `Klassenleitung (${rolle}) übereinstimmend`,
-      });
-    } else if (!svK) {
-      eintraege.push({
-        status: "fehlt_im_svws",
-        bereich: "Klassenleitung",
-        schluessel,
-        bezeichnung: bez,
-        fach_kuerzel: "KL",
-        jahrgang: klKey.replace(/[A-Z]+$/i, ""),
-        uv_lehrkraft: uvK,
-        svws_lehrkraft: null,
-        uv_stunden_ch: null,
-        svws_stunden_ch: null,
-        detail: `Klassenleitung ${bez} (${uvK}) fehlt im SVWS.`,
-      });
-    } else if (!uvK) {
-      eintraege.push({
-        status: "neu_im_svws",
-        bereich: "Klassenleitung",
-        schluessel,
-        bezeichnung: bez,
-        fach_kuerzel: "KL",
-        jahrgang: klKey.replace(/[A-Z]+$/i, ""),
-        uv_lehrkraft: null,
-        svws_lehrkraft: svK,
-        uv_stunden_ch: null,
-        svws_stunden_ch: null,
-        detail: `Klassenleitung ${bez} (${svK}) neu im SVWS.`,
-      });
-    } else {
-      eintraege.push({
-        status: "abweichende_lehrkraft",
-        bereich: "Klassenleitung",
-        schluessel,
-        bezeichnung: bez,
-        fach_kuerzel: "KL",
-        jahrgang: klKey.replace(/[A-Z]+$/i, ""),
-        uv_lehrkraft: uvK,
-        svws_lehrkraft: svK,
-        uv_stunden_ch: null,
-        svws_stunden_ch: null,
-        detail: `Klassenleitung ${bez} weicht ab: UV = ${uvK} vs. SVWS = ${svK}.`,
-      });
-    }
+    const [status, detail]: [RueckkontrolleEintrag["status"], string] =
+      uvK === svK
+        ? ["ok", `Klassenleitung (${rolle}) übereinstimmend`]
+        : !svK
+          ? ["fehlt_im_svws", `Klassenleitung ${bez} (${uvK}) fehlt im SVWS.`]
+          : !uvK
+            ? ["neu_im_svws", `Klassenleitung ${bez} (${svK}) neu im SVWS.`]
+            : ["abweichende_lehrkraft", `Klassenleitung ${bez} weicht ab: UV = ${uvK} vs. SVWS = ${svK}.`];
+    eintraege.push({
+      status,
+      bereich: "Klassenleitung",
+      schluessel,
+      bezeichnung: bez,
+      fach_kuerzel: "KL",
+      jahrgang: klKey.replace(/[A-Z]+$/i, ""),
+      uv_lehrkraft: uvK,
+      svws_lehrkraft: svK,
+      uv_stunden_ch: null,
+      svws_stunden_ch: null,
+      detail,
+    });
   }
 
-  const prio = (s: RueckkontrolleEintrag["status"]) =>
-    s === "abweichende_lehrkraft"
-      ? 0
-      : s === "fehlt_im_svws"
-        ? 1
-        : s === "abweichende_stunden"
-          ? 2
-          : s === "neu_im_svws"
-            ? 3
-            : 4;
-  eintraege.sort((a, b) => prio(a.status) - prio(b.status) || a.bezeichnung.localeCompare(b.bezeichnung, "de"));
+  const reihenfolge = [
+    "abweichende_lehrkraft",
+    "fehlt_im_svws",
+    "abweichende_stunden",
+    "neu_im_svws",
+    "ok",
+  ] satisfies Array<RueckkontrolleEintrag["status"]>;
+  const prio = (e: RueckkontrolleEintrag) => reihenfolge.indexOf(e.status);
+  eintraege.sort((a, b) => prio(a) - prio(b) || a.bezeichnung.localeCompare(b.bezeichnung, "de"));
 
+  const anzahl = (status: RueckkontrolleEintrag["status"]) => eintraege.filter((e) => e.status === status).length;
   const zaehler = {
     gesamt: eintraege.length,
-    ok: eintraege.filter((e) => e.status === "ok").length,
-    abweichende_lehrkraft: eintraege.filter((e) => e.status === "abweichende_lehrkraft").length,
-    abweichende_stunden: eintraege.filter((e) => e.status === "abweichende_stunden").length,
-    fehlt_im_svws: eintraege.filter((e) => e.status === "fehlt_im_svws").length,
-    neu_im_svws: eintraege.filter((e) => e.status === "neu_im_svws").length,
+    ok: anzahl("ok"),
+    abweichende_lehrkraft: anzahl("abweichende_lehrkraft"),
+    abweichende_stunden: anzahl("abweichende_stunden"),
+    fehlt_im_svws: anzahl("fehlt_im_svws"),
+    neu_im_svws: anzahl("neu_im_svws"),
   };
 
   return {
@@ -1303,14 +1041,33 @@ export function vergleicheImportPaketMitUvPlan(
     uv_halbjahr: paar.plan.halbjahr,
     paket_halbjahr: paket.abschnitt.halbjahr,
     paket_schule: paket.schule.bezeichnung,
-    vollstaendig_abgestimmt:
-      zaehler.abweichende_lehrkraft === 0 &&
-      zaehler.abweichende_stunden === 0 &&
-      zaehler.fehlt_im_svws === 0 &&
-      zaehler.neu_im_svws === 0,
+    vollstaendig_abgestimmt: zaehler.ok === zaehler.gesamt,
     zaehler,
     eintraege,
   };
+}
+
+/** Bereinigt ein gespeichertes JSON; null, wenn nichts zu ändern oder das JSON unlesbar ist (dann nicht anfassen). */
+function bereinigeJson<T>(json: string | null, bereinige: (wert: T) => boolean): string | null {
+  if (!json) return null;
+  try {
+    const wert = JSON.parse(json) as T;
+    return bereinige(wert) ? JSON.stringify(wert) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Setzt vorhandene Freitext-Bemerkungen der Zeilen auf null; liefert, ob sich etwas geändert hat. */
+function leereBemerkungen(zeilen: Array<{ bemerkung?: string | null } | null>): boolean {
+  let geaendert = false;
+  for (const z of zeilen) {
+    if (z && typeof z === "object" && z.bemerkung) {
+      z.bemerkung = null;
+      geaendert = true;
+    }
+  }
+  return geaendert;
 }
 
 /**
@@ -1382,31 +1139,13 @@ export function uebernehmePlanungZuGueltig(
   }
 
   // Genau ein verifiziertes Vorab-Backup vor der atomaren Transaktion anlegen
-  let backupPath: string | null = null;
-  if (conn.dbPath !== ":memory:" && params.backup_dir) {
-    const ts = new Date().toISOString().replace(/[:.]/g, "-");
-    const target = path.join(params.backup_dir, `vor-uebergang-planung-${ts}.sqlite`);
-    const res = createVerifiedBackup(conn.sqlite, target, {
-      maxBackups: 30,
-      prefix: "vor-uebergang-planung-",
-    });
-    backupPath = res.backupPath;
-  }
+  const backupPath = legeVorabBackupAn(conn, params.backup_dir, "vor-uebergang-planung", 30);
 
   // Zuordnungstabelle geplante LG -> eindeutige künftige importierte LG (für Vorgänger-/Wunsch-Erhalt)
-  const aufgabeById = new Map(abzugVor.aufgaben.map((a) => [a.aufgabe_id, a]));
-  const fachById = new Map(abzugVor.faecher.map((f) => [f.fach_id, f]));
   const svwsKeyZuImportLgId = new Map<string, string[]>();
-  for (const slg of paket.lerngruppen) {
-    if (slg.scheingruppe_ohne_bedarf || slg.wochenstunden_ch <= 0) continue;
-    const fKrz = (slg.fach_statistik_krz || slg.fach_krz).trim().toUpperCase();
-    const istKv = istKlassenverbandKursart(slg.kursart) && slg.stufe !== "Sek II";
-    const key = istKv
-      ? `KV|${normKey(slg.klassen_kuerzel || slg.bezeichnung)}|${normKey(fKrz)}`
-      : `K|${normKey(slg.svws_kurzbez || slg.bezeichnung)}|${normKey(fKrz)}|${normKey(kanonischerJahrgang(slg.jahrgang))}`;
-    const arr = svwsKeyZuImportLgId.get(key) ?? [];
-    arr.push(`LG_${paar.plan.plan_id}_${slg.svws_key}`);
-    svwsKeyZuImportLgId.set(key, arr);
+  for (const { slg, fachKrz } of abzugleichendePaketLerngruppen(paket)) {
+    const { schluessel } = abgleichsZuordnung(slg, slg.stufe, fachKrz);
+    anhaengen(svwsKeyZuImportLgId, schluessel, `LG_${paar.plan.plan_id}_${slg.svws_key}`);
   }
 
   const jetzt = new Date().toISOString();
@@ -1427,38 +1166,11 @@ export function uebernehmePlanungZuGueltig(
         "PLANSTAND_BEREITS_GUELTIG",
       );
     }
-    const partner = paar.partner;
-    const partnerNochPlanung = partner !== null && partner.art === "Planung";
+    const partner = paar.partner?.art === "Planung" ? paar.partner : null;
 
     // 1. Unveränderliche UV-Fassung sichern (ohne temporäre Freitext-Bemerkungen, P1-19)
-    conn.db
-      .insert(uv_fassung)
-      .values({
-        fassung_id: fassungId,
-        plan_id: planId,
-        bezeichnung: fassungBez,
-        erstellt_am: jetzt,
-        abzug_json: JSON.stringify(snapshot),
-      })
-      .run();
-
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "uv_fassung",
-        datensatz_id: fassungId,
-        aktion: "uv_fassung_erstellt",
-        alt_wert_json: null,
-        neu_wert_json: JSON.stringify({
-          plan_id: planId,
-          bezeichnung: fassungBez,
-          backup_datei: backupPath ? path.basename(backupPath) : null,
-        }),
-      })
-      .run();
+    const backupDatei = backupPath ? path.basename(backupPath) : null;
+    speichereFassung(conn, fassungId, snapshot, backupDatei, params.benutzer_kennung);
 
     // 2. P0-1: Geplante Lerngruppen dieses Halbjahrs ablösen (Partner-Planung ggf. sauber bewahren!)
     const geplanteLgsImPlan = conn.sqlite
@@ -1466,16 +1178,19 @@ export function uebernehmePlanungZuGueltig(
         `SELECT lerngruppe_id, aufgabe_id, jahrgang, bezeichnung, kursart, gilt_in, klassen_kuerzel, svws_kurzbez
          FROM lerngruppe WHERE plan_id = ? AND zeilenart = 'geplant'`,
       )
-      .all(planId) as Array<{
-      lerngruppe_id: string;
-      aufgabe_id: string;
-      jahrgang: string;
-      bezeichnung: string;
-      kursart: string;
-      gilt_in: string;
-      klassen_kuerzel: string | null;
-      svws_kurzbez: string | null;
-    }>;
+      .all(planId) as Array<
+      Pick<
+        LerngruppeRec,
+        | "lerngruppe_id"
+        | "aufgabe_id"
+        | "jahrgang"
+        | "bezeichnung"
+        | "kursart"
+        | "gilt_in"
+        | "klassen_kuerzel"
+        | "svws_kurzbez"
+      >
+    >;
 
     let umgehaengtePartnerLerngruppen = 0;
     const zuLoeschendeLgIds: string[] = [];
@@ -1484,7 +1199,7 @@ export function uebernehmePlanungZuGueltig(
     const partnerGiltIn = partner?.halbjahr.endsWith("-2") ? "nur 2. HJ" : "nur 1. HJ";
 
     for (const lg of geplanteLgsImPlan) {
-      if (partnerNochPlanung && partner && (lg.gilt_in === "beide" || lg.gilt_in === partnerGiltIn)) {
+      if (partner && (lg.gilt_in === "beide" || lg.gilt_in === partnerGiltIn)) {
         // Für das noch in Planung befindliche Partner-Halbjahr auf dessen plan_id umhängen
         conn.sqlite
           .prepare(`UPDATE lerngruppe SET plan_id = ?, gilt_in = ? WHERE lerngruppe_id = ?`)
@@ -1492,63 +1207,28 @@ export function uebernehmePlanungZuGueltig(
 
         // Zuteilungen dieser Lerngruppe sauber auf den Zeitraum des Partner-Halbjahrs zuschneiden
         const zRows = conn.sqlite
-          .prepare(
-            `SELECT person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, doppelbesetzung, zeilenart, bemerkung, erfasst_quelle, stand
-             FROM zuteilung WHERE lerngruppe_id = ?`,
-          )
-          .all(lg.lerngruppe_id) as Array<{
-          person_id: string;
-          ebene: string;
-          gilt_ab: string;
-          gilt_bis: string;
-          wochenstunden_ch: number;
-          deputat_stunden_ch: number;
-          doppelbesetzung: number;
-          zeilenart: string;
-          bemerkung: string | null;
-          erfasst_quelle: string;
-          stand: string;
-        }>;
+          .prepare(`SELECT * FROM zuteilung WHERE lerngruppe_id = ?`)
+          .all(lg.lerngruppe_id) as Array<{ gilt_ab: string; gilt_bis: string }>;
         conn.sqlite.prepare(`DELETE FROM zuteilung WHERE lerngruppe_id = ?`).run(lg.lerngruppe_id);
         const insZut = conn.sqlite.prepare(
           `INSERT OR REPLACE INTO zuteilung
            (lerngruppe_id, person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, doppelbesetzung, zeilenart, bemerkung, erfasst_quelle, stand)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (@lerngruppe_id, @person_id, @ebene, @gilt_ab, @gilt_bis, @wochenstunden_ch, @deputat_stunden_ch,
+                   @doppelbesetzung, @zeilenart, @bemerkung, @erfasst_quelle, @stand)`,
         );
         for (const z of zRows) {
           if (z.gilt_bis < partner.gilt_ab || z.gilt_ab > partner.gilt_bis) continue;
           const neuAb = z.gilt_ab < partner.gilt_ab ? partner.gilt_ab : z.gilt_ab;
           const neuBis = z.gilt_bis > partner.gilt_bis ? partner.gilt_bis : z.gilt_bis;
           if (neuAb > neuBis) continue;
-          insZut.run(
-            lg.lerngruppe_id,
-            z.person_id,
-            z.ebene,
-            neuAb,
-            neuBis,
-            z.wochenstunden_ch,
-            z.deputat_stunden_ch,
-            z.doppelbesetzung,
-            z.zeilenart,
-            z.bemerkung,
-            z.erfasst_quelle,
-            z.stand,
-          );
+          insZut.run({ ...z, gilt_ab: neuAb, gilt_bis: neuBis });
         }
         umgehaengtePartnerLerngruppen += 1;
       } else {
         zuLoeschendeLgIds.push(lg.lerngruppe_id);
-        const aufg = aufgabeById.get(lg.aufgabe_id);
-        const f = aufg?.fach_id ? fachById.get(aufg.fach_id) : undefined;
-        const fKrz = (f?.kuerzel ?? "?").toUpperCase();
-        const istKv = istKlassenverbandKursart(lg.kursart) && aufg?.stufe !== "Sek II";
-        const key = istKv
-          ? `KV|${normKey(lg.klassen_kuerzel || lg.bezeichnung)}|${normKey(fKrz)}`
-          : `K|${normKey(lg.svws_kurzbez || lg.bezeichnung)}|${normKey(fKrz)}|${normKey(kanonischerJahrgang(lg.jahrgang))}`;
-        const matches = svwsKeyZuImportLgId.get(key);
-        if (matches && matches.length === 1) {
-          altZuNeuLgMap.set(lg.lerngruppe_id, matches[0]!);
-        }
+        const { fachKrz, stufe } = planFachKuerzel(abzugVor, lg.aufgabe_id);
+        const matches = svwsKeyZuImportLgId.get(abgleichsZuordnung(lg, stufe, fachKrz).schluessel);
+        if (matches?.length === 1) altZuNeuLgMap.set(lg.lerngruppe_id, matches[0]!);
       }
     }
 
@@ -1580,9 +1260,9 @@ export function uebernehmePlanungZuGueltig(
 
     // Geplante Planungs-Hilfszeilen (Bedarf, Kapazität, Jahrgangsgerüst, SVWS-Klassenleitung) dieses Halbjahrs
     // ablösen, damit der SVWS-Ist-Import die verbindlichen Werte des gültigen Halbjahrs trägt (manuelle GVP-Aufgaben bleiben!).
-    conn.sqlite.prepare(`DELETE FROM bedarf WHERE plan_id = ? AND zeilenart = 'geplant'`).run(planId);
-    conn.sqlite.prepare(`DELETE FROM kapazitaet WHERE plan_id = ? AND zeilenart = 'geplant'`).run(planId);
-    conn.sqlite.prepare(`DELETE FROM jahrgangsgeruest WHERE plan_id = ? AND zeilenart = 'geplant'`).run(planId);
+    for (const tabelle of ["bedarf", "kapazitaet", "jahrgangsgeruest"]) {
+      conn.sqlite.prepare(`DELETE FROM ${tabelle} WHERE plan_id = ? AND zeilenart = 'geplant'`).run(planId);
+    }
     conn.sqlite
       .prepare(
         `DELETE FROM einsatz
@@ -1618,7 +1298,7 @@ export function uebernehmePlanungZuGueltig(
       .set({ art: "gültig", stand: paket.erzeugt_am.slice(0, 10) })
       .where(eq(planstand.plan_id, planId))
       .run();
-    if (partnerNochPlanung && partner && umgehaengtePartnerLerngruppen > 0) {
+    if (partner && umgehaengtePartnerLerngruppen > 0) {
       conn.sqlite
         .prepare(`UPDATE planstand SET version = version + 1, stand = ? WHERE plan_id = ?`)
         .run(paket.erzeugt_am.slice(0, 10), partner.plan_id);
@@ -1627,8 +1307,8 @@ export function uebernehmePlanungZuGueltig(
 
     // Wenn kein Partner-Halbjahr mehr in Planung ist (Planjahr vollständig abgeschlossen):
     // restliche Notizen, Bemerkungen, UV-Fassungen UND Freitexte in Undo-Snapshots des Änderungsprotokolls löschen (P1-19 & R9)
-    if (!partnerNochPlanung) {
-      const paarIds = partner ? [planId, partner.plan_id] : [planId];
+    if (!partner) {
+      const paarIds = paar.partner ? [planId, paar.partner.plan_id] : [planId];
       for (const pid of paarIds) {
         conn.db.delete(uv_konflikt_status).where(eq(uv_konflikt_status.plan_id, pid)).run();
         conn.sqlite
@@ -1641,23 +1321,9 @@ export function uebernehmePlanungZuGueltig(
           .prepare(`SELECT fassung_id, abzug_json FROM uv_fassung WHERE plan_id = ?`)
           .all(pid) as Array<{ fassung_id: string; abzug_json: string }>;
         for (const f of fassungen) {
-          try {
-            const parsed = JSON.parse(f.abzug_json) as UvFassungSnapshot;
-            let changed = false;
-            for (const row of parsed.lerngruppen ?? []) {
-              if (row.bemerkung !== null) {
-                row.bemerkung = null;
-                changed = true;
-              }
-            }
-            if (changed) {
-              conn.sqlite
-                .prepare(`UPDATE uv_fassung SET abzug_json = ? WHERE fassung_id = ?`)
-                .run(JSON.stringify(parsed), f.fassung_id);
-            }
-          } catch {
-            // Ungültiges JSON nicht anfassen
-          }
+          const bereinigt = bereinigeJson<UvFassungSnapshot>(f.abzug_json, (s) => leereBemerkungen(s.lerngruppen ?? []));
+          if (bereinigt === null) continue;
+          conn.sqlite.prepare(`UPDATE uv_fassung SET abzug_json = ? WHERE fassung_id = ?`).run(bereinigt, f.fassung_id);
         }
         // R9: Freitext-Bemerkungen aus alt_wert_json UND neu_wert_json im aenderungsprotokoll dieses Planjahrs bereinigen
         const protRows = conn.sqlite
@@ -1668,47 +1334,18 @@ export function uebernehmePlanungZuGueltig(
           )
           .all(pid) as Array<{ log_id: string; alt_wert_json: string | null; neu_wert_json: string | null }>;
         for (const pr of protRows) {
-          let newAlt = pr.alt_wert_json;
-          let altChanged = false;
-          if (pr.alt_wert_json) {
-            try {
-              const snap = JSON.parse(pr.alt_wert_json) as Record<string, Array<{ bemerkung?: string | null }>>;
-              for (const arr of Object.values(snap)) {
-                if (!Array.isArray(arr)) continue;
-                for (const z of arr) {
-                  if (z && typeof z === "object" && z.bemerkung) {
-                    z.bemerkung = null;
-                    altChanged = true;
-                  }
-                }
-              }
-              if (altChanged) newAlt = JSON.stringify(snap);
-            } catch {
-              // Unstrukturiertes JSON nicht anfassen
-            }
-          }
-          let newNeu = pr.neu_wert_json;
-          let neuChanged = false;
-          if (pr.neu_wert_json) {
-            try {
-              const meta = JSON.parse(pr.neu_wert_json) as Record<string, unknown>;
-              if ("nachher_signatur" in meta) {
-                delete meta.nachher_signatur;
-                neuChanged = true;
-              }
-              if ("bemerkung" in meta) {
-                delete meta.bemerkung;
-                neuChanged = true;
-              }
-              if (neuChanged) newNeu = JSON.stringify(meta);
-            } catch {
-              // Unstrukturiertes JSON nicht anfassen
-            }
-          }
-          if (altChanged || neuChanged) {
+          const newAlt = bereinigeJson<Record<string, unknown>>(pr.alt_wert_json, (snap) =>
+            leereBemerkungen(Object.values(snap).flatMap((arr) => (Array.isArray(arr) ? arr : []))),
+          );
+          const newNeu = bereinigeJson<Record<string, unknown>>(pr.neu_wert_json, (meta) => {
+            const treffer = ["nachher_signatur", "bemerkung"].filter((k) => k in meta);
+            for (const k of treffer) delete meta[k];
+            return treffer.length > 0;
+          });
+          if (newAlt !== null || newNeu !== null) {
             conn.sqlite
               .prepare(`UPDATE aenderungsprotokoll SET alt_wert_json = ?, neu_wert_json = ? WHERE log_id = ?`)
-              .run(newAlt, newNeu, pr.log_id);
+              .run(newAlt ?? pr.alt_wert_json, newNeu ?? pr.neu_wert_json, pr.log_id);
           }
         }
         // R9: Auch eventuelle Begründungen aus früheren Varianten-Deltas dieses Planstands aus dem Protokoll entfernen
@@ -1749,26 +1386,22 @@ export function uebernehmePlanungZuGueltig(
       }
     }
 
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "planstand",
-        datensatz_id: planId,
-        aktion: "planung_zu_gueltig",
-        alt_wert_json: JSON.stringify({ art: "Planung", offene_abweichungen: offeneSchluessel.length }),
-        neu_wert_json: JSON.stringify({
-          art: "gültig",
-          fassung_id: fassungId,
-          abgeloeste_geplante_lgs: zuLoeschendeLgIds.length,
-          umgehaengte_partner_lgs: umgehaengtePartnerLerngruppen,
-          import_lerngruppen: imp.lerngruppen,
-          import_zuteilungen: imp.zuteilungen,
-        }),
-      })
-      .run();
+    protokolliere(conn, {
+      zeitpunkt: jetzt,
+      benutzer_kennung: params.benutzer_kennung,
+      tabelle: "planstand",
+      datensatz_id: planId,
+      aktion: "planung_zu_gueltig",
+      alt: { art: "Planung", offene_abweichungen: offeneSchluessel.length },
+      neu: {
+        art: "gültig",
+        fassung_id: fassungId,
+        abgeloeste_geplante_lgs: zuLoeschendeLgIds.length,
+        umgehaengte_partner_lgs: umgehaengtePartnerLerngruppen,
+        import_lerngruppen: imp.lerngruppen,
+        import_zuteilungen: imp.zuteilungen,
+      },
+    });
 
     return {
       planId: imp.planId,

@@ -1,15 +1,16 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
+import type { z } from "zod";
 import { PortalFehler } from "./portal-store";
 
 // In-Memory-Sliding-Window-Ratenbegrenzung gegen Brute-Force auf /api/koppeln und /api/sync/* (P1-4, P1-6)
 const rateBuckets = new Map<string, number[]>();
 
+const versucheImFenster = (key: string, fensterMs: number, jetzt: number) =>
+  (rateBuckets.get(key) ?? []).filter((ts) => ts > jetzt - fensterMs);
+
 export function pruefeRateLimit(key: string, maxVersuche: number, fensterMs: number): NextResponse | null {
-  const jetzt = Date.now();
-  const cutoff = jetzt - fensterMs;
-  const arr = (rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
-  if (arr.length >= maxVersuche) {
+  if (versucheImFenster(key, fensterMs, Date.now()).length >= maxVersuche) {
     return NextResponse.json(
       { error: "Zu viele Fehlversuche. Bitte später erneut versuchen.", code: "RATE_LIMIT" },
       { status: 429 },
@@ -20,10 +21,7 @@ export function pruefeRateLimit(key: string, maxVersuche: number, fensterMs: num
 
 export function verbucheFehlversuch(key: string, fensterMs: number): void {
   const jetzt = Date.now();
-  const cutoff = jetzt - fensterMs;
-  const arr = (rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
-  arr.push(jetzt);
-  rateBuckets.set(key, arr);
+  rateBuckets.set(key, [...versucheImFenster(key, fensterMs, jetzt), jetzt]);
 }
 
 /**
@@ -78,21 +76,13 @@ export function assertSameOrigin(req: Request): NextResponse | null {
   return null;
 }
 
-export async function readLimitedBody(
-  req: Request,
-  maxBytes: number,
-): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; response: NextResponse }> {
+async function readLimitedBody(req: Request, maxBytes: number): Promise<Uint8Array | NextResponse> {
+  const zuGross = () =>
+    NextResponse.json({ error: `Anfrage überschreitet das Limit von ${maxBytes} Bytes.` }, { status: 413 });
   const cl = Number(req.headers.get("content-length") ?? "0");
-  if (Number.isFinite(cl) && cl > maxBytes) {
-    return {
-      ok: false,
-      response: NextResponse.json({ error: `Anfrage überschreitet das Limit von ${maxBytes} Bytes.` }, { status: 413 }),
-    };
-  }
+  if (Number.isFinite(cl) && cl > maxBytes) return zuGross();
   const reader = req.body?.getReader();
-  if (!reader) {
-    return { ok: true, bytes: new Uint8Array() };
-  }
+  if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = [];
   let total = 0;
   while (true) {
@@ -101,20 +91,36 @@ export async function readLimitedBody(
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel();
-      return {
-        ok: false,
-        response: NextResponse.json({ error: `Anfrage überschreitet das Limit von ${maxBytes} Bytes.` }, { status: 413 }),
-      };
+      return zuGross();
     }
     chunks.push(value);
   }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.byteLength;
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Gemeinsame Kette aller POST-Routen mit Body: Limit → JSON → Zod. Origin-, Token-, Sitzungs- und Ratenprüfung
+ * laufen davor in der Route. `beiSchemafehler` zählt z. B. Fehlversuche mit.
+ */
+export async function leseJson<S extends z.ZodTypeAny>(
+  req: Request,
+  maxBytes: number,
+  schema: S,
+  schemafehler: string,
+  beiSchemafehler?: () => void,
+): Promise<{ data: z.output<S> } | NextResponse> {
+  const body = await readLimitedBody(req, maxBytes);
+  if (body instanceof NextResponse) return body;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
   }
-  return { ok: true, bytes: out };
+  const parsed = schema.safeParse(raw);
+  if (parsed.success) return { data: parsed.data };
+  beiSchemafehler?.();
+  return NextResponse.json({ error: schemafehler }, { status: 400 });
 }
 
 /**

@@ -4,6 +4,9 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type { PersonenblattDaten, VereinbarungDetailRec } from "@fachwerk/fach";
+import { Meldung } from "@/components/ui";
+import { AuswahlFeld, Knopf, Marke, TextBereich, TextFeld, type Farbe } from "@/components/ui-formular";
+import { useAktion, useFormular } from "@/lib/formular";
 
 const UNTERSTUETZUNG_OPTIONEN = [
   "Einarbeitung im Tandem",
@@ -12,6 +15,20 @@ const UNTERSTUETZUNG_OPTIONEN = [
   "erweiterte Verantwortung",
   "Klärung",
 ] as const;
+
+const VEREINBARUNG_STATUS = ["offen", "erreicht", "beendet"];
+
+const RUECKMELDUNG_STATUS: Record<string, [Farbe, string]> = {
+  offen: ["gelb", "Offen"],
+  im_svws_berichtigen: ["blau", "Wird im SVWS berichtigt"],
+  im_werkzeug_berichtigt: ["gruen", "Im Werkzeug berichtigt"],
+};
+const ANGABE_STIMMT: [Farbe, string] = ["dunkelgrau", "Angabe stimmt"];
+
+const FELD = { rahmen: "space-y-1", beschriftung: "block font-medium text-slate-700" };
+const DATUM = { ...FELD, type: "date", className: "w-full rounded border border-slate-300 px-2 py-1.5 font-mono" };
+const LISTE = "w-full rounded border border-slate-300 px-2 py-1.5";
+const ANTWORT = "w-full rounded border border-slate-300 bg-white px-2 py-1";
 
 export function PersonenblattStufe4Panel({
   personId,
@@ -41,164 +58,106 @@ export function PersonenblattStufe4Panel({
   const [formOpen, setFormOpen] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [editVersion, setEditVersion] = useState<number | undefined>(undefined);
-  const [aufgabeId, setAufgabeId] = useState(aufgabenOptionen[0]?.aufgabe_id ?? "");
-  const [ziel, setZiel] = useState("");
-  const [unterstuetzung, setUnterstuetzung] = useState<string>(UNTERSTUETZUNG_OPTIONEN[0]);
-  const [termin, setTermin] = useState("");
-  const [status, setStatus] = useState<"offen" | "erreicht" | "beendet">("offen");
-  const [gespraechAm, setGespraechAm] = useState(heute);
-  const [rueckspracheBis, setRueckspracheBis] = useState("");
+  const leereVereinbarung = {
+    aufgabe_id: aufgabenOptionen[0]?.aufgabe_id ?? "",
+    ziel: "",
+    unterstuetzung: UNTERSTUETZUNG_OPTIONEN[0] as string,
+    termin: "",
+    status: "offen",
+    gespraech_am: heute,
+    ruecksprache_bis: "",
+  };
+  const vf = useFormular(leereVereinbarung);
 
   const [antwortId, setAntwortId] = useState<string | null>(null);
-  const [antwortStatus, setAntwortStatus] = useState<"im_svws_berichtigen" | "im_werkzeug_berichtigt" | "bestaetigt">(
-    "im_svws_berichtigen",
-  );
-  const [antwortText, setAntwortText] = useState("");
+  const antwort = useFormular({ status: "im_svws_berichtigen", antwort_text: "" });
 
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const { busy, msg, sende } = useAktion();
 
   function startNewVereinbarung() {
     setEditId(null);
     setEditVersion(undefined);
-    setAufgabeId(aufgabenOptionen[0]?.aufgabe_id ?? "");
-    setZiel("");
-    setUnterstuetzung(UNTERSTUETZUNG_OPTIONEN[0]);
-    setTermin("");
-    setStatus("offen");
-    setGespraechAm(heute);
-    setRueckspracheBis("");
+    vf.setze(leereVereinbarung);
     setFormOpen(true);
   }
 
   function startEditVereinbarung(v: VereinbarungDetailRec) {
     setEditId(v.vereinbarung_id);
     setEditVersion(v.version);
-    setAufgabeId(v.aufgabe_id);
-    setZiel(v.ziel);
-    setUnterstuetzung(v.unterstuetzung);
-    setTermin(v.termin ?? "");
-    setStatus((["offen", "erreicht", "beendet"].includes(v.status) ? v.status : "offen") as "offen" | "erreicht" | "beendet");
-    setGespraechAm(v.gespraech_am);
-    setRueckspracheBis(v.ruecksprache_bis ?? "");
+    vf.setze({
+      aufgabe_id: v.aufgabe_id,
+      ziel: v.ziel,
+      unterstuetzung: v.unterstuetzung,
+      termin: v.termin ?? "",
+      status: VEREINBARUNG_STATUS.includes(v.status) ? v.status : "offen",
+      gespraech_am: v.gespraech_am,
+      ruecksprache_bis: v.ruecksprache_bis ?? "",
+    });
     setFormOpen(true);
   }
 
   async function handleSaveVereinbarung(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await fetch("/api/vereinbarungen", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...(editId ? { vereinbarung_id: editId, expected_version: editVersion } : {}),
-          person_id: personId,
-          aufgabe_id: aufgabeId,
-          ziel,
-          unterstuetzung,
-          termin: termin.trim() || null,
-          status,
-          gespraech_am: gespraechAm,
-          ruecksprache_bis: rueckspracheBis.trim() || null,
-        }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        bestaetigung_zurueckgesetzt?: boolean;
-        vereinbarungen?: VereinbarungDetailRec[];
-      };
-      if (!res.ok || !json.ok) {
-        setMsg({ type: "err", text: json.error || "Speichern fehlgeschlagen." });
-        return;
-      }
-      if (json.vereinbarungen) setVereinbarungen(json.vereinbarungen);
-      setFormOpen(false);
-      setMsg({
-        type: "ok",
-        text: json.bestaetigung_zurueckgesetzt
-          ? "Vereinbarung geändert. Die Bestätigung der Lehrkraft wurde automatisch zurückgesetzt und muss im Portal neu bestätigt werden."
-          : "Vereinbarung gespeichert (wartet nach Portal-Abgleich auf Bestätigung der Lehrkraft).",
-      });
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    await sende<{ bestaetigung_zurueckgesetzt?: boolean; vereinbarungen?: VereinbarungDetailRec[] }>(
+      "/api/vereinbarungen",
+      {
+        ...(editId ? { vereinbarung_id: editId, expected_version: editVersion } : {}),
+        person_id: personId,
+        ...vf.werte,
+        termin: vf.werte.termin.trim() || null,
+        ruecksprache_bis: vf.werte.ruecksprache_bis.trim() || null,
+      },
+      {
+        fallback: "Speichern fehlgeschlagen.",
+        erfolg: (json) =>
+          json.bestaetigung_zurueckgesetzt
+            ? "Vereinbarung geändert. Die Bestätigung der Lehrkraft wurde automatisch zurückgesetzt und muss im Portal neu bestätigt werden."
+            : "Vereinbarung gespeichert (wartet nach Portal-Abgleich auf Bestätigung der Lehrkraft).",
+        danach: (json) => {
+          if (json.vereinbarungen) setVereinbarungen(json.vereinbarungen);
+          setFormOpen(false);
+          router.refresh();
+        },
+      },
+    );
   }
 
-  async function handleDeleteVereinbarung(vid: string) {
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await fetch("/api/vereinbarungen", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ vereinbarung_id: vid }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setMsg({ type: "err", text: json.error || "Löschen fehlgeschlagen." });
-        return;
-      }
-      setVereinbarungen((prev) => prev.filter((v) => v.vereinbarung_id !== vid));
-      setMsg({ type: "ok", text: "Vereinbarung gelöscht." });
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+  function handleDeleteVereinbarung(vid: string) {
+    return sende("/api/vereinbarungen", { vereinbarung_id: vid }, {
+      method: "DELETE",
+      fallback: "Löschen fehlgeschlagen.",
+      erfolg: "Vereinbarung gelöscht.",
+      danach: () => {
+        setVereinbarungen((prev) => prev.filter((v) => v.vereinbarung_id !== vid));
+        router.refresh();
+      },
+    });
   }
 
   async function handleAnswerRueckmeldung(e: React.FormEvent) {
     e.preventDefault();
     if (!antwortId) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await fetch("/api/rueckmeldungen", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          rueckmeldung_id: antwortId,
-          status: antwortStatus,
-          antwort_text: antwortText,
-          plan_id: planId,
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; svws_berichtigung_id?: string | null; error?: string };
-      if (!res.ok || !json.ok) {
-        setMsg({ type: "err", text: json.error || "Antwort konnte nicht gespeichert werden." });
-        return;
-      }
-      setAntwortId(null);
-      setAntwortText("");
-      setMsg({
-        type: "ok",
-        text: json.svws_berichtigung_id
-          ? "Rückmeldung beantwortet und automatisch in die Sekretariatsliste „Im SVWS zu berichtigen“ aufgenommen."
-          : "Rückmeldung beantwortet (Status wird beim nächsten Portal-Abgleich sichtbar).",
-      });
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    await sende<{ svws_berichtigung_id?: string | null }>(
+      "/api/rueckmeldungen",
+      { rueckmeldung_id: antwortId, ...antwort.werte, plan_id: planId },
+      {
+        fallback: "Antwort konnte nicht gespeichert werden.",
+        erfolg: (json) =>
+          json.svws_berichtigung_id
+            ? "Rückmeldung beantwortet und automatisch in die Sekretariatsliste „Im SVWS zu berichtigen“ aufgenommen."
+            : "Rückmeldung beantwortet (Status wird beim nächsten Portal-Abgleich sichtbar).",
+        danach: () => {
+          setAntwortId(null);
+          antwort.setze({ antwort_text: "" });
+          router.refresh();
+        },
+      },
+    );
   }
 
   return (
     <div className="no-print space-y-6">
-      {msg && (
-        <div
-          role={msg.type === "err" ? "alert" : "status"}
-          className={`rounded-lg border px-4 py-3 text-sm ${
-            msg.type === "err"
-              ? "border-red-300 bg-red-50 text-red-900"
-              : "border-emerald-300 bg-emerald-50 text-emerald-900"
-          }`}
-        >
-          {msg.text}
-        </div>
-      )}
+      <Meldung msg={msg} />
 
       {/* Rückmeldungen (4-Stationen-Ablauf, Schutzklasse 1) */}
       <div id="rueckmeldungen" className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
@@ -215,21 +174,12 @@ export function PersonenblattStufe4Panel({
         ) : (
           <ul className="divide-y divide-slate-100 text-xs">
             {rueckmeldungen.map((r) => {
-              const statusBadge =
-                r.status === "offen"
-                  ? { cls: "bg-amber-100 text-amber-950", label: "Offen" }
-                  : r.status === "im_svws_berichtigen"
-                    ? { cls: "bg-blue-100 text-blue-900", label: "Wird im SVWS berichtigt" }
-                    : r.status === "im_werkzeug_berichtigt"
-                      ? { cls: "bg-emerald-100 text-emerald-900", label: "Im Werkzeug berichtigt" }
-                      : { cls: "bg-slate-200 text-slate-800", label: "Angabe stimmt" };
+              const [farbe, label] = RUECKMELDUNG_STATUS[r.status] ?? ANGABE_STIMMT;
               return (
                 <li key={r.rueckmeldung_id} className="py-2.5 space-y-2">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
-                      <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${statusBadge.cls}`}>
-                        {statusBadge.label}
-                      </span>{" "}
+                      <Marke farbe={farbe}>{label}</Marke>{" "}
                       <strong className="text-slate-900">{r.bezug_typ}</strong> ({r.bezug_id}) ·{" "}
                       <span className="font-mono text-slate-500">{r.erstellt_am.slice(0, 10)}</span>
                       <p className="mt-1 text-slate-800">{r.text_inhalt}</p>
@@ -240,65 +190,60 @@ export function PersonenblattStufe4Panel({
                       )}
                     </div>
                     {!schreibgeschuetzt && (
-                      <button
-                        type="button"
+                      <Knopf
+                        mass="px-2.5 py-1 text-[11px] font-medium"
                         onClick={() => {
                           setAntwortId(antwortId === r.rueckmeldung_id ? null : r.rueckmeldung_id);
-                          setAntwortText(r.antwort_text ?? "");
+                          antwort.setze({ antwort_text: r.antwort_text ?? "" });
                         }}
-                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                       >
                         {antwortId === r.rueckmeldung_id ? "Schließen" : "Beantworten"}
-                      </button>
+                      </Knopf>
                     )}
                   </div>
 
                   {antwortId === r.rueckmeldung_id && (
                     <form onSubmit={handleAnswerRueckmeldung} className="rounded border border-blue-200 bg-blue-50/50 p-3 space-y-2">
                       <div className="grid gap-2 sm:grid-cols-3">
-                        <label className="space-y-1">
-                          <span className="block font-medium text-slate-700">Entscheidung</span>
-                          <select
-                            value={antwortStatus}
-                            onChange={(e) =>
-                              setAntwortStatus(
-                                e.target.value as "im_svws_berichtigen" | "im_werkzeug_berichtigt" | "bestaetigt",
-                              )
-                            }
-                            className="w-full rounded border border-slate-300 bg-white px-2 py-1"
-                          >
-                            <option value="im_svws_berichtigen">Wird im SVWS berichtigt (→ Sekretariat)</option>
-                            <option value="im_werkzeug_berichtigt">Im Werkzeug berichtigt</option>
-                            <option value="bestaetigt">Angabe stimmt</option>
-                          </select>
-                        </label>
-                        <label className="space-y-1 sm:col-span-2">
-                          <span className="block font-medium text-slate-700">Kurze Antwort an die Lehrkraft</span>
-                          <input
-                            type="text"
-                            required
-                            maxLength={600}
-                            value={antwortText}
-                            onChange={(e) => setAntwortText(e.target.value)}
-                            placeholder="z. B. Übernehmen wir mit dem nächsten SVWS-Abgleich."
-                            className="w-full rounded border border-slate-300 bg-white px-2 py-1"
-                          />
-                        </label>
+                        <AuswahlFeld
+                          label="Entscheidung"
+                          {...FELD}
+                          optionen={[
+                            ["im_svws_berichtigen", "Wird im SVWS berichtigt (→ Sekretariat)"],
+                            ["im_werkzeug_berichtigt", "Im Werkzeug berichtigt"],
+                            ["bestaetigt", "Angabe stimmt"],
+                          ]}
+                          {...antwort.feld("status")}
+                          className={ANTWORT}
+                        />
+                        <TextFeld
+                          label="Kurze Antwort an die Lehrkraft"
+                          rahmen="space-y-1 sm:col-span-2"
+                          beschriftung="block font-medium text-slate-700"
+                          type="text"
+                          required
+                          maxLength={600}
+                          {...antwort.feld("antwort_text")}
+                          placeholder="z. B. Übernehmen wir mit dem nächsten SVWS-Abgleich."
+                          className={ANTWORT}
+                        />
                       </div>
-                      {antwortStatus === "im_svws_berichtigen" && (
+                      {antwort.werte.status === "im_svws_berichtigen" && (
                         <p className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950">
                           <strong>Hinweis (Schutzklasse 1):</strong> Dieser Antworttext erscheint auf der
                           Sekretariatsliste „Im SVWS zu berichtigen“ – bitte nur sachliche Angaben, keine sensiblen
                           Gründe eintragen.
                         </p>
                       )}
-                      <button
+                      <Knopf
+                        art="blau"
+                        mass="px-3 py-1 text-xs font-semibold"
+                        zusatz="disabled:opacity-50"
                         type="submit"
                         disabled={busy}
-                        className="rounded bg-blue-800 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-900 disabled:opacity-50"
                       >
                         Antwort speichern
-                      </button>
+                      </Knopf>
                     </form>
                   )}
                 </li>
@@ -388,13 +333,7 @@ export function PersonenblattStufe4Panel({
             </p>
           </div>
           {!schreibgeschuetzt && (
-            <button
-              type="button"
-              onClick={startNewVereinbarung}
-              className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-            >
-              + Vereinbarung anlegen
-            </button>
+            <Knopf art="dunkel" onClick={startNewVereinbarung}>+ Vereinbarung anlegen</Knopf>
           )}
         </div>
 
@@ -404,102 +343,53 @@ export function PersonenblattStufe4Panel({
               {editId ? "Vereinbarung bearbeiten (Bestätigung wird bei Inhaltsänderung zurückgesetzt)" : "Neue Vereinbarung"}
             </div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <label className="space-y-1">
-                <span className="block font-medium text-slate-700">Aufgabe / Bezug</span>
-                <select
-                  required
-                  value={aufgabeId}
-                  onChange={(e) => setAufgabeId(e.target.value)}
-                  className="w-full rounded border border-slate-300 px-2 py-1.5"
-                >
-                  {aufgabenOptionen.map((a) => (
-                    <option key={a.aufgabe_id} value={a.aufgabe_id}>
-                      {a.bezeichnung} ({a.art})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="space-y-1">
-                <span className="block font-medium text-slate-700">Unterstützung</span>
-                <select
-                  value={unterstuetzung}
-                  onChange={(e) => setUnterstuetzung(e.target.value)}
-                  className="w-full rounded border border-slate-300 px-2 py-1.5"
-                >
-                  {UNTERSTUETZUNG_OPTIONEN.map((u) => (
-                    <option key={u} value={u}>
-                      {u}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="space-y-1">
-                <span className="block font-medium text-slate-700">Status</span>
-                <select
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value as "offen" | "erreicht" | "beendet")}
-                  className="w-full rounded border border-slate-300 px-2 py-1.5"
-                >
-                  <option value="offen">offen</option>
-                  <option value="erreicht">erreicht</option>
-                  <option value="beendet">beendet</option>
-                </select>
-              </label>
-              <label className="space-y-1">
-                <span className="block font-medium text-slate-700">Gesprächsdatum</span>
-                <input
-                  type="date"
-                  required
-                  value={gespraechAm}
-                  onChange={(e) => setGespraechAm(e.target.value)}
-                  className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="block font-medium text-slate-700">Termin (optional)</span>
-                <input
-                  type="date"
-                  value={termin}
-                  onChange={(e) => setTermin(e.target.value)}
-                  className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="block font-medium text-slate-700">Neutraler Hinweis „Rücksprache bis“</span>
-                <input
-                  type="date"
-                  value={rueckspracheBis}
-                  onChange={(e) => setRueckspracheBis(e.target.value)}
-                  className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono"
-                />
-              </label>
-            </div>
-            <label className="block space-y-1">
-              <span className="block font-medium text-slate-700">Ziel (sachliche Beschreibung)</span>
-              <textarea
+              <AuswahlFeld
+                label="Aufgabe / Bezug"
+                {...FELD}
+                optionen={aufgabenOptionen.map((a) => [a.aufgabe_id, `${a.bezeichnung} (${a.art})`] as const)}
                 required
-                rows={2}
-                maxLength={1000}
-                value={ziel}
-                onChange={(e) => setZiel(e.target.value)}
-                className="w-full rounded border border-slate-300 p-2"
+                {...vf.feld("aufgabe_id")}
+                className={LISTE}
               />
-            </label>
+              <AuswahlFeld
+                label="Unterstützung"
+                {...FELD}
+                optionen={UNTERSTUETZUNG_OPTIONEN}
+                {...vf.feld("unterstuetzung")}
+                className={LISTE}
+              />
+              <AuswahlFeld
+                label="Status"
+                {...FELD}
+                optionen={VEREINBARUNG_STATUS}
+                {...vf.feld("status")}
+                className={LISTE}
+              />
+              <TextFeld label="Gesprächsdatum" {...DATUM} required {...vf.feld("gespraech_am")} />
+              <TextFeld label="Termin (optional)" {...DATUM} {...vf.feld("termin")} />
+              <TextFeld label="Neutraler Hinweis „Rücksprache bis“" {...DATUM} {...vf.feld("ruecksprache_bis")} />
+            </div>
+            <TextBereich
+              label="Ziel (sachliche Beschreibung)"
+              rahmen="block space-y-1"
+              beschriftung="block font-medium text-slate-700"
+              required
+              rows={2}
+              maxLength={1000}
+              {...vf.feld("ziel")}
+              className="w-full rounded border border-slate-300 p-2"
+            />
             <div className="flex items-center gap-2">
-              <button
+              <Knopf
+                art="dunkel"
+                mass="px-3.5 py-1.5 text-xs font-medium"
+                zusatz="disabled:opacity-50"
                 type="submit"
                 disabled={busy}
-                className="rounded bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 Speichern
-              </button>
-              <button
-                type="button"
-                onClick={() => setFormOpen(false)}
-                className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                Abbrechen
-              </button>
+              </Knopf>
+              <Knopf onClick={() => setFormOpen(false)}>Abbrechen</Knopf>
             </div>
           </form>
         )}
@@ -530,20 +420,16 @@ export function PersonenblattStufe4Panel({
                     )}
                     {!schreibgeschuetzt && (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => startEditVereinbarung(v)}
-                          className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
-                        >
+                        <Knopf mass="px-2 py-0.5 text-[11px]" onClick={() => startEditVereinbarung(v)}>
                           Bearbeiten
-                        </button>
-                        <button
-                          type="button"
+                        </Knopf>
+                        <Knopf
+                          art="rot"
+                          mass="px-2 py-0.5 text-[11px]"
                           onClick={() => handleDeleteVereinbarung(v.vereinbarung_id)}
-                          className="rounded border border-red-200 bg-white px-2 py-0.5 text-[11px] text-red-800 hover:bg-red-50"
                         >
                           Löschen
-                        </button>
+                        </Knopf>
                       </>
                     )}
                   </div>
