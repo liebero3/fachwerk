@@ -1,4 +1,3 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   aktualisiereGvpFassungNachweise,
@@ -19,13 +18,11 @@ import {
   verschiebeAufgabeSortierung,
   wechselAufgabeEinsatzAbDatum,
 } from "@fachwerk/fach";
-import { getBackupDir, getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
-import { requireSchulleitungApi } from "@/lib/session";
+import { leseRoute, mitDetails, schreibRoute } from "@/lib/api-route";
+import { getBackupDir } from "@/lib/db";
+import { fehlerAntwort } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
-
-const MAX_BODY_BYTES = 1024 * 1024;
 
 const actionSchema = z.discriminatedUnion("aktion", [
   z.object({
@@ -141,128 +138,59 @@ const actionSchema = z.discriminatedUnion("aktion", [
   }),
 ]);
 
-export async function GET(req: Request) {
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  try {
-    const url = new URL(req.url);
-    const conn = getKernConnection();
+export const GET = leseRoute(
+  { fehler: "Aufgaben- und GVP-Daten konnten nicht geladen werden." },
+  ({ conn, query }) => {
     const abzug = ladePlanAbzugAusDb(conn.db);
     const planId =
-      url.searchParams.get("plan") ||
+      query.get("plan") ||
       abzug.planstaende.find((p) => p.art === "gültig")?.plan_id ||
       abzug.planstaende[0]?.plan_id;
-    if (!planId) {
-      return NextResponse.json({ ok: true, workspace: null });
+    if (!planId) return { workspace: null };
+    const workspace = berechneAufgabenGvpWorkspace(abzug, planId, lokalesDatumDe());
+    return workspace ? { workspace } : fehlerAntwort(`Planstand nicht gefunden: ${planId}`, 404);
+  },
+);
+
+export const POST = schreibRoute(
+  {
+    maxBytes: 1024 * 1024,
+    nurObjekt: true,
+    schema: actionSchema,
+    schemaFehler: mitDetails("Eingaben ungültig."),
+    fehler: "Aktion im Aufgaben- & GVP-Arbeitsraum fehlgeschlagen.",
+  },
+  ({ conn, data, benutzer }) => {
+    const p = { ...data, benutzer_kennung: benutzer };
+    switch (p.aktion) {
+      case "speichere_aufgabe":
+        return speichereAufgabe(conn, p);
+      case "setze_aufgabe_aktiv":
+        return setzeAufgabeAktiv(conn, p);
+      case "verschiebe_sortierung":
+        return verschiebeAufgabeSortierung(conn, p);
+      case "speichere_einsatz":
+        return speichereAufgabeEinsatz(conn, p);
+      case "entferne_einsatz":
+        return entferneAufgabeEinsatz(conn, p);
+      case "wechsel_ab_datum":
+        return wechselAufgabeEinsatzAbDatum(conn, p);
+      case "speichere_besetzungsvorgang":
+        return speichereBesetzungsvorgang(conn, p);
+      case "speichere_schulprogrammziel":
+        return speichereSchulprogrammziel(conn, p);
+      case "aktualisiere_toepfe":
+        return aktualisierePlanAnrechnungstoepfe(conn, p);
+      case "aus_pruefliste":
+        return erstelleAufgabeAusPruefliste(conn, p);
+      case "tabellen_vorschau":
+        return { zeilen: parseGvpTabellenText(p.text) };
+      case "tabellen_import":
+        return importiereGvpTabelle(conn, p);
+      case "erstelle_gvp_fassung":
+        return erstelleGvpFassung(conn, ladePlanAbzugAusDb(conn.db), { ...p, backupDir: getBackupDir() });
+      case "aktualisiere_gvp_fassung":
+        return aktualisiereGvpFassungNachweise(conn, p);
     }
-    const heute = lokalesDatumDe();
-    const workspace = berechneAufgabenGvpWorkspace(abzug, planId, heute);
-    if (!workspace) {
-      return NextResponse.json({ error: `Planstand nicht gefunden: ${planId}` }, { status: 404 });
-    }
-    return NextResponse.json({ ok: true, workspace });
-  } catch (err) {
-    return fachErrorResponse(err, "Aufgaben- und GVP-Daten konnten nicht geladen werden.");
-  }
-}
-
-export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  const bodyRes = await readLimitedBody(req, MAX_BODY_BYTES);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
-  }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return NextResponse.json({ error: "JSON-Objekt erwartet." }, { status: 400 });
-  }
-
-  const parsed = actionSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Eingaben ungültig.", details: parsed.error.issues.slice(0, 5) },
-      { status: 400 },
-    );
-  }
-
-  const benutzer = authCheck.session.user.email;
-  const conn = getKernConnection();
-  const data = parsed.data;
-
-  try {
-    switch (data.aktion) {
-      case "speichere_aufgabe": {
-        const res = speichereAufgabe(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "setze_aufgabe_aktiv": {
-        const res = setzeAufgabeAktiv(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "verschiebe_sortierung": {
-        const res = verschiebeAufgabeSortierung(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json(res);
-      }
-      case "speichere_einsatz": {
-        const res = speichereAufgabeEinsatz(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "entferne_einsatz": {
-        const res = entferneAufgabeEinsatz(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json(res);
-      }
-      case "wechsel_ab_datum": {
-        const res = wechselAufgabeEinsatzAbDatum(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "speichere_besetzungsvorgang": {
-        const res = speichereBesetzungsvorgang(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json(res);
-      }
-      case "speichere_schulprogrammziel": {
-        const res = speichereSchulprogrammziel(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "aktualisiere_toepfe": {
-        const res = aktualisierePlanAnrechnungstoepfe(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json(res);
-      }
-      case "aus_pruefliste": {
-        const res = erstelleAufgabeAusPruefliste(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "tabellen_vorschau": {
-        const zeilen = parseGvpTabellenText(data.text);
-        return NextResponse.json({ ok: true, zeilen });
-      }
-      case "tabellen_import": {
-        const res = importiereGvpTabelle(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "erstelle_gvp_fassung": {
-        const abzug = ladePlanAbzugAusDb(conn.db);
-        const res = erstelleGvpFassung(conn, abzug, {
-          ...data,
-          benutzer_kennung: benutzer,
-          backupDir: getBackupDir(),
-        });
-        return NextResponse.json({ ok: true, ...res });
-      }
-      case "aktualisiere_gvp_fassung": {
-        const res = aktualisiereGvpFassungNachweise(conn, { ...data, benutzer_kennung: benutzer });
-        return NextResponse.json(res);
-      }
-    }
-  } catch (err) {
-    return fachErrorResponse(err, "Aktion im Aufgaben- & GVP-Arbeitsraum fehlgeschlagen.");
-  }
-}
+  },
+);

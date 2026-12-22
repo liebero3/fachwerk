@@ -1,38 +1,16 @@
-import fs from "node:fs";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { createVerifiedBackup } from "@fachwerk/schema";
-import { getBackupDir, getKernConnection } from "@/lib/db";
-import { assertSameOrigin } from "@/lib/http";
-import { requireSchulleitungApi } from "@/lib/session";
+import { leseRoute, pruefeSchreibzugriff } from "@/lib/api-route";
+import { getBackupDir, getKernConnection, listeSicherungen } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-  const authRes = await requireSchulleitungApi();
-  if (!authRes.ok) return authRes.response;
-
-  const dir = getBackupDir();
-  if (!fs.existsSync(dir)) {
-    return NextResponse.json({ backups: [] });
-  }
-  const files = fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith(".sqlite"))
-    .map((name) => {
-      const stat = fs.statSync(path.join(dir, name));
-      return { name, sizeBytes: stat.size, modifiedAt: stat.mtime.toISOString() };
-    })
-    .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
-  return NextResponse.json({ backups: files });
-}
+export const GET = leseRoute({}, () => NextResponse.json({ backups: listeSicherungen() }));
 
 export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-
-  const authRes = await requireSchulleitungApi();
-  if (!authRes.ok) return authRes.response;
+  const zugriff = await pruefeSchreibzugriff(req);
+  if (!zugriff.ok) return zugriff.response;
 
   const conn = getKernConnection();
   const ts = new Date().toISOString().replace(/[:.]/g, "-");

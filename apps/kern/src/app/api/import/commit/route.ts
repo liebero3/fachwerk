@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { NextResponse } from "next/server";
-import { createVerifiedBackup, hasSqliteMagicBytes, ImportPaketV1Schema } from "@fachwerk/schema";
+import { createVerifiedBackup } from "@fachwerk/schema";
 import {
   erstelleImportPruefliste,
   importiereMusterschuleJson,
@@ -10,9 +10,11 @@ import {
   uebernehmePlanungZuGueltig,
   vergleicheImportPaketMitUvPlan,
 } from "@fachwerk/fach";
+import { istJsonObjekt } from "@/lib/api-route";
 import { getBackupDir, getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody, verifyImportPaketSha256 } from "@/lib/http";
-import { isUebungsmodusEnabled, requireSchulleitungApi } from "@/lib/session";
+import { fachErrorResponse, fehlerAntwort } from "@/lib/http";
+import { leseImportAnfrage, pruefeImportPaket } from "@/lib/import-anfrage";
+import { isUebungsmodusEnabled } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -30,57 +32,31 @@ function resolveMusterschulePath(): string {
 }
 
 export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-
-  const authRes = await requireSchulleitungApi();
-  if (!authRes.ok) return authRes.response;
-
-  const bodyRes = await readLimitedBody(req);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  if (hasSqliteMagicBytes(bodyRes.bytes)) {
-    return NextResponse.json(
-      { error: "Rohe SQLite-Dateien werden vom Kern nicht angenommen." },
-      { status: 400 },
-    );
-  }
-
-  let parsedRaw: unknown;
-  try {
-    parsedRaw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültige JSON-Nutzlast." }, { status: 400 });
-  }
-
-  if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
-    return NextResponse.json({ error: "JSON-Nutzlast muss ein Objekt sein." }, { status: 400 });
-  }
-  const body = parsedRaw as Record<string, unknown>;
+  const anfrage = await leseImportAnfrage(req, {
+    sqliteFehler: "Rohe SQLite-Dateien werden vom Kern nicht angenommen.",
+    jsonFehler: "Ungültige JSON-Nutzlast.",
+    objektFehler: "JSON-Nutzlast muss ein Objekt sein.",
+  });
+  if (!anfrage.ok) return anfrage.response;
+  const body = anfrage.data;
   const conn = getKernConnection();
 
   if (body.mode === "musterschule") {
     if (!isUebungsmodusEnabled()) {
-      return NextResponse.json(
-        { error: "Musterschule-Import ist nur bei explizit aktiviertem Übungsmodus (FACHWERK_UEBUNGSMODUS=1) zulässig." },
-        { status: 403 },
+      return fehlerAntwort(
+        "Musterschule-Import ist nur bei explizit aktiviertem Übungsmodus (FACHWERK_UEBUNGSMODUS=1) zulässig.",
+        403,
       );
     }
     if (body.confirm !== "BESTAND_ERSETZEN") {
-      return NextResponse.json(
-        { error: "Explizite Bestätigung (confirm: 'BESTAND_ERSETZEN') erforderlich." },
-        { status: 400 },
-      );
+      return fehlerAntwort("Explizite Bestätigung (confirm: 'BESTAND_ERSETZEN') erforderlich.");
     }
 
     let musterPath: string;
     try {
       musterPath = resolveMusterschulePath();
     } catch (err) {
-      return NextResponse.json(
-        { error: err instanceof Error ? err.message : "Musterschule nicht verfügbar." },
-        { status: 404 },
-      );
+      return fehlerAntwort(err instanceof Error ? err.message : "Musterschule nicht verfügbar.", 404);
     }
 
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -99,24 +75,10 @@ export async function POST(req: Request) {
   }
 
   const rawPaket = body.paket !== undefined ? body.paket : body;
-  if (!rawPaket || typeof rawPaket !== "object" || Array.isArray(rawPaket)) {
-    return NextResponse.json({ error: "Importpaket muss ein JSON-Objekt sein." }, { status: 400 });
-  }
+  if (!istJsonObjekt(rawPaket)) return fehlerAntwort("Importpaket muss ein JSON-Objekt sein.");
 
-  const parsed = ImportPaketV1Schema.safeParse(rawPaket);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Ungültiges Importpaket (fachwerk-import.v1).", details: parsed.error.flatten() },
-      { status: 400 },
-    );
-  }
-
-  if (!verifyImportPaketSha256(rawPaket as Record<string, unknown>)) {
-    return NextResponse.json(
-      { error: "Prüfsumme (paket_sha256) stimmt nicht mit dem Paketinhalt überein." },
-      { status: 400 },
-    );
-  }
+  const parsed = pruefeImportPaket(rawPaket, "Ungültiges Importpaket (fachwerk-import.v1).");
+  if (!parsed.ok) return parsed.response;
 
   const modus = typeof body.modus === "string" ? body.modus : "aktualisieren";
   const uvPlanId = typeof body.uv_plan_id === "string" ? body.uv_plan_id : parsed.data.abschnitt.halbjahr;
@@ -133,22 +95,20 @@ export async function POST(req: Request) {
 
   const pruef = erstelleImportPruefliste(conn.db, parsed.data);
   if (!pruef.summenprobe.ok) {
-    return NextResponse.json(
-      { error: "Summenprobe vor Übernahme fehlgeschlagen – Übernahme abgebrochen.", summenprobe: pruef.summenprobe },
-      { status: 422 },
-    );
+    return fehlerAntwort("Summenprobe vor Übernahme fehlgeschlagen – Übernahme abgebrochen.", 422, {
+      summenprobe: pruef.summenprobe,
+    });
   }
 
   try {
     if (modus === "planung_zu_gueltig") {
-      const userKennung = authRes.session.user.email || authRes.session.user.name;
       const bestaetigeAbweichungen = Array.isArray(body.bestaetige_abweichungen)
         ? body.bestaetige_abweichungen.filter((x): x is string => typeof x === "string")
         : [];
       const res = uebernehmePlanungZuGueltig(conn, parsed.data, {
         uv_plan_id: uvPlanId,
         backup_dir: getBackupDir(),
-        benutzer_kennung: userKennung,
+        benutzer_kennung: anfrage.benutzer,
         uebungsdaten: Boolean(body.uebungsdaten ?? false),
         bestaetige_abweichungen: bestaetigeAbweichungen,
       });

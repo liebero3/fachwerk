@@ -1,5 +1,5 @@
-import Link from "next/link";
 import { berechneKollegiumListe, berechneKollegiumStufe3Daten, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { KeinPlanstand, KontextHinweis } from "@/components/ui-formular";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -20,18 +20,9 @@ export default async function KollegiumPage({
 
   if (!ctx.plan) {
     return (
-      <div className="rounded-lg border border-slate-200 bg-white p-6">
-        <h1 className="text-xl font-semibold text-slate-900">Kollegiumsliste noch leer</h1>
-        <p className="mt-2 text-sm text-slate-600">
-          Es ist noch kein Planstand importiert. Laden Sie zuerst ein SVWS-Importpaket oder die Musterschule.
-        </p>
-        <Link
-          href="/import"
-          className="mt-4 inline-block rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-        >
-          Zum SVWS-Import
-        </Link>
-      </div>
+      <KeinPlanstand titel="Kollegiumsliste noch leer">
+        Es ist noch kein Planstand importiert. Laden Sie zuerst ein SVWS-Importpaket oder die Musterschule.
+      </KeinPlanstand>
     );
   }
 
@@ -43,11 +34,7 @@ export default async function KollegiumPage({
 
   return (
     <section className="space-y-4">
-      {ctx.kontextHinweis && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          {ctx.kontextHinweis}
-        </div>
-      )}
+      <KontextHinweis text={ctx.kontextHinweis} />
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">
           Kollegium – Personaltableau, Belastungsbilanz & Übergaben
