@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { getPortalDb } from "@/lib/db";
-import { assertSyncAuth, portalErrorResponse, readLimitedBody } from "@/lib/http";
+import { assertSyncAuth, leseJson, portalErrorResponse } from "@/lib/http";
 import { verarbeiteHinPaket } from "@/lib/portal-store";
 
 export const dynamic = "force-dynamic";
@@ -9,25 +10,13 @@ export async function POST(req: Request) {
   const authErr = assertSyncAuth(req);
   if (authErr) return authErr;
 
-  const bodyRes = await readLimitedBody(req, 15 * 1024 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
-  }
-
-  const umschlag =
-    raw && typeof raw === "object" && "umschlag" in raw
-      ? (raw as { umschlag: unknown }).umschlag
-      : raw;
+  const body = await leseJson(req, 15 * 1024 * 1024, z.unknown(), "Ungültiger JSON-Body.");
+  if (body instanceof NextResponse) return body;
+  const raw = body.data;
+  const umschlag = raw && typeof raw === "object" && "umschlag" in raw ? raw.umschlag : raw;
 
   try {
-    const db = getPortalDb();
-    const res = await verarbeiteHinPaket(db, umschlag);
-    return NextResponse.json(res);
+    return NextResponse.json(await verarbeiteHinPaket(getPortalDb(), umschlag));
   } catch (err) {
     return portalErrorResponse(err, "Hin-Paket konnte nicht verarbeitet werden.");
   }

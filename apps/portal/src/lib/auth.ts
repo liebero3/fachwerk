@@ -4,7 +4,7 @@ import { betterAuth } from "better-auth";
 import { nextCookies } from "better-auth/next-js";
 import { genericOAuth } from "better-auth/plugins";
 import { getPortalDb, withPortalTransaction } from "./db";
-import { istDemoLoginErlaubt } from "./portal-store";
+import { istDemoLoginErlaubt, type DemoPerson } from "./portal-store";
 
 export const PORTAL_SESSION_COOKIE = "fachwerk_portal_session";
 
@@ -38,41 +38,29 @@ function resolvePortalSecret(): string {
 /** Liest einen oder mehrere konfigurierte OIDC-Provider (Keycloak, Logineo NRW, IServ, Entra ID) aus Env. */
 export function getConfiguredOidcProviders(): OidcProviderInfo[] {
   const list: OidcProviderInfo[] = [];
+  const ergaenze = ({ providerId, label, issuer, clientId, clientSecret }: Partial<OidcProviderInfo>) => {
+    if (!providerId || !issuer || !clientId || !clientSecret) return;
+    list.push({ providerId, label: label || providerId, issuer: issuer.replace(/\/$/, ""), clientId, clientSecret });
+  };
 
   const multiJson = process.env.FACHWERK_PORTAL_OIDC_PROVIDERS_JSON?.trim();
   if (multiJson) {
     try {
-      const parsed = JSON.parse(multiJson) as Array<Partial<OidcProviderInfo>>;
-      for (const item of parsed) {
-        if (item.providerId && item.issuer && item.clientId && item.clientSecret) {
-          list.push({
-            providerId: item.providerId,
-            label: item.label || item.providerId,
-            issuer: item.issuer.replace(/\/$/, ""),
-            clientId: item.clientId,
-            clientSecret: item.clientSecret,
-          });
-        }
-      }
+      for (const item of JSON.parse(multiJson) as Array<Partial<OidcProviderInfo>>) ergaenze(item);
     } catch {
       // Ungültiges JSON ignorieren
     }
   }
 
-  const issuer = process.env.FACHWERK_PORTAL_OIDC_ISSUER?.trim();
-  const clientId = process.env.FACHWERK_PORTAL_OIDC_CLIENT_ID?.trim();
-  const clientSecret = process.env.FACHWERK_PORTAL_OIDC_CLIENT_SECRET?.trim();
-  if (issuer && clientId && clientSecret) {
-    const providerId = process.env.FACHWERK_PORTAL_OIDC_PROVIDER_ID?.trim() || "keycloak";
-    if (!list.some((p) => p.providerId === providerId)) {
-      list.push({
-        providerId,
-        label: process.env.FACHWERK_PORTAL_OIDC_LABEL?.trim() || "Schul-Anmeldung (OIDC / Keycloak)",
-        issuer: issuer.replace(/\/$/, ""),
-        clientId,
-        clientSecret,
-      });
-    }
+  const providerId = process.env.FACHWERK_PORTAL_OIDC_PROVIDER_ID?.trim() || "keycloak";
+  if (!list.some((p) => p.providerId === providerId)) {
+    ergaenze({
+      providerId,
+      label: process.env.FACHWERK_PORTAL_OIDC_LABEL?.trim() || "Schul-Anmeldung (OIDC / Keycloak)",
+      issuer: process.env.FACHWERK_PORTAL_OIDC_ISSUER?.trim(),
+      clientId: process.env.FACHWERK_PORTAL_OIDC_CLIENT_ID?.trim(),
+      clientSecret: process.env.FACHWERK_PORTAL_OIDC_CLIENT_SECRET?.trim(),
+    });
   }
 
   return list;
@@ -138,12 +126,7 @@ export interface AktivePortalSession {
   anzeigename: string;
 }
 
-export function createDemoSessionCookieValue(person: {
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
-}): string {
+export function createDemoSessionCookieValue(person: DemoPerson): string {
   const db = getPortalDb();
   const sid = `PS_${crypto.randomBytes(24).toString("hex")}`;
   const jetzt = new Date();
@@ -214,31 +197,13 @@ export async function getActivePortalSession(): Promise<AktivePortalSession | nu
       `SELECT modus, person_id, oidc_sub, provider_id, anzeigename, gueltig_bis
        FROM portal_session WHERE session_id = ?`,
     )
-    .get(sid) as
-    | {
-        modus: "oidc" | "demo";
-        person_id: string | null;
-        oidc_sub: string | null;
-        provider_id: string | null;
-        anzeigename: string;
-        gueltig_bis: string;
-      }
-    | undefined;
+    .get(sid) as (AktivePortalSession & { gueltig_bis: string }) | undefined;
   if (!row) return null;
-  if (row.gueltig_bis < new Date().toISOString()) {
-    db.prepare(`DELETE FROM portal_session WHERE session_id = ?`).run(sid);
-    return null;
-  }
-  if (row.modus === "demo" && !istDemoLoginErlaubt(db)) {
+  if (row.gueltig_bis < new Date().toISOString() || (row.modus === "demo" && !istDemoLoginErlaubt(db))) {
     db.prepare(`DELETE FROM portal_session WHERE session_id = ?`).run(sid);
     return null;
   }
 
-  return {
-    modus: row.modus,
-    person_id: row.person_id,
-    oidc_sub: row.oidc_sub,
-    provider_id: row.provider_id,
-    anzeigename: row.anzeigename,
-  };
+  const { gueltig_bis: _ablauf, ...sitzung } = row;
+  return sitzung;
 }

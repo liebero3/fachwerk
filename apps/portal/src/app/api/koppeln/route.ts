@@ -5,9 +5,9 @@ import { getPortalDb } from "@/lib/db";
 import {
   assertSameOrigin,
   clientKeyAusRequest,
+  leseJson,
   portalErrorResponse,
   pruefeRateLimit,
-  readLimitedBody,
   verbucheFehlversuch,
 } from "@/lib/http";
 import { loeseKopplungscodeEin, PortalFehler } from "@/lib/portal-store";
@@ -40,35 +40,28 @@ export async function POST(req: Request) {
     if (rlIp) return rlIp;
   }
 
-  const bodyRes = await readLimitedBody(req, 8 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
-  }
-  const parsed = bodySchema.safeParse(raw);
-  if (!parsed.success) {
+  const zaehleFehlversuch = () => {
     verbucheFehlversuch(subKey, KOPPELN_FENSTER_MS);
     if (ipKey) verbucheFehlversuch(ipKey, KOPPELN_FENSTER_MS);
-    return NextResponse.json({ error: "Bitte einen gültigen Kopplungscode eingeben." }, { status: 400 });
-  }
+  };
+  const body = await leseJson(
+    req,
+    8 * 1024,
+    bodySchema,
+    "Bitte einen gültigen Kopplungscode eingeben.",
+    zaehleFehlversuch,
+  );
+  if (body instanceof NextResponse) return body;
 
   try {
-    const db = getPortalDb();
-    const res = await loeseKopplungscodeEin(db, {
+    const res = await loeseKopplungscodeEin(getPortalDb(), {
       oidc_sub: session.oidc_sub,
       provider_id: session.provider_id,
-      raw_code: parsed.data.code,
+      raw_code: body.data.code,
     });
     return NextResponse.json({ ok: true, ...res });
   } catch (err) {
-    if (err instanceof PortalFehler && err.status === 400) {
-      verbucheFehlversuch(subKey, KOPPELN_FENSTER_MS);
-      if (ipKey) verbucheFehlversuch(ipKey, KOPPELN_FENSTER_MS);
-    }
+    if (err instanceof PortalFehler && err.status === 400) zaehleFehlversuch();
     return portalErrorResponse(err, "Kopplung fehlgeschlagen.");
   }
 }

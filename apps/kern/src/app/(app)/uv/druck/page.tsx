@@ -3,6 +3,7 @@ import {
   berechneFachschaftsVorlageDaten,
   berechneUvWorkspace,
   ladePlanAbzugAusDb,
+  type UvLerngruppeZeile,
 } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
 import { getKernConnection } from "@/lib/db";
@@ -12,15 +13,43 @@ import { PrintButton } from "./PrintButton";
 
 export const dynamic = "force-dynamic";
 
+const Z = "border border-slate-300 px-2 py-1.5";
+const ZE = "border border-slate-200 px-2 py-1";
+
+/** Drucktabelle mit durchgehenden Rahmen; rechtsbündige Spalten stehen in `rechts`. */
+function Drucktabelle({
+  kopf,
+  rechts,
+  zelle = Z,
+  kopfzeile = "bg-slate-100 text-slate-700",
+  children,
+}: {
+  kopf: string[];
+  rechts: string;
+  zelle?: string;
+  kopfzeile?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <table className="min-w-full border-collapse text-xs">
+      <thead>
+        <tr className={kopfzeile}>
+          {kopf.map((k) => (
+            <th key={k} className={`${zelle} ${k === rechts ? "text-right" : "text-left"}`}>
+              {k}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>{children}</tbody>
+    </table>
+  );
+}
+
 export default async function UvDruckPage({
   searchParams,
 }: {
-  searchParams: Promise<{
-    typ?: string;
-    plan?: string;
-    variante?: string;
-    fach?: string;
-  }>;
+  searchParams: Promise<{ [name in "typ" | "plan" | "variante" | "fach"]?: string }>;
 }) {
   await requireSchulleitung();
   const sp = await searchParams;
@@ -54,24 +83,31 @@ export default async function UvDruckPage({
     .filter(Boolean)
     .join(" · ");
 
+  const kopfleiste = (schritt: number, text: string) => (
+    <>
+      <div className="no-print flex items-center justify-between gap-2 border-b border-slate-200 pb-3">
+        <Link
+          href={`/uv?plan=${encodeURIComponent(ws.plan.plan_id)}&schritt=${schritt}`}
+          className="text-xs text-blue-700 hover:underline"
+        >
+          ← {text}
+        </Link>
+        <PrintButton />
+      </div>
+      {wasserzeichen && (
+        <div className="rounded border border-amber-400 bg-amber-50 px-3 py-1.5 text-center text-xs font-semibold text-amber-950">
+          {wasserzeichen}
+        </div>
+      )}
+    </>
+  );
+
   // 1. Fachschaftsvorlage (OHNE Stunden in anderen Fächern!)
   if (typ === "vorlage" && sp.fach) {
     const daten = berechneFachschaftsVorlageDaten(abzug, ctx.planId, sp.fach);
     return (
       <section className="space-y-4">
-        <div className="no-print flex items-center justify-between gap-2 border-b border-slate-200 pb-3">
-          <Link href={`/uv?plan=${encodeURIComponent(ctx.planId)}&schritt=3`} className="text-xs text-blue-700 hover:underline">
-            ← Zurück zur Unterrichtsverteilung
-          </Link>
-          <PrintButton />
-        </div>
-
-        {wasserzeichen && (
-          <div className="rounded border border-amber-400 bg-amber-50 px-3 py-1.5 text-center text-xs font-semibold text-amber-950">
-            {wasserzeichen}
-          </div>
-        )}
-
+        {kopfleiste(3, "Zurück zur Unterrichtsverteilung")}
         <div className="border-b border-slate-300 pb-2">
           <h1 className="text-lg font-bold text-slate-900">
             Fachschaftsvorlage: {daten.fach.bezeichnung} ({daten.fach.kuerzel}) – Schuljahr {daten.schuljahr}
@@ -82,42 +118,36 @@ export default async function UvDruckPage({
           </p>
         </div>
 
-        <table className="min-w-full border-collapse text-xs">
-          <thead>
-            <tr className="bg-slate-100 text-slate-700">
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Jg.</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Klasse / Kurs</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Kursart</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-right">Std.</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">HJ</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Vorjahr</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">📌 Vorbelegung</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Vorschlag (Kürzel)</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Bemerkung</th>
+        <Drucktabelle
+          rechts="Std."
+          kopf={[
+            "Jg.",
+            "Klasse / Kurs",
+            "Kursart",
+            "Std.",
+            "HJ",
+            "Vorjahr",
+            "📌 Vorbelegung",
+            "Vorschlag (Kürzel)",
+            "Bemerkung",
+          ]}
+        >
+          {daten.lerngruppen.map((lg) => (
+            <tr key={lg.lerngruppe_id}>
+              <td className={`${Z} font-mono`}>{lg.jahrgang}</td>
+              <td className={`${Z} font-medium`}>{lg.bezeichnung}</td>
+              <td className={Z}>{lg.kursart}</td>
+              <td className={`${Z} text-right font-mono`}>{formatHours(lg.wochenstunden_ch)}</td>
+              <td className={Z}>{lg.gilt_in}</td>
+              <td className={`${Z} font-mono`}>{lg.vorgaenger_kuerzel ?? "–"}</td>
+              <td className={`${Z} font-mono font-semibold`}>
+                {lg.vorbelegung_kuerzel ? `📌 ${lg.vorbelegung_kuerzel}` : ""}
+              </td>
+              <td className={`${Z} font-mono min-w-24`}>{lg.vorschlag_kuerzel ?? ""}</td>
+              <td className={`${Z} min-w-36`}>{lg.vorschlag_bemerkung ?? ""}</td>
             </tr>
-          </thead>
-          <tbody>
-            {daten.lerngruppen.map((lg) => (
-              <tr key={lg.lerngruppe_id}>
-                <td className="border border-slate-300 px-2 py-1.5 font-mono">{lg.jahrgang}</td>
-                <td className="border border-slate-300 px-2 py-1.5 font-medium">{lg.bezeichnung}</td>
-                <td className="border border-slate-300 px-2 py-1.5">{lg.kursart}</td>
-                <td className="border border-slate-300 px-2 py-1.5 text-right font-mono">
-                  {formatHours(lg.wochenstunden_ch)}
-                </td>
-                <td className="border border-slate-300 px-2 py-1.5">{lg.gilt_in}</td>
-                <td className="border border-slate-300 px-2 py-1.5 font-mono">{lg.vorgaenger_kuerzel ?? "–"}</td>
-                <td className="border border-slate-300 px-2 py-1.5 font-mono font-semibold">
-                  {lg.vorbelegung_kuerzel ? `📌 ${lg.vorbelegung_kuerzel}` : ""}
-                </td>
-                <td className="border border-slate-300 px-2 py-1.5 font-mono min-w-24">
-                  {lg.vorschlag_kuerzel ?? ""}
-                </td>
-                <td className="border border-slate-300 px-2 py-1.5 min-w-36">{lg.vorschlag_bemerkung ?? ""}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+          ))}
+        </Drucktabelle>
 
         <div className="pt-2">
           <h2 className="text-sm font-semibold text-slate-900 mb-1.5">
@@ -145,17 +175,7 @@ export default async function UvDruckPage({
     const lgs = ws.lerngruppen.filter((l) => l.fach_id === sp.fach);
     return (
       <section className="space-y-4">
-        <div className="no-print flex items-center justify-between gap-2 border-b border-slate-200 pb-3">
-          <Link href={`/uv?plan=${encodeURIComponent(ctx.planId)}&schritt=6`} className="text-xs text-blue-700 hover:underline">
-            ← Zurück zu Schritt 6
-          </Link>
-          <PrintButton />
-        </div>
-        {wasserzeichen && (
-          <div className="rounded border border-amber-400 bg-amber-50 px-3 py-1.5 text-center text-xs font-semibold text-amber-950">
-            {wasserzeichen}
-          </div>
-        )}
+        {kopfleiste(6, "Zurück zu Schritt 6")}
         <div className="border-b border-slate-300 pb-2">
           <h1 className="text-lg font-bold text-slate-900">
             Rückmeldeblatt Fachschaft {f?.bezeichnung ?? sp.fach} – Schuljahr {ws.schuljahr}
@@ -164,44 +184,36 @@ export default async function UvDruckPage({
             {schulname} · Planstand {ws.plan.halbjahr} · Stand {heute}
           </p>
         </div>
-        <table className="min-w-full border-collapse text-xs">
-          <thead>
-            <tr className="bg-slate-100 text-slate-700">
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Jg.</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Klasse / Kurs</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-right">Std.</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">HJ</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Vorschlag (FS)</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Entscheidung (SL)</th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">Kurzbegründung bei Abweichung</th>
-            </tr>
-          </thead>
-          <tbody>
-            {lgs.map((l) => {
-              const abweichung =
-                l.vorschlag && l.wirksam && l.vorschlag.person_id !== l.wirksam.person_id;
-              return (
-                <tr key={l.lerngruppe_id} className={abweichung ? "bg-amber-50/50" : ""}>
-                  <td className="border border-slate-300 px-2 py-1.5 font-mono">{l.jahrgang}</td>
-                  <td className="border border-slate-300 px-2 py-1.5 font-medium">{l.bezeichnung}</td>
-                  <td className="border border-slate-300 px-2 py-1.5 text-right font-mono">
-                    {formatHours(l.wochenstunden_ch)}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1.5">{l.gilt_in}</td>
-                  <td className="border border-slate-300 px-2 py-1.5 font-mono">
-                    {l.vorschlag?.person_kuerzel ?? "–"}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1.5 font-mono font-semibold">
-                    {l.wirksam?.person_kuerzel ?? "unbesetzt"}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1.5">
-                    {l.entscheidung?.bemerkung ?? (abweichung ? "Abweichung im fächerübergreifenden Abgleich" : "–")}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <Drucktabelle
+          rechts="Std."
+          kopf={[
+            "Jg.",
+            "Klasse / Kurs",
+            "Std.",
+            "HJ",
+            "Vorschlag (FS)",
+            "Entscheidung (SL)",
+            "Kurzbegründung bei Abweichung",
+          ]}
+        >
+          {lgs.map((l) => {
+            const abweichung =
+              l.vorschlag && l.wirksam && l.vorschlag.person_id !== l.wirksam.person_id;
+            return (
+              <tr key={l.lerngruppe_id} className={abweichung ? "bg-amber-50/50" : ""}>
+                <td className={`${Z} font-mono`}>{l.jahrgang}</td>
+                <td className={`${Z} font-medium`}>{l.bezeichnung}</td>
+                <td className={`${Z} text-right font-mono`}>{formatHours(l.wochenstunden_ch)}</td>
+                <td className={Z}>{l.gilt_in}</td>
+                <td className={`${Z} font-mono`}>{l.vorschlag?.person_kuerzel ?? "–"}</td>
+                <td className={`${Z} font-mono font-semibold`}>{l.wirksam?.person_kuerzel ?? "unbesetzt"}</td>
+                <td className={Z}>
+                  {l.entscheidung?.bemerkung ?? (abweichung ? "Abweichung im fächerübergreifenden Abgleich" : "–")}
+                </td>
+              </tr>
+            );
+          })}
+        </Drucktabelle>
       </section>
     );
   }
@@ -222,17 +234,7 @@ export default async function UvDruckPage({
 
     return (
       <section className="space-y-6">
-        <div className="no-print flex items-center justify-between gap-2 border-b border-slate-200 pb-3">
-          <Link href={`/uv?plan=${encodeURIComponent(ctx.planId)}&schritt=6`} className="text-xs text-blue-700 hover:underline">
-            ← Zurück zu Schritt 6
-          </Link>
-          <PrintButton />
-        </div>
-        {wasserzeichen && (
-          <div className="rounded border border-amber-400 bg-amber-50 px-3 py-1.5 text-center text-xs font-semibold text-amber-950">
-            {wasserzeichen}
-          </div>
-        )}
+        {kopfleiste(6, "Zurück zu Schritt 6")}
         <div>
           <h1 className="text-lg font-bold text-slate-900">
             Klassenübersichten – {schulname} ({ws.schuljahr}, {ws.plan.halbjahr})
@@ -300,17 +302,7 @@ export default async function UvDruckPage({
   // 4. Einsatzmitteilung je Lehrkraft (Standard)
   return (
     <section className="space-y-6">
-      <div className="no-print flex items-center justify-between gap-2 border-b border-slate-200 pb-3">
-        <Link href={`/uv?plan=${encodeURIComponent(ctx.planId)}&schritt=6`} className="text-xs text-blue-700 hover:underline">
-          ← Zurück zu Schritt 6
-        </Link>
-        <PrintButton />
-      </div>
-      {wasserzeichen && (
-        <div className="rounded border border-amber-400 bg-amber-50 px-3 py-1.5 text-center text-xs font-semibold text-amber-950">
-          {wasserzeichen}
-        </div>
-      )}
+      {kopfleiste(6, "Zurück zu Schritt 6")}
       <div>
         <h1 className="text-lg font-bold text-slate-900">
           Einsatzmitteilungen (Schutzklasse 1) – {schulname} ({ws.schuljahr})
@@ -323,46 +315,22 @@ export default async function UvDruckPage({
       <div className="space-y-4">
         {ws.lehrkraefte.map((lk) => {
           // P1-9: Alle Zeitscheiben (inkl. unterjähriger Wechsel ab Datum) und Doppelbesetzungen je Person sammeln
-          const einsatzZeilen: Array<{
-            key: string;
-            fach_kuerzel: string;
-            bezeichnung: string;
-            jahrgang: string;
-            gilt_in: string;
-            zeitraumHinweis: string | null;
-            deputat_stunden_ch: number;
-            istDoppel: boolean;
-          }> = [];
-          for (const l of ws.lerngruppen) {
-            const hauptScheiben = l.zeitscheiben.filter((z) => z.person_id === lk.person_id);
-            for (const z of hauptScheiben) {
-              const zeigeDatum = l.hat_zeitwechsel || z.gilt_ab > ws.paar_ab || z.gilt_bis < ws.paar_bis;
-              einsatzZeilen.push({
-                key: `${l.lerngruppe_id}:H:${z.gilt_ab}`,
-                fach_kuerzel: l.fach_kuerzel,
-                bezeichnung: l.bezeichnung,
-                jahrgang: l.jahrgang,
-                gilt_in: l.gilt_in,
-                zeitraumHinweis: zeigeDatum ? `${z.gilt_ab} – ${z.gilt_bis}` : null,
-                deputat_stunden_ch: z.deputat_stunden_ch,
-                istDoppel: false,
-              });
-            }
-            const doppelScheiben = l.doppelbesetzungen.filter((d) => d.person_id === lk.person_id);
-            for (const d of doppelScheiben) {
-              const zeigeDatum = d.gilt_ab > ws.paar_ab || d.gilt_bis < ws.paar_bis;
-              einsatzZeilen.push({
-                key: `${l.lerngruppe_id}:D:${d.gilt_ab}`,
-                fach_kuerzel: l.fach_kuerzel,
-                bezeichnung: l.bezeichnung,
-                jahrgang: l.jahrgang,
-                gilt_in: l.gilt_in,
-                zeitraumHinweis: zeigeDatum ? `${d.gilt_ab} – ${d.gilt_bis}` : null,
-                deputat_stunden_ch: d.deputat_stunden_ch,
-                istDoppel: true,
-              });
-            }
-          }
+          const einsatzZeilen = ws.lerngruppen.flatMap((l) => {
+            const zeile = (z: UvLerngruppeZeile["zeitscheiben"][number], istDoppel: boolean) => ({
+              key: `${l.lerngruppe_id}:${istDoppel ? "D" : "H"}:${z.gilt_ab}`,
+              l,
+              zeitraumHinweis:
+                (!istDoppel && l.hat_zeitwechsel) || z.gilt_ab > ws.paar_ab || z.gilt_bis < ws.paar_bis
+                  ? `${z.gilt_ab} – ${z.gilt_bis}`
+                  : null,
+              deputat_stunden_ch: z.deputat_stunden_ch,
+              istDoppel,
+            });
+            return [
+              ...l.zeitscheiben.filter((z) => z.person_id === lk.person_id).map((z) => zeile(z, false)),
+              ...l.doppelbesetzungen.filter((d) => d.person_id === lk.person_id).map((d) => zeile(d, true)),
+            ];
+          });
           return (
             <div key={lk.person_id} className="break-inside-avoid rounded border border-slate-300 bg-white p-4 space-y-2">
               <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 pb-1.5">
@@ -385,42 +353,32 @@ export default async function UvDruckPage({
               {einsatzZeilen.length === 0 ? (
                 <p className="text-xs text-slate-500">Keine Unterrichtszuteilungen im Planjahr.</p>
               ) : (
-                <table className="min-w-full border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-slate-50 text-slate-600">
-                      <th className="border border-slate-200 px-2 py-1 text-left">Fach</th>
-                      <th className="border border-slate-200 px-2 py-1 text-left">Klasse / Kurs</th>
-                      <th className="border border-slate-200 px-2 py-1 text-left">Jg.</th>
-                      <th className="border border-slate-200 px-2 py-1 text-left">Zeitraum</th>
-                      <th className="border border-slate-200 px-2 py-1 text-right">Deputat</th>
+                <Drucktabelle
+                  rechts="Deputat"
+                  zelle={ZE}
+                  kopfzeile="bg-slate-50 text-slate-600"
+                  kopf={["Fach", "Klasse / Kurs", "Jg.", "Zeitraum", "Deputat"]}
+                >
+                  {einsatzZeilen.map((z) => (
+                    <tr key={z.key}>
+                      <td className={`${ZE} font-mono font-semibold`}>{z.l.fach_kuerzel}</td>
+                      <td className={ZE}>
+                        {z.l.bezeichnung}
+                        {z.istDoppel ? " (Doppelbesetzung)" : ""}
+                      </td>
+                      <td className={`${ZE} font-mono`}>{z.l.jahrgang}</td>
+                      <td className={ZE}>
+                        {z.l.gilt_in}
+                        {z.zeitraumHinweis ? (
+                          <span className="ml-1.5 font-mono text-[11px] text-slate-600">
+                            ({z.zeitraumHinweis})
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className={`${ZE} text-right font-mono`}>{formatHours(z.deputat_stunden_ch)} Std.</td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {einsatzZeilen.map((z) => (
-                      <tr key={z.key}>
-                        <td className="border border-slate-200 px-2 py-1 font-mono font-semibold">
-                          {z.fach_kuerzel}
-                        </td>
-                        <td className="border border-slate-200 px-2 py-1">
-                          {z.bezeichnung}
-                          {z.istDoppel ? " (Doppelbesetzung)" : ""}
-                        </td>
-                        <td className="border border-slate-200 px-2 py-1 font-mono">{z.jahrgang}</td>
-                        <td className="border border-slate-200 px-2 py-1">
-                          {z.gilt_in}
-                          {z.zeitraumHinweis ? (
-                            <span className="ml-1.5 font-mono text-[11px] text-slate-600">
-                              ({z.zeitraumHinweis})
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className="border border-slate-200 px-2 py-1 text-right font-mono">
-                          {formatHours(z.deputat_stunden_ch)} Std.
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                  ))}
+                </Drucktabelle>
               )}
             </div>
           );

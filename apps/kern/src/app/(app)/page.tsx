@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import Link from "next/link";
 import {
   berechneAufgabenGvpWorkspace,
@@ -8,9 +9,11 @@ import {
   lokalesDatumDe,
 } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
+import { Kontexthinweis } from "@/components/AppShell";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
+import { AMPEL } from "./faecher/ampel";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +47,119 @@ function jahreslaufHinweis(planHalbjahr?: string): { phase: string; hinweis: str
   };
 }
 
+const UEBERSCHRIFT = "text-sm font-semibold uppercase tracking-wide text-slate-500";
+/** Flächen- und Schriftklassen eines zweitrangigen Knopfes. */
+const NEUTRAL = ["border border-slate-300 bg-white", "text-slate-700 hover:bg-slate-50"] as const;
+const BESTANDSWERT = "font-mono font-semibold text-slate-900";
+
+const DRINGLICHKEIT_FARBE = {
+  hoch: "bg-red-100 text-red-900",
+  mittel: "bg-amber-100 text-amber-950",
+  info: "bg-slate-100 text-slate-700",
+};
+
+const KATEGORIE_TEXT = {
+  befristung: "Befristung",
+  abgang: "Abgang",
+  wechsel_im_halbjahr: "Wechsel HJ",
+  wahlamt: "Wahlamt",
+  besetzungsvorgang: "Vorgang",
+  rueckmeldung: "Rückmeldung",
+  vereinbarung: "Vereinbarung",
+  nachweis: "Nachweis",
+};
+
+const CHECKLISTEN_FARBE = {
+  erledigt: { rahmen: "border-emerald-200 bg-emerald-50/50", nummer: "bg-emerald-700 text-white" },
+  spaeter: { rahmen: "border-slate-200 bg-slate-50 text-slate-500", nummer: "bg-slate-300 text-slate-700" },
+  offen: { rahmen: "border-amber-200 bg-amber-50/50", nummer: "bg-amber-600 text-white" },
+};
+
+function Bestandszeile({
+  titel,
+  klasse = BESTANDSWERT,
+  children,
+}: {
+  titel: string;
+  klasse?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between py-2">
+      <dt className="text-slate-600">{titel}</dt>
+      <dd className={klasse}>{children}</dd>
+    </div>
+  );
+}
+
+function Blockkopf({ titel, href, link }: { titel: string; href: string; link: string }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <h2 className={UEBERSCHRIFT}>{titel}</h2>
+      <Link href={href} className="text-xs font-medium text-blue-700 hover:underline">
+        {link}
+      </Link>
+    </div>
+  );
+}
+
+/** Zähler im Geschäftsverteilungsplan; auffällig gefärbt, sobald er über 0 liegt. */
+function GvpMarke({
+  href,
+  text,
+  anzahl,
+  auffaellig = "bg-amber-100 text-amber-950 hover:bg-amber-200",
+}: {
+  href: string;
+  text: string;
+  anzahl: number;
+  auffaellig?: string;
+}) {
+  const farbe = anzahl > 0 ? auffaellig : "bg-slate-100 text-slate-600";
+  return (
+    <Link href={href} className={`rounded px-2 py-1 font-medium ${farbe}`}>
+      {`${text}: ${anzahl}`}
+    </Link>
+  );
+}
+
+/** Verlinkter Listeneintrag mit Marke, Titel und Erläuterung; `rechts` ist das Datum oder Potenzial. */
+function Eintrag({
+  href,
+  ausrichtung,
+  marke,
+  farbe,
+  titel,
+  rechts,
+  children,
+}: {
+  href: string;
+  ausrichtung: "items-start" | "items-center";
+  marke: string;
+  farbe: string;
+  titel: string;
+  rechts: string;
+  children: ReactNode;
+}) {
+  return (
+    <li className="py-2.5">
+      <Link
+        href={href}
+        className={`group flex ${ausrichtung} justify-between gap-3 rounded px-1 -mx-1 hover:bg-slate-50`}
+      >
+        <div>
+          <div className="flex items-center gap-2">
+            <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${farbe}`}>{marke}</span>
+            <span className="text-sm font-medium text-slate-900 group-hover:underline">{titel}</span>
+          </div>
+          <div className="mt-0.5 text-xs text-slate-600">{children}</div>
+        </div>
+        <span className="shrink-0 font-mono text-xs text-slate-500">{rechts}</span>
+      </Link>
+    </li>
+  );
+}
+
 export default async function LagebildPage({
   searchParams,
 }: {
@@ -74,27 +190,28 @@ export default async function LagebildPage({
         varianteBezeichnung: ctx.planId === uvPlan.plan_id ? ctx.variante?.bezeichnung ?? null : null,
       })
     : null;
-  const uvEingelesenOderEntschieden = uvWs
-    ? uvWs.faecher.filter((f) => f.status === "eingelesen" || f.status === "entschieden").length
-    : 0;
-  const uvEntschieden = uvWs ? uvWs.faecher.filter((f) => f.status === "entschieden").length : 0;
+  const uvEntschieden = uvWs?.faecher.filter((f) => f.status === "entschieden").length ?? 0;
+  const uvEingelesen = uvWs?.faecher.filter((f) => f.status === "eingelesen").length ?? 0;
 
   const planQs = new URLSearchParams();
   if (ctx.planId) planQs.set("plan", ctx.planId);
   if (ctx.varianteId) planQs.set("variante", ctx.varianteId);
-  const suffix = planQs.toString() ? `?${planQs.toString()}` : "";
+  const suffix = planQs.size > 0 ? `?${planQs}` : "";
+  /** Link mit Planstand und Variante der Seite sowie einem weiteren Parameter. */
+  const linkMit = (pfad: string, name: string, wert: string) => {
+    const qs = new URLSearchParams(planQs);
+    qs.set(name, wert);
+    return `${pfad}?${qs}`;
+  };
 
   const offeneErststartSchritte = lagebild.checkliste.filter((s) => !s.erledigt && !s.spaetere_stufe);
   const zeigeChecklisteOffen = lagebild.ist_leer || offeneErststartSchritte.length > 0;
+  const { kennzahlen } = lagebild;
   const auffaelligeFaecher = lagebild.fachampel.filter((f) => f.ampel !== "ok");
 
   return (
     <section className="space-y-6">
-      {ctx.kontextHinweis && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          {ctx.kontextHinweis}
-        </div>
-      )}
+      <Kontexthinweis text={ctx.kontextHinweis} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Lagebild</h1>
@@ -117,36 +234,23 @@ export default async function LagebildPage({
         </div>
         {ctx.plan && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Link
-              href={`/uv${suffix}`}
-              className="rounded bg-blue-800 px-3 py-1.5 font-medium text-white hover:bg-blue-900"
-            >
-              Unterrichtsverteilung
-            </Link>
-            <Link
-              href={`/system/stundentafel${suffix}`}
-              className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Stundentafel ableiten
-            </Link>
-            <Link
-              href={`/faecher${suffix}`}
-              className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Fächer & Vorschau
-            </Link>
-            <Link
-              href={`/aufgaben${suffix}`}
-              className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Aufgaben & GVP
-            </Link>
-            <Link
-              href={`/kollegium${suffix}`}
-              className="rounded bg-slate-900 px-3 py-1.5 font-medium text-white hover:bg-slate-800"
-            >
-              Kollegium öffnen
-            </Link>
+            {(
+              [
+                ["/uv", "Unterrichtsverteilung", "bg-blue-800", "text-white hover:bg-blue-900"],
+                ["/system/stundentafel", "Stundentafel ableiten", ...NEUTRAL],
+                ["/faecher", "Fächer & Vorschau", ...NEUTRAL],
+                ["/aufgaben", "Aufgaben & GVP", ...NEUTRAL],
+                ["/kollegium", "Kollegium öffnen", "bg-slate-900", "text-white hover:bg-slate-800"],
+              ] as const
+            ).map(([pfad, text, flaeche, schrift]) => (
+              <Link
+                key={pfad}
+                href={`${pfad}${suffix}`}
+                className={`rounded ${flaeche} px-3 py-1.5 font-medium ${schrift}`}
+              >
+                {text}
+              </Link>
+            ))}
           </div>
         )}
       </div>
@@ -198,26 +302,16 @@ export default async function LagebildPage({
                 Einrichtungs-Checkliste
               </h3>
               <ol className="mt-2 space-y-2">
-                {lagebild.checkliste.map((s) => (
+                {lagebild.checkliste.map((s) => {
+                  const farbe = CHECKLISTEN_FARBE[s.erledigt ? "erledigt" : s.spaetere_stufe ? "spaeter" : "offen"];
+                  return (
                   <li
                     key={s.nummer}
-                    className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-sm ${
-                      s.erledigt
-                        ? "border-emerald-200 bg-emerald-50/50"
-                        : s.spaetere_stufe
-                          ? "border-slate-200 bg-slate-50 text-slate-500"
-                          : "border-amber-200 bg-amber-50/50"
-                    }`}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-sm ${farbe.rahmen}`}
                   >
                     <div className="flex items-start gap-2.5">
                       <span
-                        className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                          s.erledigt
-                            ? "bg-emerald-700 text-white"
-                            : s.spaetere_stufe
-                              ? "bg-slate-300 text-slate-700"
-                              : "bg-amber-600 text-white"
-                        }`}
+                        className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${farbe.nummer}`}
                       >
                         {s.erledigt ? "✓" : s.nummer}
                       </span>
@@ -235,7 +329,8 @@ export default async function LagebildPage({
                       </Link>
                     )}
                   </li>
-                ))}
+                  );
+                })}
               </ol>
             </div>
           ) : (
@@ -261,50 +356,34 @@ export default async function LagebildPage({
           </h2>
           {ctx.plan ? (
             <dl className="mt-3 divide-y divide-slate-100 text-sm">
-              <div className="flex items-center justify-between py-2">
-                <dt className="text-slate-600">Lehrkräfte / nichtlehrend</dt>
-                <dd className="font-mono font-semibold text-slate-900">
-                  {lagebild.kennzahlen.lehrkraefte_aktiv} / {lagebild.kennzahlen.nichtlehrend_aktiv}
-                  {lagebild.kennzahlen.platzhalter_aktiv > 0 && (
-                    <span className="ml-1 text-xs font-normal text-purple-800">
-                      (+{lagebild.kennzahlen.platzhalter_aktiv} N.N.)
-                    </span>
-                  )}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between py-2">
-                <dt className="text-slate-600">Unterrichtssoll vs. Ist</dt>
-                <dd className="font-mono font-semibold text-slate-900">
-                  {formatHours(lagebild.kennzahlen.unterricht_ist_ch)} /{" "}
-                  {formatHours(lagebild.kennzahlen.unterrichtssoll_ch)} Std.
-                </dd>
-              </div>
-              <div className="flex items-center justify-between py-2">
-                <dt className="text-slate-600">Fachampel (Krit. / Hinw. / OK)</dt>
-                <dd className="font-mono text-xs font-semibold">
-                  <span className="text-red-800">{lagebild.kennzahlen.faecher_kritisch}</span> /{" "}
-                  <span className="text-amber-800">{lagebild.kennzahlen.faecher_hinweis}</span> /{" "}
-                  <span className="text-emerald-800">{lagebild.kennzahlen.faecher_ok}</span>
-                </dd>
-              </div>
-              <div className="flex items-center justify-between py-2">
-                <dt className="text-slate-600">Fachfremd / Unbesetzt</dt>
-                <dd className="font-mono text-xs font-semibold">
-                  <span className={lagebild.kennzahlen.fachfremd_ch > 0 ? "text-amber-900" : "text-slate-500"}>
-                    {formatHours(lagebild.kennzahlen.fachfremd_ch)} Std.
-                  </span>{" "}
-                  /{" "}
-                  <span className={lagebild.kennzahlen.unbesetzt_ch > 0 ? "text-red-800" : "text-slate-500"}>
-                    {formatHours(lagebild.kennzahlen.unbesetzt_ch)} Std.
+              <Bestandszeile titel="Lehrkräfte / nichtlehrend">
+                {kennzahlen.lehrkraefte_aktiv} / {kennzahlen.nichtlehrend_aktiv}
+                {kennzahlen.platzhalter_aktiv > 0 && (
+                  <span className="ml-1 text-xs font-normal text-purple-800">
+                    (+{kennzahlen.platzhalter_aktiv} N.N.)
                   </span>
-                </dd>
-              </div>
-              <div className="flex items-center justify-between py-2">
-                <dt className="text-slate-600">Wechsel im Halbjahr / Befristet</dt>
-                <dd className="font-mono font-semibold text-slate-900">
-                  {lagebild.kennzahlen.wechsel_im_halbjahr} / {lagebild.kennzahlen.befristungen_offen}
-                </dd>
-              </div>
+                )}
+              </Bestandszeile>
+              <Bestandszeile titel="Unterrichtssoll vs. Ist">
+                {formatHours(kennzahlen.unterricht_ist_ch)} / {formatHours(kennzahlen.unterrichtssoll_ch)} Std.
+              </Bestandszeile>
+              <Bestandszeile titel="Fachampel (Krit. / Hinw. / OK)" klasse="font-mono text-xs font-semibold">
+                <span className="text-red-800">{kennzahlen.faecher_kritisch}</span> /{" "}
+                <span className="text-amber-800">{kennzahlen.faecher_hinweis}</span> /{" "}
+                <span className="text-emerald-800">{kennzahlen.faecher_ok}</span>
+              </Bestandszeile>
+              <Bestandszeile titel="Fachfremd / Unbesetzt" klasse="font-mono text-xs font-semibold">
+                <span className={kennzahlen.fachfremd_ch > 0 ? "text-amber-900" : "text-slate-500"}>
+                  {formatHours(kennzahlen.fachfremd_ch)} Std.
+                </span>{" "}
+                /{" "}
+                <span className={kennzahlen.unbesetzt_ch > 0 ? "text-red-800" : "text-slate-500"}>
+                  {formatHours(kennzahlen.unbesetzt_ch)} Std.
+                </span>
+              </Bestandszeile>
+              <Bestandszeile titel="Wechsel im Halbjahr / Befristet">
+                {kennzahlen.wechsel_im_halbjahr} / {kennzahlen.befristungen_offen}
+              </Bestandszeile>
             </dl>
           ) : (
             <p className="mt-3 text-sm text-slate-500">
@@ -323,7 +402,7 @@ export default async function LagebildPage({
             </div>
             <div className="text-sm text-slate-900">
               <strong>
-                {uvEingelesenOderEntschieden} von {uvWs.faecher.length}
+                {uvEingelesen + uvEntschieden} von {uvWs.faecher.length}
               </strong>{" "}
               Fächern eingelesen ({uvEntschieden} entschieden) ·{" "}
               <span className={uvWs.konflikt_zaehler.blocker_offen > 0 ? "font-semibold text-red-800" : "text-emerald-800"}>
@@ -357,14 +436,11 @@ export default async function LagebildPage({
       {ctx.plan && (
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="rounded-lg border border-slate-200 bg-white p-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-                2. Nächste Entscheidungen & Fristen ({lagebild.fristen.length})
-              </h2>
-              <Link href={`/kollegium${suffix}`} className="text-xs font-medium text-blue-700 hover:underline">
-                Alle im Kollegium →
-              </Link>
-            </div>
+            <Blockkopf
+              titel={`2. Nächste Entscheidungen & Fristen (${lagebild.fristen.length})`}
+              href={`/kollegium${suffix}`}
+              link="Alle im Kollegium →"
+            />
             {lagebild.fristen.length === 0 ? (
               <p className="mt-3 text-sm text-slate-500">
                 Keine anstehenden Befristungen, angekündigten Abgänge, Halbjahreswechsel oder ablaufenden
@@ -372,122 +448,62 @@ export default async function LagebildPage({
               </p>
             ) : (
               <ul className="mt-3 divide-y divide-slate-100">
-                {lagebild.fristen.slice(0, 12).map((f) => {
-                  const badge =
-                    f.dringlichkeit === "hoch"
-                      ? "bg-red-100 text-red-900"
-                      : f.dringlichkeit === "mittel"
-                        ? "bg-amber-100 text-amber-950"
-                        : "bg-slate-100 text-slate-700";
-                  const katLabel =
-                    f.kategorie === "befristung"
-                      ? "Befristung"
-                      : f.kategorie === "abgang"
-                        ? "Abgang"
-                        : f.kategorie === "wechsel_im_halbjahr"
-                          ? "Wechsel HJ"
-                          : f.kategorie === "wahlamt"
-                            ? "Wahlamt"
-                            : f.kategorie === "besetzungsvorgang"
-                              ? "Vorgang"
-                              : f.kategorie === "rueckmeldung"
-                                ? "Rückmeldung"
-                                : f.kategorie === "vereinbarung"
-                                  ? "Vereinbarung"
-                                  : "Nachweis";
-                  return (
-                    <li key={f.id} className="py-2.5">
-                      <Link
-                        href={f.href}
-                        className="group flex items-start justify-between gap-3 rounded px-1 -mx-1 hover:bg-slate-50"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${badge}`}>
-                              {katLabel}
-                            </span>
-                            <span className="text-sm font-medium text-slate-900 group-hover:underline">
-                              {f.titel}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-xs text-slate-600">{f.detail}</div>
-                        </div>
-                        <span className="shrink-0 font-mono text-xs text-slate-500">{f.datum}</span>
-                      </Link>
-                    </li>
-                  );
-                })}
+                {lagebild.fristen.slice(0, 12).map((f) => (
+                  <Eintrag
+                    key={f.id}
+                    href={f.href}
+                    ausrichtung="items-start"
+                    marke={KATEGORIE_TEXT[f.kategorie]}
+                    farbe={DRINGLICHKEIT_FARBE[f.dringlichkeit]}
+                    titel={f.titel}
+                    rechts={f.datum}
+                  >
+                    {f.detail}
+                  </Eintrag>
+                ))}
               </ul>
             )}
           </div>
 
           <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
             <div>
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-                  3. Fachampel & kritische Aufgaben ({auffaelligeFaecher.length} Fächer auffällig)
-                </h2>
-                <Link href={`/faecher${suffix}`} className="text-xs font-medium text-blue-700 hover:underline">
-                  Alle Fächer →
-                </Link>
-              </div>
+              <Blockkopf
+                titel={`3. Fachampel & kritische Aufgaben (${auffaelligeFaecher.length} Fächer auffällig)`}
+                href={`/faecher${suffix}`}
+                link="Alle Fächer →"
+              />
               {gvpWs && (
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
-                  {(() => {
-                    const mkAufgHref = (extra: Record<string, string>) => {
-                      const qs = new URLSearchParams(planQs);
-                      for (const [k, v] of Object.entries(extra)) qs.set(k, v);
-                      return `/aufgaben?${qs.toString()}`;
-                    };
-                    return (
-                      <>
-                        <Link
-                          href={mkAufgHref({ filter: "unbesetzt" })}
-                          className={`rounded px-2 py-1 font-medium ${
-                            gvpWs.zaehler.unbesetzt > 0
-                              ? "bg-red-100 text-red-900 hover:bg-red-200"
-                              : "bg-slate-100 text-slate-600"
-                          }`}
-                        >
-                          Unbesetzt: {gvpWs.zaehler.unbesetzt}
-                        </Link>
-                        <Link
-                          href={mkAufgHref({ filter: "allein" })}
-                          className="rounded bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
-                        >
-                          Allein besetzt: {gvpWs.zaehler.allein_besetzt}
-                        </Link>
-                        <Link
-                          href={mkAufgHref({ filter: "ohne_vertretung" })}
-                          className={`rounded px-2 py-1 font-medium ${
-                            gvpWs.zaehler.ohne_vertretung > 0
-                              ? "bg-amber-100 text-amber-950 hover:bg-amber-200"
-                              : "bg-slate-100 text-slate-600"
-                          }`}
-                        >
-                          Ohne Vertretung: {gvpWs.zaehler.ohne_vertretung}
-                        </Link>
-                        <Link
-                          href={mkAufgHref({ filter: "ohne_zweite_qual" })}
-                          className={`rounded px-2 py-1 font-medium ${
-                            gvpWs.zaehler.ohne_zweite_qualifizierte_person > 0
-                              ? "bg-amber-100 text-amber-950 hover:bg-amber-200"
-                              : "bg-slate-100 text-slate-600"
-                          }`}
-                        >
-                          Ohne 2. qual. Person: {gvpWs.zaehler.ohne_zweite_qualifizierte_person}
-                        </Link>
-                        {gvpWs.zaehler.schulprogramm_ungedeckt > 0 && (
-                          <Link
-                            href={mkAufgHref({ tab: "schulprogramm" })}
-                            className="rounded bg-red-100 px-2 py-1 font-medium text-red-900 hover:bg-red-200"
-                          >
-                            SP ungedeckt: {gvpWs.zaehler.schulprogramm_ungedeckt}
-                          </Link>
-                        )}
-                      </>
-                    );
-                  })()}
+                  <GvpMarke
+                    href={linkMit("/aufgaben", "filter", "unbesetzt")}
+                    text="Unbesetzt"
+                    anzahl={gvpWs.zaehler.unbesetzt}
+                    auffaellig="bg-red-100 text-red-900 hover:bg-red-200"
+                  />
+                  <Link
+                    href={linkMit("/aufgaben", "filter", "allein")}
+                    className="rounded bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
+                  >
+                    Allein besetzt: {gvpWs.zaehler.allein_besetzt}
+                  </Link>
+                  <GvpMarke
+                    href={linkMit("/aufgaben", "filter", "ohne_vertretung")}
+                    text="Ohne Vertretung"
+                    anzahl={gvpWs.zaehler.ohne_vertretung}
+                  />
+                  <GvpMarke
+                    href={linkMit("/aufgaben", "filter", "ohne_zweite_qual")}
+                    text="Ohne 2. qual. Person"
+                    anzahl={gvpWs.zaehler.ohne_zweite_qualifizierte_person}
+                  />
+                  {gvpWs.zaehler.schulprogramm_ungedeckt > 0 && (
+                    <Link
+                      href={linkMit("/aufgaben", "tab", "schulprogramm")}
+                      className="rounded bg-red-100 px-2 py-1 font-medium text-red-900 hover:bg-red-200"
+                    >
+                      SP ungedeckt: {gvpWs.zaehler.schulprogramm_ungedeckt}
+                    </Link>
+                  )}
                 </div>
               )}
             </div>
@@ -498,43 +514,22 @@ export default async function LagebildPage({
               </p>
             ) : (
               <ul className="mt-3 divide-y divide-slate-100">
-                {auffaelligeFaecher.slice(0, 12).map((z) => {
-                  const fQs = new URLSearchParams(planQs);
-                  fQs.set("fach", z.fach_id);
-                  const badge =
-                    z.ampel === "kritisch"
-                      ? { cls: "bg-red-100 text-red-900", label: "▲ Kritisch" }
-                      : { cls: "bg-amber-100 text-amber-950", label: "● Hinweis" };
-                  return (
-                    <li key={z.aufgabe_id} className="py-2.5">
-                      <Link
-                        href={`/faecher?${fQs.toString()}`}
-                        className="group flex items-center justify-between gap-3 rounded px-1 -mx-1 hover:bg-slate-50"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${badge.cls}`}>
-                              {badge.label}
-                            </span>
-                            <span className="text-sm font-medium text-slate-900 group-hover:underline">
-                              {z.fach_bezeichnung} ({z.stufe})
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-xs text-slate-600">
-                            Ist {formatHours(z.ist_ch)} / Soll {formatHours(z.soll_ch)} Std.
-                            {z.unbesetzt_ch > 0 && ` · unbesetzt ${formatHours(z.unbesetzt_ch)} Std.`}
-                            {z.fachfremd_ch > 0 && ` · fachfremd ${formatHours(z.fachfremd_ch)} Std.`}
-                            {z.unterrichtspraxis_ch > 0 &&
-                              ` · Unterrichtspraxis ${formatHours(z.unterrichtspraxis_ch)} Std.`}
-                          </div>
-                        </div>
-                        <span className="shrink-0 font-mono text-xs text-slate-500">
-                          Pot. {formatHours(z.fachpotenzial_ch)}
-                        </span>
-                      </Link>
-                    </li>
-                  );
-                })}
+                {auffaelligeFaecher.slice(0, 12).map((z) => (
+                  <Eintrag
+                    key={z.aufgabe_id}
+                    href={linkMit("/faecher", "fach", z.fach_id)}
+                    ausrichtung="items-center"
+                    marke={`${AMPEL[z.ampel].zeichen} ${AMPEL[z.ampel].wort}`}
+                    farbe={AMPEL[z.ampel].farbe}
+                    titel={`${z.fach_bezeichnung} (${z.stufe})`}
+                    rechts={`Pot. ${formatHours(z.fachpotenzial_ch)}`}
+                  >
+                    Ist {formatHours(z.ist_ch)} / Soll {formatHours(z.soll_ch)} Std.
+                    {z.unbesetzt_ch > 0 && ` · unbesetzt ${formatHours(z.unbesetzt_ch)} Std.`}
+                    {z.fachfremd_ch > 0 && ` · fachfremd ${formatHours(z.fachfremd_ch)} Std.`}
+                    {z.unterrichtspraxis_ch > 0 && ` · Unterrichtspraxis ${formatHours(z.unterrichtspraxis_ch)} Std.`}
+                  </Eintrag>
+                ))}
               </ul>
             )}
           </div>

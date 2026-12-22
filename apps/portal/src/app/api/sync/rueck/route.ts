@@ -10,9 +10,7 @@ export async function POST(req: Request) {
   if (authErr) return authErr;
 
   try {
-    const db = getPortalDb();
-    const res = await erzeugeRueckPaket(db);
-    return NextResponse.json({ ok: true, ...res });
+    return NextResponse.json({ ok: true, ...(await erzeugeRueckPaket(getPortalDb())) });
   } catch (err) {
     return portalErrorResponse(err, "Rück-Paket konnte nicht erzeugt werden.");
   }
