@@ -1,6 +1,5 @@
 "use client";
 
-import { mitKomma } from "@/lib/anzeige";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -12,6 +11,7 @@ import type {
   AusfallSortierung,
   AusfallWechselEingabe,
 } from "@fachwerk/fach";
+import { mitKomma } from "@/lib/anzeige";
 import { datum, stunden, Umbesetzungsliste } from "./Umbesetzungsliste";
 
 const SORTIERUNGEN: Array<{ wert: AusfallSortierung; text: string; dann: string }> = [
