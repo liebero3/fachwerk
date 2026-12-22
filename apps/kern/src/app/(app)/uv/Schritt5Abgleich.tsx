@@ -292,6 +292,7 @@ export function Schritt5Abgleich({
                         {k.lerngruppe_id && (
                           <Knopf
                             onClick={() => oeffneLerngruppe(k.lerngruppe_id!)}
+                            aria-label={`Lerngruppe öffnen: ${mitKomma(k.text)}`}
                             className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-800 hover:bg-slate-50"
                           >
                             Lerngruppe öffnen
@@ -318,6 +319,7 @@ export function Schritt5Abgleich({
                                     },
                               )
                             }
+                            aria-label={`Status / Notiz: ${mitKomma(k.text)}`}
                             className="rounded border border-blue-200 bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
                           >
                             Status / Notiz
