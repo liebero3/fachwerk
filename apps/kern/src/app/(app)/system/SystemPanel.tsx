@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 import type { Statusmeldung } from "@/components/ui";
-import { AuswahlFeld, FARBE, Knopf, TextFeld } from "@/components/ui-formular";
-import { authClient } from "@/lib/auth-client";
+import { AuswahlFeld, FARBE, KleineMeldung, Knopf, TextFeld } from "@/components/ui-formular";
+import { anmeldeFehler, authClient } from "@/lib/auth-client";
 import { useAktion, useFormular } from "@/lib/formular";
 
 interface BackupItem {
@@ -27,24 +27,24 @@ const EINSTELLUNGEN = [
     feld: "gvp_anrechnung_kollegium",
     titel: "Anrechnungsstunden im Kollegiums-GVP standardmäßig anzeigen",
     text:
-      "Steuert die Voreinstellung der Ausgabe „Zuständigkeiten (Kollegium)“ (Standard: aus; vor Aktivierung " +
-      "mit Lehrerrat / D1 abstimmen).",
+      "Steuert die Voreinstellung der Ausgabe „Zuständigkeiten (Kollegium)“ (Standard: aus; vor dem " +
+      "Einschalten mit dem Lehrerrat abstimmen).",
     an: "Kollegiums-GVP: Anrechnungsstunden freigegeben (optional einblendbar).",
     aus: "Kollegiums-GVP: Anrechnungsstunden verbindlich ausgeblendet (Standard).",
   },
   {
     feld: "selbstauskunft_aktiv",
-    titel: "Freiwillige Selbstauskunft & Wünsche (Schutzklasse 2 / Lehrkräfte-Portal)",
+    titel: "Freiwillige Selbstauskunft & Wünsche im Lehrkräfte-Portal",
     text:
       "Schaltet Wünsche und selbst gemeldete Kenntnisse im Lehrkräfte-Portal sowie die lesende Anzeige im " +
-      "Kern frei (Standard: aus; im Echtbetrieb erst nach Mitbestimmung / D2 aktivieren).",
-    an: "Freiwillige Selbstauskunft (Klasse 2) aktiviert – wird beim nächsten Portal-Abgleich freigeschaltet.",
-    aus: "Freiwillige Selbstauskunft (Klasse 2) ausgeschaltet – Wünsche bleiben in Kern und Portal ausgeblendet.",
+      "Kern frei (Standard: aus; im Echtbetrieb erst nach der Mitbestimmung einschalten).",
+    an: "Freiwillige Selbstauskunft aktiviert – wird beim nächsten Portal-Abgleich freigeschaltet.",
+    aus: "Freiwillige Selbstauskunft ausgeschaltet – Wünsche bleiben in Kern und Portal ausgeblendet.",
   },
   {
     feld: "probezeit_hinweis",
     titel: "Planungshinweis Probezeit",
-    text: "Zeigt sachliche Hinweise bei Aufgabenplanung in der Probezeit (Standard: aus; erst nach D1/D2).",
+    text: "Zeigt sachliche Hinweise bei Aufgabenplanung in der Probezeit (Standard: aus; erst nach Klärung von Datenschutz und Mitbestimmung).",
     an: "Planungshinweis Probezeit aktiviert.",
     aus: "Planungshinweis Probezeit ausgeschaltet (Standard).",
   },
@@ -56,17 +56,7 @@ const NEUES_KONTO = { name: "", email: "", password: "", role: "sekretariat" };
 const KONTO_FELD = "mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5";
 const rollenName = (role: string) => (role === "sekretariat" ? "Sekretariat" : "Schulleitung");
 
-function StatusZeile({ msg, abstand = "mt-3" }: { msg: Statusmeldung | null; abstand?: string }) {
-  if (!msg) return null;
-  return (
-    <p
-      role="status"
-      className={`${abstand} rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900`}
-    >
-      {msg.text}
-    </p>
-  );
-}
+const MELDUNG = "mt-3 rounded border px-3 py-2 text-xs";
 
 export function SystemPanel({
   initialBackups,
@@ -101,13 +91,13 @@ export function SystemPanel({
   const [totpUri, setTotpUri] = useState<string | null>(null);
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const [verifyCode, setVerifyCode] = useState("");
-  const [totpMsg, setTotpMsg] = useState<string | null>(null);
+  const [totpMsg, setTotpMsg] = useState<Statusmeldung | null>(null);
 
   function handleCreateBackup() {
     return sicherung.sende<{ name: string; sizeBytes?: number }>("/api/backup", undefined, {
       fallback: "Sicherung fehlgeschlagen.",
       erfolg: ({ name, sizeBytes = 0 }) =>
-        `Sicherungspunkt „${name}“ erstellt (${Math.round(sizeBytes / 1024)} KiB, Integritäts- & FK-Prüfung bestanden).`,
+        `Sicherungspunkt „${name}“ erstellt (${Math.round(sizeBytes / 1024)} KiB, geprüft).`,
       danach: async () => {
         const listJson = (await (await fetch("/api/backup")).json()) as { backups?: BackupItem[] };
         if (listJson.backups) setBackups(listJson.backups);
@@ -120,7 +110,7 @@ export function SystemPanel({
     setTotpMsg(null);
     const res = await authClient.twoFactor.enable({ password });
     if (res.error) {
-      setTotpMsg(res.error.message || "2FA konnte nicht gestartet werden.");
+      setTotpMsg({ type: "err", text: anmeldeFehler(res.error, "Die Einrichtung konnte nicht gestartet werden.") });
       return;
     }
     if (res.data && "totpURI" in res.data) {
@@ -135,13 +125,13 @@ export function SystemPanel({
     setTotpMsg(null);
     const res = await authClient.twoFactor.verifyTotp({ code: verifyCode.trim() });
     if (res.error) {
-      setTotpMsg(res.error.message || "Code ungültig.");
+      setTotpMsg({ type: "err", text: anmeldeFehler(res.error, "Der Code konnte nicht geprüft werden.") });
       return;
     }
     setTwoFactorEnabled(true);
     setTotpUri(null);
     setVerifyCode("");
-    setTotpMsg("Zwei-Faktor-Anmeldung (TOTP) ist jetzt aktiv.");
+    setTotpMsg({ type: "ok", text: "Die Zwei-Faktor-Anmeldung ist jetzt aktiv." });
   }
 
   function handleToggleEinstellung({ feld, an, aus }: (typeof EINSTELLUNGEN)[number], next: boolean) {
@@ -179,6 +169,7 @@ export function SystemPanel({
   }
 
   function handleDeleteKonto({ id, email }: BenutzerKontoItem) {
+    if (!window.confirm(`Benutzerkonto „${email}“ entfernen?`)) return;
     return konto.sende("/api/benutzer", { userId: id }, {
       method: "DELETE",
       fallback: "Benutzerkonto konnte nicht entfernt werden.",
@@ -192,7 +183,7 @@ export function SystemPanel({
       {showSchulleitungCards && (
         <div className="rounded-lg border border-slate-200 bg-white p-5">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-slate-900">SQLite-Sicherungspunkte (VACUUM INTO)</h2>
+            <h2 className="text-base font-semibold text-slate-900">Sicherungspunkte der Datenbank</h2>
             <Knopf
               art="dunkel"
               zusatz="disabled:opacity-50"
@@ -202,7 +193,7 @@ export function SystemPanel({
               {busy ? "Sichert…" : "Jetzt sichern"}
             </Knopf>
           </div>
-          <StatusZeile msg={sicherung.msg} />
+          <KleineMeldung msg={sicherung.msg} mass={MELDUNG} />
           <ul className="mt-4 divide-y divide-slate-100 text-xs">
             {backups.map((b) => (
               <li key={b.name} className="flex items-center justify-between py-2">
@@ -218,7 +209,7 @@ export function SystemPanel({
       )}
 
       <div className="rounded-lg border border-slate-200 bg-white p-5">
-        <h2 className="text-base font-semibold text-slate-900">Zwei-Faktor-Anmeldung (TOTP)</h2>
+        <h2 className="text-base font-semibold text-slate-900">Zwei-Faktor-Anmeldung</h2>
         <p className="mt-1 text-xs text-slate-600">
           Status:{" "}
           <strong className={twoFactorEnabled ? "text-emerald-800" : "text-amber-800"}>
@@ -245,7 +236,7 @@ export function SystemPanel({
               type="submit"
               className="rounded bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
             >
-              TOTP einrichten
+              Einrichten
             </Knopf>
           </form>
         )}
@@ -253,8 +244,8 @@ export function SystemPanel({
         {totpUri && (
           <div className="mt-4 space-y-3 text-xs">
             <p className="text-slate-700">
-              Tragen Sie diesen geheimen TOTP-Schlüssel (offline, ohne externen QR-Dienst) in Ihre
-              Authenticator-App ein:
+              Tragen Sie diesen geheimen Schlüssel in Ihre Authenticator-App ein. Er wird an keinen fremden Dienst
+              übertragen.
             </p>
             <pre className="overflow-x-auto rounded bg-slate-100 p-2 font-mono text-[11px]">{totpUri}</pre>
             {backupCodes.length > 0 && (
@@ -269,6 +260,7 @@ export function SystemPanel({
                 inputMode="numeric"
                 required
                 placeholder="6-stelliger Code"
+                aria-label="6-stelliger Code aus der Authenticator-App"
                 value={verifyCode}
                 onChange={(e) => setVerifyCode(e.target.value)}
                 className="w-40 rounded border border-slate-300 px-2.5 py-1.5 font-mono text-sm"
@@ -283,18 +275,14 @@ export function SystemPanel({
           </div>
         )}
 
-        {totpMsg && (
-          <p role="status" className="mt-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800">
-            {totpMsg}
-          </p>
-        )}
+        <KleineMeldung msg={totpMsg} mass={MELDUNG} />
       </div>
 
       {showSchulleitungCards && (
         <div className="rounded-lg border border-slate-200 bg-white p-5 md:col-span-2">
-          <h2 className="text-base font-semibold text-slate-900">Schuleinstellungen (Datenschutz- & GVP-Schalter)</h2>
+          <h2 className="text-base font-semibold text-slate-900">Schuleinstellungen</h2>
           <p className="mt-1 text-xs text-slate-600">
-            Datenschutzrelevante Schalter bleiben bis zur Klärung (D1/D2) standardmäßig ausgeschaltet.
+            Schalter, die den Datenschutz berühren, sind anfangs aus. Vor dem Einschalten Mitbestimmung und Datenschutz klären.
           </p>
           <div className="mt-3 space-y-2.5 text-xs">
             {EINSTELLUNGEN.map((einst) => (
@@ -318,7 +306,7 @@ export function SystemPanel({
               </div>
             ))}
           </div>
-          <StatusZeile msg={schalter.msg} abstand="mt-2" />
+          <KleineMeldung msg={schalter.msg} mass={MELDUNG} />
         </div>
       )}
 
@@ -327,8 +315,8 @@ export function SystemPanel({
           <div>
             <h2 className="text-base font-semibold text-slate-900">Benutzerkonten (Schulleitung & Sekretariat)</h2>
             <p className="mt-1 text-xs text-slate-600">
-              Die öffentliche Selbstregistrierung ist gesperrt. Weitere Konten für Sekretariat (nur Schutzklasse 1:
-              Nachweise & SVWS-Berichtigungsliste) oder Schulleitung werden ausschließlich hier angelegt.
+              Die öffentliche Selbstregistrierung ist gesperrt. Weitere Konten für Sekretariat (nur Nachweise und
+              SVWS-Berichtigungsliste) oder Schulleitung werden ausschließlich hier angelegt.
             </p>
           </div>
 
@@ -429,7 +417,7 @@ export function SystemPanel({
             />
             <AuswahlFeld
               label="Rolle *"
-              optionen={[["sekretariat", "Sekretariat (nur Kl. 1)"], ["schulleitung", "Schulleitung"]]}
+              optionen={[["sekretariat", "Sekretariat"], ["schulleitung", "Schulleitung"]]}
               {...neu.feld("role")}
               className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
             />

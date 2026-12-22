@@ -4,7 +4,8 @@ import { useState, type InputHTMLAttributes } from "react";
 import { useRouter } from "next/navigation";
 import { Fehlermeldung } from "@/components/ui";
 import { Knopf } from "@/components/ui-formular";
-import { authClient } from "@/lib/auth-client";
+import { KEINE_VERBINDUNG } from "@/lib/api-client";
+import { anmeldeFehler, authClient } from "@/lib/auth-client";
 import { useFormular } from "@/lib/formular";
 
 const EINGABE = "mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm";
@@ -31,17 +32,17 @@ export function LoginForm({ erststart }: { erststart: boolean }) {
   async function anmeldeschritt(): Promise<string | null> {
     if (needsTotp) {
       const res = await authClient.twoFactor.verifyTotp({ code: werte.totp.trim() });
-      if (res.error) throw new Error(res.error.message || "Ungültiger 2FA-Code.");
+      if (res.error) throw new Error(anmeldeFehler(res.error, "Der Code konnte nicht geprüft werden."));
       return "/";
     }
     const email = werte.email.trim();
     if (erststart) {
       const res = await authClient.signUp.email({ name: werte.name.trim(), email, password: werte.password });
-      if (res.error) throw new Error(res.error.message || "Konto konnte nicht angelegt werden.");
+      if (res.error) throw new Error(anmeldeFehler(res.error, "Konto konnte nicht angelegt werden."));
       return "/system?setup2fa=1";
     }
     const res = await authClient.signIn.email({ email, password: werte.password });
-    if (res.error) throw new Error(res.error.message || "Anmeldung fehlgeschlagen.");
+    if (res.error) throw new Error(anmeldeFehler(res.error, "Anmeldung fehlgeschlagen."));
     return (res.data as { twoFactorRedirect?: boolean } | null)?.twoFactorRedirect ? null : "/";
   }
 
@@ -58,7 +59,8 @@ export function LoginForm({ erststart }: { erststart: boolean }) {
       router.push(ziel);
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unbekannter Fehler.");
+      // Ohne Verbindung wirft `fetch` einen TypeError mit englischem Text
+      setError(err instanceof Error && !(err instanceof TypeError) ? err.message : KEINE_VERBINDUNG);
     } finally {
       setBusy(false);
     }
@@ -90,10 +92,12 @@ export function LoginForm({ erststart }: { erststart: boolean }) {
         </>
       ) : (
         <LoginFeld
-          label="Zweiter Faktor (6-stelliger TOTP-Code)"
+          label="Zweiter Faktor (6-stelliger Code aus der Authenticator-App)"
           id="totp"
           type="text"
           inputMode="numeric"
+          autoComplete="one-time-code"
+          autoFocus
           required
           {...feld("totp")}
           placeholder="123456"

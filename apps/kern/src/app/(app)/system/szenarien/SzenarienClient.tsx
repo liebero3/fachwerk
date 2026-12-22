@@ -10,6 +10,7 @@ import type {
 import { Meldung, Tabelle } from "@/components/ui";
 import { Knopf, TextFeld, umschalter } from "@/components/ui-formular";
 import { useAktion, useFormular } from "@/lib/formular";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 
 interface SzenarioBundle {
   szenario: PrognoseszenarioRec;
@@ -105,10 +106,18 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
   const { eingangsprognosen, uebergangsannahmen, kurs_max_gk, kurs_max_lk } = f.werte;
   const { busy: saving, msg, setMsg, sende } = useAktion();
 
-  function loadBundle(id: string) {
+  const geaendert = JSON.stringify(f.werte) !== JSON.stringify(formularWerte(suche(selectedId)));
+  useUngespeichert(geaendert);
+
+  function zeige(id: string) {
     setSelectedId(id);
-    setMsg(null);
     f.setze(formularWerte(suche(id)));
+  }
+
+  function loadBundle(id: string) {
+    if (!darfVerwerfen(geaendert)) return;
+    setMsg(null);
+    zeige(id);
   }
 
   function aendereEingang(idx: number, teil: Partial<Eingang>) {
@@ -145,8 +154,9 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
     await sende("/api/szenarien", { szenario_id: selectedId }, {
       method: "DELETE",
       fallback: "Löschen fehlgeschlagen.",
+      erfolg: `Prognoseszenario „${f.werte.bezeichnung}“ gelöscht.`,
       danach: () => {
-        loadBundle(NEU);
+        zeige(NEU);
         router.refresh();
       },
     });

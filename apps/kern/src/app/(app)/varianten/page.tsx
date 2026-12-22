@@ -7,6 +7,7 @@ import {
   vergleicheVarianteMitHauptplan,
 } from "@fachwerk/fach";
 import { Kontexthinweis } from "@/components/AppShell";
+import { lerngruppeMitJahrgang } from "@/lib/anzeige";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -30,7 +31,7 @@ export default async function VariantenPage({
   if (!ctx.plan) {
     return (
       <div className="rounded-lg border border-slate-200 bg-white p-6">
-        <h1 className="text-xl font-semibold text-slate-900">Delta-Variantenvergleich</h1>
+        <h1 className="text-xl font-semibold text-slate-900">Varianten vergleichen</h1>
         <p className="mt-2 text-sm text-slate-600">Es ist noch kein Planstand vorhanden.</p>
       </div>
     );
@@ -104,7 +105,7 @@ export default async function VariantenPage({
       const cur = hauptBesetzung.get(l.lerngruppe_id);
       return {
         lerngruppe_id: l.lerngruppe_id,
-        label: `${f?.kuerzel ?? "?"} · ${l.jahrgang} ${l.bezeichnung} (${l.kursart}, ${l.gilt_in})`,
+        label: `${f?.kuerzel ?? "?"} · ${lerngruppeMitJahrgang(l.jahrgang, l.bezeichnung)} (${l.kursart}, ${l.gilt_in})`,
         wochenstunden_ch: l.wochenstunden_ch,
         aktuell_person_id: cur?.person_id ?? null,
         aktuell_person_kuerzel: cur ? (personById.get(cur.person_id)?.kuerzel ?? cur.person_id) : null,
@@ -123,10 +124,10 @@ export default async function VariantenPage({
     <section className="space-y-4">
       <Kontexthinweis text={ctx.kontextHinweis} />
       <div>
-        <h1 className="text-2xl font-semibold text-slate-900">Delta-Variantenvergleich</h1>
+        <h1 className="text-2xl font-semibold text-slate-900">Varianten vergleichen</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Planungsstand <strong>{plan.halbjahr}</strong> (Version {basisVersion}) · Änderungen
-          werden als leichtgewichtige Deltas geführt und über das gesamte Jahrespaar verglichen.
+          Planungsstand <strong>{plan.halbjahr}</strong> (Version {basisVersion}) · Eine Variante
+          enthält nur ihre Abweichungen vom Hauptplan; verglichen werden beide Halbjahre.
         </p>
       </div>
 
