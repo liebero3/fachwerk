@@ -10,8 +10,9 @@ import type {
   UvLerngruppeZeile,
   UvWorkspaceDaten,
 } from "@fachwerk/fach";
-import { Fehlermeldung } from "@/components/ui";
+import { mitKomma } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { Auswahl, Knopf, Marke, Schublade, stundenAlsCh, useUv, useUvAktion } from "./uv-bausteine";
 
 /** Vorbelegte Entscheidungsfelder: wirksame Zuteilung, sonst der Zeitraum, in dem die Lerngruppe gilt. */
@@ -72,7 +73,7 @@ function Punkteliste({ titel, punkte, farbe }: { titel: string; punkte: UvKonfli
       </strong>
       <ul className="mt-0.5 list-disc pl-4">
         {punkte.slice(0, 4).map((k) => (
-          <li key={k.konflikt_key}>{k.text}</li>
+          <li key={k.konflikt_key}>{mitKomma(k.text)}</li>
         ))}
       </ul>
     </div>
@@ -95,27 +96,35 @@ export function LerngruppenSchublade({
   const [suchFilter, setSuchFilter] = useState("");
   const [vorschau, setVorschau] = useState<UmbesetzungsVorschauDaten | null>(null);
   const [vorschauLaedt, setVorschauLaedt] = useState(false);
+  const [vorschauFehler, setVorschauFehler] = useState<string | null>(null);
 
   // Doppelbesetzung & 1:1-Tausch
   const [doppelPersonId, setDoppelPersonId] = useState("");
-  const [doppelStd, setDoppelStd] = useState((lg.wochenstunden_ch / 100).toFixed(1));
+  const [doppelStd, setDoppelStd] = useState(formatHours(lg.wochenstunden_ch));
   const [tauschOffen, setTauschOffen] = useState(false);
   const [tauschPartnerId, setTauschPartnerId] = useState("");
   const [tauschSuche, setTauschSuche] = useState("");
 
-  const { busy, err, setErr, sendeUv } = useUvAktion();
+  const { busy, meldeFehler, sendeUv } = useUvAktion();
+
+  // Nach dem Speichern oder Rückgängigmachen gelten die neuen Werte; andere Aktualisierungen lassen die Eingaben stehen
+  const start = JSON.stringify(startwerte(ws, lg));
+  const geaendert = JSON.stringify(wahl) !== start;
+  const begruendungOffen = bemerkung !== (JSON.parse(start) as typeof wahl).bemerkung;
+  useUngespeichert(begruendungOffen);
 
   useEffect(() => {
-    setWahl(startwerte(ws, lg));
+    setWahl(JSON.parse(start) as typeof wahl);
     setTauschOffen(false);
     setTauschPartnerId("");
-    setErr(null);
-  }, [ws, lg, setErr]);
+  }, [start]);
 
-  // Zwei-Seiten-Live-Wirkung vom Server abrufen, sobald Kandidat oder Zeitraum sich ändert
+  // Folgen für beide Lehrkräfte vom Server abrufen, sobald Kandidat oder Zeitraum sich ändert
   useEffect(() => {
+    setVorschauFehler(null);
     if (!selectedPersonId) {
       setVorschau(null);
+      setVorschauLaedt(false);
       return;
     }
     const ctrl = new AbortController();
@@ -133,7 +142,9 @@ export function LerngruppenSchublade({
       },
       { signal: ctrl.signal },
     ).then((r) => {
-      if (r.ok) setVorschau(r.data.vorschau ?? null);
+      if (ctrl.signal.aborted) return;
+      setVorschau(r.ok ? (r.data.vorschau ?? null) : null);
+      setVorschauFehler(r.ok ? null : r.error);
       setVorschauLaedt(false);
     });
     return () => ctrl.abort();
@@ -179,13 +190,19 @@ export function LerngruppenSchublade({
   const novDatum = `${startJahr}-11-01`;
   const febDatum = `${Number(startJahr) + 1}-02-01`;
   const darfBearbeiten = kannSchreiben && !lg.fach_gesperrt;
+  const gewaehlt = ws.lehrkraefte.find((lk) => lk.person_id === selectedPersonId);
 
   /** Alle Entscheidungen der Schublade beziehen sich auf die geöffnete Lerngruppe. */
   const entscheide = (
     unteraktion: string,
     felder: Record<string, unknown>,
-    opts: { fehler?: string; erfolg: string },
-  ) => sendeUv("entscheidung_speichern", { lerngruppe_id: lg.lerngruppe_id, unteraktion, ...felder }, opts);
+    opts: { fehler: string; erfolg: string },
+  ) =>
+    sendeUv(
+      "entscheidung_speichern",
+      { lerngruppe_id: lg.lerngruppe_id, unteraktion, ...felder },
+      { ...opts, umkehrbar: true },
+    );
 
   async function handleSaveEntscheidung() {
     if (!selectedPersonId) return;
@@ -203,7 +220,7 @@ export function LerngruppenSchublade({
     if (!doppelPersonId) return;
     const ch = stundenAlsCh(doppelStd);
     if (!Number.isFinite(ch) || ch <= 0) {
-      setErr("Ungültige Stundenzahl für Doppelbesetzung.");
+      meldeFehler("Ungültige Stundenzahl für Doppelbesetzung.");
       return;
     }
     const ok = await entscheide(
@@ -224,7 +241,8 @@ export function LerngruppenSchublade({
       { lerngruppe_a_id: lg.lerngruppe_id, lerngruppe_b_id: tauschPartnerId },
       {
         fehler: "1:1-Tausch fehlgeschlagen.",
-        erfolg: "1:1-Tausch atomar durchgeführt (mit Strg+Z rückgängig machbar).",
+        erfolg: "1:1-Tausch durchgeführt.",
+        umkehrbar: true,
       },
     );
     if (ok) setTauschOffen(false);
@@ -235,7 +253,51 @@ export function LerngruppenSchublade({
       label={`Lerngruppe ${lg.bezeichnung}`}
       breite="max-w-xl"
       abstand="space-y-5"
-      onClose={onClose}
+      onClose={() => {
+        if (darfVerwerfen(begruendungOffen)) onClose();
+      }}
+      fuss={
+        darfBearbeiten && (
+          <div className="space-y-2">
+            <p aria-live="polite" className={geaendert ? "font-medium text-amber-900" : "text-slate-500"}>
+              {geaendert
+                ? `Noch nicht gespeichert: ${gewaehlt?.kuerzel ?? "–"}, ${giltAb} bis ${giltBis}`
+                : `Gespeicherter Stand: ${lg.wirksam?.person_kuerzel ?? "unbesetzt"}`}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Knopf
+                disabled={busy || !selectedPersonId}
+                onClick={handleSaveEntscheidung}
+                className="rounded bg-slate-900 px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+              >
+                Entscheidung speichern
+              </Knopf>
+              {lg.entscheidung && (
+                <Knopf
+                  disabled={busy}
+                  onClick={() =>
+                    entscheide("zurueck_auf_vorschlag", {}, {
+                      fehler: "Zurücksetzen fehlgeschlagen.",
+                      erfolg: `${lg.bezeichnung} auf Vorbelegung/Vorschlag zurückgesetzt.`,
+                    })
+                  }
+                  className="rounded border border-slate-300 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Zurück auf Vorschlag
+                </Knopf>
+              )}
+              {lg.wirksam && (
+                <Knopf
+                  onClick={() => setTauschOffen((v) => !v)}
+                  className="rounded border border-blue-300 bg-blue-50 px-2.5 py-1.5 font-medium text-blue-950 hover:bg-blue-100"
+                >
+                  1:1-Tausch…
+                </Knopf>
+              )}
+            </div>
+          </div>
+        )
+      }
       kopf={
         <>
           {rueckwegPerson && (
@@ -270,12 +332,10 @@ export function LerngruppenSchublade({
         </div>
       )}
 
-      <Fehlermeldung text={err} className="rounded border border-red-300 bg-red-50 px-3 py-2 text-red-900" />
-
       {/* Die 3 Ebenen untereinander (Vorbelegung · Vorschlag · Entscheidung) */}
       <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
         <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-          Ebenen-Überlagerung (Entscheidung &gt; Vorbelegung &gt; Vorschlag)
+          Was gilt: Entscheidung vor Vorbelegung vor Vorschlag
         </div>
         <div className="grid grid-cols-3 gap-2">
           {[
@@ -321,16 +381,18 @@ export function LerngruppenSchublade({
         )}
       </div>
 
-      {/* Zwei-Seiten-Live-Wirkung */}
+      {/* Folgen für abgebende und aufnehmende Lehrkraft */}
       <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-3 space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-blue-900">
-            Zwei-Seiten-Live-Wirkung
+            Folgen für beide Lehrkräfte
           </span>
           {vorschauLaedt && <span className="text-[10px] text-blue-700">berechnet…</span>}
         </div>
-        {!vorschau ? (
-          <p className="text-slate-600">Wählen Sie unten eine Lehrkraft für die Live-Vorschau.</p>
+        {vorschauFehler ? (
+          <p role="alert" className="text-red-900">Folgen nicht berechnet. {vorschauFehler}</p>
+        ) : !vorschau ? (
+          <p className="text-slate-600">Wählen Sie unten eine Lehrkraft, um die Folgen zu sehen.</p>
         ) : (
           <div className="space-y-2">
             <div className="grid gap-2 sm:grid-cols-2">
@@ -380,6 +442,7 @@ export function LerngruppenSchublade({
           value={suchFilter}
           onChange={(e) => setSuchFilter(e.target.value)}
           placeholder="Nach Kürzel oder Name filtern…"
+          aria-label="Lehrkräfte filtern"
           className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
         />
         <div className="max-h-48 overflow-y-auto rounded border border-slate-200 divide-y divide-slate-100">
@@ -389,6 +452,7 @@ export function LerngruppenSchublade({
               <button
                 key={lk.person_id}
                 type="button"
+                aria-pressed={selected}
                 onClick={() => setWahl({ ...wahl, personId: lk.person_id })}
                 className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-slate-50 ${
                   selected ? "bg-blue-50 font-medium" : ""
@@ -491,38 +555,6 @@ export function LerngruppenSchublade({
               className="mt-0.5 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
             />
           </label>
-
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Knopf
-              disabled={busy || !selectedPersonId}
-              onClick={handleSaveEntscheidung}
-              className="rounded bg-slate-900 px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
-            >
-              Entscheidung speichern
-            </Knopf>
-            {lg.entscheidung && (
-              <Knopf
-                disabled={busy}
-                onClick={() =>
-                  entscheide("zurueck_auf_vorschlag", {}, {
-                    fehler: "Zurücksetzen fehlgeschlagen.",
-                    erfolg: `${lg.bezeichnung} auf Vorbelegung/Vorschlag zurückgesetzt.`,
-                  })
-                }
-                className="rounded border border-slate-300 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-              >
-                Zurück auf Vorschlag
-              </Knopf>
-            )}
-            {lg.wirksam && (
-              <Knopf
-                onClick={() => setTauschOffen((v) => !v)}
-                className="rounded border border-blue-300 bg-blue-50 px-2.5 py-1.5 font-medium text-blue-950 hover:bg-blue-100"
-              >
-                1:1-Tausch…
-              </Knopf>
-            )}
-          </div>
         </div>
       )}
 
@@ -537,9 +569,11 @@ export function LerngruppenSchublade({
             value={tauschSuche}
             onChange={(e) => setTauschSuche(e.target.value)}
             placeholder="Partner-Lerngruppe oder Kürzel suchen…"
+            aria-label="Partner-Lerngruppe suchen"
             className="w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs"
           />
           <Auswahl
+            label="Partner-Lerngruppe für den Tausch"
             wert={tauschPartnerId}
             onWert={setTauschPartnerId}
             leer="— Tausch-Lerngruppe wählen —"
@@ -552,7 +586,7 @@ export function LerngruppenSchublade({
               onClick={handleTausch}
               className="rounded bg-blue-800 px-3 py-1 font-semibold text-white hover:bg-blue-900 disabled:opacity-40"
             >
-              Atomar tauschen
+              Tauschen
             </Knopf>
             <Knopf
               onClick={() => setTauschOffen(false)}
@@ -581,6 +615,7 @@ export function LerngruppenSchublade({
                   <Knopf
                     onClick={() =>
                       entscheide("doppelbesetzung_entfernen", { person_id: d.person_id }, {
+                        fehler: "Doppelbesetzung konnte nicht entfernt werden.",
                         erfolg: "Doppelbesetzung entfernt.",
                       })
                     }
@@ -596,6 +631,7 @@ export function LerngruppenSchublade({
         {darfBearbeiten && (
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <Auswahl
+              label="Zusatzkraft"
               wert={doppelPersonId}
               onWert={setDoppelPersonId}
               leer="+ Zusatzkraft wählen…"

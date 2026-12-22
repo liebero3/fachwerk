@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ChangeEvent } from "react";
-import type { Statusmeldung } from "@/components/ui";
+import type { RueckmeldungText } from "@/components/Rueckmeldung";
 import { sendeJson } from "./api-client";
 
 type Eingabe = ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>;
@@ -28,6 +28,8 @@ interface AktionOptionen<T> {
   fallback?: string;
   /** Erfolgsmeldung; ohne Angabe bleibt die Meldungszeile leer. */
   erfolg?: string | ((daten: T) => string);
+  /** Gegenaktion zur Erfolgsmeldung; `null`, wenn sich die Aktion nicht zurücknehmen lässt. */
+  rueckgaengig?: (daten: T) => (() => unknown) | null;
   /** Folgeschritte nach dem Erfolg; die Sperre bleibt bis zum Ende bestehen. */
   danach?: (daten: T) => void | Promise<void>;
 }
@@ -35,7 +37,7 @@ interface AktionOptionen<T> {
 /** Sendet Aktionen an eine Kern-API und führt dazu Sperre (`busy`) und Meldungszeile (`msg`). */
 export function useAktion() {
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<Statusmeldung | null>(null);
+  const [msg, setMsg] = useState<RueckmeldungText | null>(null);
 
   async function sende<T = Record<string, unknown>>(url: string, body: unknown, opt: AktionOptionen<T> = {}) {
     setBusy(true);
@@ -47,9 +49,17 @@ export function useAktion() {
         return null;
       }
       if (opt.erfolg) {
-        setMsg({ type: "ok", text: typeof opt.erfolg === "string" ? opt.erfolg : opt.erfolg(erg.data) });
+        setMsg({
+          type: "ok",
+          text: typeof opt.erfolg === "string" ? opt.erfolg : opt.erfolg(erg.data),
+          rueckgaengig: opt.rueckgaengig?.(erg.data) ?? undefined,
+        });
       }
-      await opt.danach?.(erg.data);
+      try {
+        await opt.danach?.(erg.data);
+      } catch {
+        setMsg({ type: "err", text: "Gespeichert, aber die Anzeige ist nicht aktuell. Bitte die Seite neu laden." });
+      }
       return erg.data;
     } finally {
       setBusy(false);

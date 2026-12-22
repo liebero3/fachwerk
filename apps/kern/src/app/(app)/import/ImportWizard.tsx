@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { formatHours, hasSqliteMagicBytes, type ImportPaketV1 } from "@fachwerk/schema/client";
 import type { PrueflisteErgebnis, RueckkontrolleBericht } from "@fachwerk/fach";
 import { Fehlermeldung, Tabelle } from "@/components/ui";
+import { mitKomma } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { Auswahl, Knopf, umgeschaltet } from "../uv/uv-bausteine";
 
@@ -88,6 +89,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
     return null;
   }
 
+  /** Liest die Prüfliste ein; `false`, wenn sie nicht erstellt werden konnte. */
   async function runPreview(candidate: ImportPaketV1, targetUvPlanId?: string) {
     setInfo(null);
     const daten = await sende<Omit<Vorschau, "paket">>(
@@ -95,7 +97,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
       { paket: candidate, ...(targetUvPlanId ? { uv_plan_id: targetUvPlanId } : {}) },
       "Prüfliste konnte nicht erstellt werden.",
     );
-    if (!daten) return;
+    if (!daten) return false;
     setVorschau({ ...daten, paket: candidate });
     setBestaetigteAbweichungen([]);
     if (targetUvPlanId) {
@@ -106,6 +108,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
     } else if (!uvPlanId) {
       setUvPlanId(daten.planungsPlaene[0]?.plan_id ?? "");
     }
+    return true;
   }
 
   async function handleJsonUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -136,8 +139,9 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
   async function handleCommit() {
     if (!paket) return;
     if (modus === "rueckkontrolle") {
-      await runPreview(paket, uvPlanId || undefined);
-      setInfo("Rein lesender Rückkontroll-Abgleich aktualisiert – die Datenbank wurde nicht verändert.");
+      if (await runPreview(paket, uvPlanId || undefined)) {
+        setInfo("Rückkontrolle aktualisiert. Am Bestand wurde nichts geändert.");
+      }
       return;
     }
     if (modus === "planung_zu_gueltig" && unbestaetigt > 0) {
@@ -184,7 +188,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
           <h2 className="text-base font-semibold text-slate-900">1. Importpaket hochladen</h2>
           <p className="mt-1 text-xs text-slate-600">
             Für prüfsummengesicherte Pakete (<code className="font-mono">fachwerk-import.v1.json</code>) –
-            sowohl für den regulären Import als auch für den <strong>Weg-1-Rückkontroll-Abgleich</strong> nach der
+            sowohl für den regulären Import als auch für den <strong>Rückkontroll-Abgleich</strong> nach der
             Pflege in SchILD/SVWS. Rohe <code>.sqlite</code>-Dateien werden schon im Browser abgewiesen.
           </p>
           <label className="mt-4 block">
@@ -289,7 +293,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                   ? "Rückkontrolle neu prüfen (nur lesend)"
                   : modus === "planung_zu_gueltig"
                     ? "UV-Fassung sichern & Übergang Planung → gültig"
-                    : "Vorab-Backup & übernehmen"}
+                    : "Sichern & übernehmen"}
               </Knopf>
             </div>
           </div>
@@ -303,7 +307,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                   [
                     "aktualisieren",
                     "(a) Laufenden Stand aktualisieren",
-                    `Übernimmt den SVWS-Stand für ${paket.abschnitt.halbjahr} nach Vorab-Backup.`,
+                    `Übernimmt den SVWS-Stand für ${paket.abschnitt.halbjahr} nach automatischer Sicherung.`,
                   ],
                   [
                     "planung_zu_gueltig",
@@ -313,7 +317,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                   [
                     "rueckkontrolle",
                     "(c) Rein lesende Rückkontrolle",
-                    "Prüft das SVWS-Paket Zeile für Zeile gegen den UV-Plan (keine Änderung in der DB).",
+                    "Prüft das SVWS-Paket Zeile für Zeile gegen den UV-Plan (der Bestand bleibt unverändert).",
                   ],
                 ] as const
               ).map(([id, titel, beschreibung]) => (
@@ -361,7 +365,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">
-                    Weg-1-Rückkontroll-Abgleich: UV ({rueckkontrolle.uv_halbjahr}) vs. SVWS-Paket ({rueckkontrolle.paket_halbjahr})
+                    Rückkontroll-Abgleich: UV ({rueckkontrolle.uv_halbjahr}) vs. SVWS-Paket ({rueckkontrolle.paket_halbjahr})
                   </h3>
                   <p className="text-xs text-slate-600">
                     {rueckkontrolle.zaehler.ok} von {rueckkontrolle.zaehler.gesamt} Zeilen übereinstimmend ·{" "}
@@ -437,7 +441,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                           <td className="px-2.5 py-1.5 font-mono">{e.fach_kuerzel}</td>
                           <td className="px-2.5 py-1.5 font-mono">{e.uv_lehrkraft ?? "–"}</td>
                           <td className="px-2.5 py-1.5 font-mono font-semibold">{e.svws_lehrkraft ?? "–"}</td>
-                          <td className="px-2.5 py-1.5 text-slate-700">{e.detail}</td>
+                          <td className="px-2.5 py-1.5 text-slate-700">{mitKomma(e.detail)}</td>
                         </tr>
                       ))}
                     </Tabelle>

@@ -1,43 +1,56 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, useContext, useState, type ComponentProps, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type { UvFachStatusZeile, UvLehrkraftZeile, UvWorkspaceDaten } from "@fachwerk/fach";
-import type { Spalte } from "@/components/ui";
+import type { Spalte, Statusmeldung } from "@/components/ui";
 import { sendeJson } from "@/lib/api-client";
+import { useDialog } from "@/lib/dialog";
 
 interface AktionsOptionen<T> {
-  /** Fehlertext, falls der Server keinen liefert. Ohne Angabe wird eine Ablehnung des Servers nicht angezeigt. */
+  /** Fehlertext, falls der Server keinen liefert. */
   fehler?: string;
   /** Erfolgsmeldung; danach wird die Seite neu geladen. */
   erfolg?: string | ((daten: T) => string);
   /** Kennung der laufenden Aktion, wenn nur eine Zeile gesperrt werden soll. */
   key?: string;
+  /** Die Erfolgsmeldung bietet „Rückgängig“ an. */
+  umkehrbar?: boolean;
 }
 
-/** Fehler- und Busy-Zustand für schreibende API-Aufrufe; `sende` liefert die Antwort oder bei Fehlern `null`. */
-export function useAktion(onErfolg: (msg: string) => void) {
+export type Melde = (msg: Statusmeldung & { umkehrbar?: boolean }) => void;
+
+/** Sperre und Rückmeldung für schreibende API-Aufrufe; `sende` liefert die Antwort oder bei Fehlern `null`. */
+export function useAktion(melde: Melde) {
   const router = useRouter();
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const meldeFehler = (text: string) => melde({ type: "err", text });
 
   async function sende<T = unknown>(url: string, body: unknown, opts: AktionsOptionen<T> = {}): Promise<T | null> {
-    setErr(null);
     setBusyKey(opts.key ?? "aktion");
     const r = await sendeJson<T>(url, body, { fallback: opts.fehler });
     setBusyKey(null);
-    if (!r.ok && (opts.fehler || r.status === 0)) {
-      setErr(r.error);
+    if (!r.ok) {
+      meldeFehler(r.error);
       return null;
     }
     if (opts.erfolg) {
-      onErfolg(typeof opts.erfolg === "string" ? opts.erfolg : opts.erfolg(r.data as T));
+      const text = typeof opts.erfolg === "string" ? opts.erfolg : opts.erfolg(r.data);
+      melde({ type: "ok", text, umkehrbar: opts.umkehrbar });
       router.refresh();
     }
-    return r.data as T;
+    return r.data;
   }
 
-  return { busy: busyKey !== null, busyKey, err, setErr, sende };
+  return { busy: busyKey !== null, busyKey, meldeFehler, sende };
+}
+
+/** Noch nicht übernommene Eingaben je Lerngruppe; sie überstehen Schritt-, Sicht- und Fachwechsel. */
+export interface UvEntwuerfe {
+  /** Schritt 4: Vorschlag der Fachschaft. */
+  raster: Record<string, { krz: string; bem: string }>;
+  /** Schritt 5, Tafel und Kursliste: Kürzel. */
+  kuerzel: Record<string, string>;
 }
 
 /** Gemeinsame Daten und Handlungen aller Schritte und Schubladen der Unterrichtsverteilung. */
@@ -50,7 +63,10 @@ interface UvKontext {
   setFachId: (fachId: string) => void;
   oeffnePerson: (personId: string) => void;
   oeffneLerngruppe: (lgId: string) => void;
-  melde: (msg: string) => void;
+  melde: Melde;
+  entwuerfe: UvEntwuerfe;
+  /** Setzt oder verwirft (`null`) die Eingabe zu einzelnen Lerngruppen. */
+  setzeEntwuerfe: <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null>) => void;
 }
 
 const Kontext = createContext<UvKontext | null>(null);
@@ -121,13 +137,14 @@ export function lehrkraefteNachKuerzel(ws: UvWorkspaceDaten): Map<string, UvLehr
   return new Map(ws.lehrkraefte.map((lk) => [lk.kuerzel.toUpperCase(), lk]));
 }
 
-/** Seitliche Schublade; schließt per Hintergrundklick, Knopf und Escape. */
+/** Seitliche Schublade; schließt per Hintergrundklick, Knopf und Escape. `fuss` bleibt beim Rollen sichtbar. */
 export function Schublade({
   label,
   breite,
   abstand,
   kopf,
   aktionen,
+  fuss,
   onClose,
   children,
 }: {
@@ -136,17 +153,11 @@ export function Schublade({
   abstand: string;
   kopf: ReactNode;
   aktionen?: ReactNode;
+  fuss?: ReactNode;
   onClose: () => void;
   children: ReactNode;
 }) {
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
+  const ref = useDialog(true, onClose);
   const schliessen = (
     <button
       type="button"
@@ -159,10 +170,12 @@ export function Schublade({
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/35" onClick={onClose}>
       <aside
+        ref={ref}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={label}
-        className={`flex h-full w-full ${breite} flex-col bg-white shadow-2xl`}
+        className={`flex h-full w-full ${breite} flex-col bg-white shadow-2xl outline-none`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
@@ -177,6 +190,7 @@ export function Schublade({
           )}
         </div>
         <div className={`flex-1 overflow-y-auto px-5 py-4 ${abstand} text-xs`}>{children}</div>
+        {fuss && <div className="border-t border-slate-200 bg-white px-5 py-3 text-xs">{fuss}</div>}
       </aside>
     </div>
   );
@@ -249,6 +263,7 @@ export function Umschalter<T extends string>({
           type="button"
           role={tabs && "tab"}
           aria-selected={tabs ? wert === id : undefined}
+          aria-pressed={tabs ? undefined : wert === id}
           onClick={() => onWert(id)}
           className={`rounded ${knopf} font-medium ${wert === id ? aktiv : sonst}`}
         >

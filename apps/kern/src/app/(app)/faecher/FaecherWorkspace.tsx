@@ -11,6 +11,7 @@ import type {
 } from "@fachwerk/fach";
 import { PersonenSchublade } from "@/components/PersonenSchublade";
 import { Tabelle } from "@/components/ui";
+import { ZeilenKnopf } from "@/components/ui-formular";
 import { AMPEL, AMPEL_RANG, nachDringlichkeit } from "./ampel";
 import { AusschreibungPanel } from "./AusschreibungPanel";
 import { MehrjahresVorschauPanel } from "./MehrjahresVorschauPanel";
@@ -43,10 +44,10 @@ function andereFaecher(p: Lehrkraft): string {
 
 function Lehrkraftname({ p }: { p: Lehrkraft }) {
   return (
-    <>
+    <ZeilenKnopf className="text-left hover:underline">
       <span className="font-mono font-semibold text-slate-900">{p.kuerzel}</span>{" "}
       <span className="text-slate-700">{p.name}</span>
-    </>
+    </ZeilenKnopf>
   );
 }
 

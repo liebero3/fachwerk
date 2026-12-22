@@ -300,9 +300,8 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
         <div className={KASTEN}>
           <h2 className="text-base font-semibold text-slate-900">1. Direkter HTTPS-Abgleich (optional / Demo)</h2>
           <p className="text-xs text-slate-600">
-            Holt zuerst neue signierte &amp; verschlüsselte Rückläufe vom Portal ab, übernimmt sie nach automatischer{" "}
-            <code>VACUUM INTO</code>-Sicherung und sendet anschließend den aktuellen Stand samt Quittung zurück. Der Kern
-            bleibt selbst von außen nicht erreichbar.
+            Holt zuerst neue signierte &amp; verschlüsselte Rückläufe vom Portal ab, übernimmt sie nach automatischer
+            Sicherung und sendet anschließend den aktuellen Stand samt Quittung zurück. Der Kern bleibt selbst von außen nicht erreichbar.
           </p>
           <Knopf
             art="blau"
@@ -591,7 +590,7 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
 
       {/* Paket-Protokoll (nur Metadaten, kein Klartext) */}
       <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-2">
-        <h2 className="text-base font-semibold text-slate-900">Übertragungsprotokoll (ohne Schutzklasse-2/3-Klartext)</h2>
+        <h2 className="text-base font-semibold text-slate-900">Übertragungsprotokoll (ohne vertrauliche Inhalte)</h2>
         {status.paket_log.length === 0 ? (
           <p className="text-xs text-slate-500">Noch keine Pakete übertragen.</p>
         ) : (

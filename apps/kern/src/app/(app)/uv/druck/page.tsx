@@ -3,6 +3,7 @@ import {
   berechneFachschaftsVorlageDaten,
   berechneUvWorkspace,
   ladePlanAbzugAusDb,
+  lokalesDatumDe,
   type UvLerngruppeZeile,
 } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
@@ -62,7 +63,7 @@ export default async function UvDruckPage({
     return <p className="text-sm text-slate-600">Kein Planstand vorhanden.</p>;
   }
 
-  const heute = new Date().toISOString().slice(0, 10);
+  const heute = lokalesDatumDe();
   const ws = berechneUvWorkspace(abzug, ctx.planId, heute, {
     zuteilungenOverride: ctx.zuteilungenOverride,
     varianteBezeichnung: ctx.variante?.bezeichnung ?? null,
@@ -305,7 +306,7 @@ export default async function UvDruckPage({
       {kopfleiste(6, "Zurück zu Schritt 6")}
       <div>
         <h1 className="text-lg font-bold text-slate-900">
-          Einsatzmitteilungen (Schutzklasse 1) – {schulname} ({ws.schuljahr})
+          Einsatzmitteilungen – {schulname} ({ws.schuljahr})
         </h1>
         <p className="text-xs text-slate-600">
           Planstand {ws.plan.halbjahr} · Stand {heute} · Ohne Geburtsdaten, ohne Wünsche

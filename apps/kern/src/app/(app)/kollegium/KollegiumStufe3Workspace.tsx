@@ -6,8 +6,8 @@ import { formatHours } from "@fachwerk/schema/client";
 import type { KollegiumStufe3Daten, KollegiumZeile } from "@fachwerk/fach";
 import { PersonenSchublade } from "@/components/PersonenSchublade";
 import { Tabelle } from "@/components/ui";
-import { FilterChips, Knopf, LeerZeile, Marke, Reiter, dringlichkeitFarbe } from "@/components/ui-formular";
-import { nameVorname } from "@/lib/anzeige";
+import { FilterChips, Knopf, LeerZeile, Marke, Reiter, ZeilenKnopf, dringlichkeitFarbe } from "@/components/ui-formular";
+import { mitKomma, nameVorname } from "@/lib/anzeige";
 import { KollegiumTable } from "./KollegiumTable";
 
 type KollegiumTab = "liste" | "belastung" | "gespraeche";
@@ -70,7 +70,7 @@ export function KollegiumStufe3Workspace({
             <div>
               <h2 className="text-base font-semibold text-slate-900">Belastungsbilanz (Aufgaben außerhalb des Unterrichts)</h2>
               <p className="mt-1 text-xs text-slate-600">
-                Hinweis (Hauptentwurf Abschnitt 4): Die Belastungsbilanz zählt Aufgaben und keine Arbeit – eine
+                Hinweis: Die Belastungsbilanz zählt Aufgaben und keine Arbeit – eine
                 Klassenleitung und eine kleine AG sind je ein Eintrag. Sie gibt Anlass zur Nachfrage und ist kein
                 Nachweis einer gerechten Verteilung.
               </p>
@@ -91,8 +91,10 @@ export function KollegiumStufe3Workspace({
                     className="cursor-pointer hover:bg-slate-50"
                   >
                     <td className="px-3 py-2">
-                      <span className="font-mono font-semibold text-slate-900">{b.kuerzel}</span>{" "}
-                      <span className="text-slate-700">{b.name}</span>
+                      <ZeilenKnopf className="text-left hover:underline">
+                        <span className="font-mono font-semibold text-slate-900">{b.kuerzel}</span>{" "}
+                        <span className="text-slate-700">{b.name}</span>
+                      </ZeilenKnopf>
                       {b.hat_klassenleitung && (
                         <span className="ml-1.5 rounded bg-blue-50 px-1 py-0.5 text-[10px] font-medium text-blue-900">
                           KL
@@ -176,7 +178,9 @@ export function KollegiumStufe3Workspace({
                     className="cursor-pointer hover:bg-slate-50"
                   >
                     <td className="px-3 py-2">
-                      <span className="font-mono font-semibold">{q.kuerzel}</span> – {q.name}
+                      <ZeilenKnopf className="text-left hover:underline">
+                        <span className="font-mono font-semibold">{q.kuerzel}</span> – {q.name}
+                      </ZeilenKnopf>
                     </td>
                     <td className="px-3 py-2 font-medium text-slate-900">{q.qualifikation_bezeichnung}</td>
                     <td className="px-3 py-2 text-slate-600">
@@ -186,7 +190,7 @@ export function KollegiumStufe3Workspace({
                     <td className="px-3 py-2">
                       {q.bedarf_hinweis ? (
                         <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-950">
-                          {q.bedarf_hinweis}
+                          {mitKomma(q.bedarf_hinweis)}
                         </span>
                       ) : (
                         <span className="text-slate-400">–</span>
@@ -290,7 +294,7 @@ export function KollegiumStufe3Workspace({
                 Sachliche Gesprächsanlässe ({stufe3.gespraechsanlaesse.length})
               </h2>
               <p className="text-xs text-slate-600">
-                Übersicht aus Verwaltungsdaten (Schutzklasse 1): Übergaben, hohe unentlastete Aufgabenbündelung,
+                Übersicht aus Verwaltungsdaten: Übergaben, hohe unentlastete Aufgabenbündelung,
                 auslaufende Wahlämter, ablaufende Nachweise und neutrale Rücksprache-Hinweise.
               </p>
             </div>
@@ -311,7 +315,7 @@ export function KollegiumStufe3Workspace({
                       >
                         {g.kuerzel}
                       </Marke>
-                      <strong className="text-slate-900">{g.titel}</strong>
+                      <ZeilenKnopf className="text-left font-bold text-slate-900 hover:underline">{g.titel}</ZeilenKnopf>
                       <span className="ml-2 text-slate-600">({g.name})</span>
                       <div className="mt-0.5 text-slate-500">{g.detail}</div>
                     </div>
@@ -326,7 +330,7 @@ export function KollegiumStufe3Workspace({
           {stufe3.selbstauskunft_aktiv && (
             <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2 text-xs">
               <h2 className="text-base font-semibold text-slate-900">
-                Wunsch-Bedarf-Abgleich (Schutzklasse 2 · {stufe3.wunsch_bedarf_abgleich.length})
+                Wunsch-Bedarf-Abgleich (vertraulich, {stufe3.wunsch_bedarf_abgleich.length})
               </h2>
               {stufe3.wunsch_bedarf_abgleich.length === 0 ? (
                 <p className="text-slate-500">Keine freigegebenen Aufgabenwünsche vorhanden.</p>

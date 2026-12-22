@@ -10,6 +10,7 @@ import type {
 import { Meldung, Tabelle } from "@/components/ui";
 import { Auswahl, Knopf, TextFeld } from "@/components/ui-formular";
 import { useAktion } from "@/lib/formular";
+import { useUngespeichert } from "@/lib/ungespeichert";
 
 interface EditableRow extends StundentafelVorschlagZeile {
   stundenText: string;
@@ -44,6 +45,8 @@ export function StundentafelAssistent({
       uebernehmen: true,
     })),
   );
+  const [gespeichert, setGespeichert] = useState(rows);
+  useUngespeichert(rows !== gespeichert);
 
   const visibleRows = nurUneinheitlich ? rows.filter((r) => r.uneinheitlich) : rows;
   const uneinheitlichCount = rows.filter((r) => r.uneinheitlich).length;
@@ -91,7 +94,10 @@ export function StundentafelAssistent({
           (data.bedarfe_aktualisiert
             ? ` und ${data.bedarfe_aktualisiert} veränderte Sek-I-Fachbedarfe (inkl. Partner-HJ) neu berechnet.`
             : " (bestehende Sollbedarfe blieben unverändert)."),
-        danach: () => router.refresh(),
+        danach: () => {
+          setGespeichert(rows);
+          router.refresh();
+        },
       },
     );
   }
@@ -161,7 +167,7 @@ export function StundentafelAssistent({
             <Tabelle
               kopf={[
                 "Halbjahr", "Fach", ["Soll vorher", "text-right"], ["Stundentafel", "text-right"],
-                ["WP / Förder", "text-right"], ["Soll nachher", "text-right"], ["Delta", "text-right"],
+                ["WP / Förder", "text-right"], ["Soll nachher", "text-right"], ["Differenz", "text-right"],
               ]}
               zelle="px-2.5 py-1.5"
               className="min-w-full divide-y divide-blue-200 text-left text-xs bg-white rounded border border-blue-200"
@@ -223,6 +229,7 @@ export function StundentafelAssistent({
                 <input
                   type="text"
                   inputMode="decimal"
+                  aria-label={`Wochenstunden ${r.fach_bezeichnung} Jahrgang ${r.jahrgang}`}
                   value={r.stundenText}
                   onChange={(e) => updateRow(r.aufgabe_id, r.jahrgang, { stundenText: e.target.value })}
                   className="w-20 rounded border border-slate-300 px-2 py-1 font-mono text-xs text-slate-900"

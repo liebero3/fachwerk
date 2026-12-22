@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { formatHours } from "@fachwerk/schema/client";
-import { Fehlermeldung, Tabelle } from "@/components/ui";
+import { Tabelle } from "@/components/ui";
+import { mitKomma } from "@/lib/anzeige";
 import { Knopf, Marke, rechts, stundenAlsCh, umgeschaltet, useUv, useUvAktion } from "./uv-bausteine";
 
 /** Kapazität gegen Bedarf eines Halbjahrs; ohne `halbjahr` gibt es kein gekoppeltes Partner-Halbjahr. */
@@ -105,7 +106,7 @@ export function Schritt1Ausgangslage({
 }) {
   const { ws, kannSchreiben, oeffnePerson } = useUv();
   const [neu, setNeu] = useState(NEUER_PLATZHALTER);
-  const { busy, err, setErr, sendeUv } = useUvAktion();
+  const { busy, meldeFehler, sendeUv } = useUvAktion();
 
   const a = ws.ausgangslage;
 
@@ -114,7 +115,7 @@ export function Schritt1Ausgangslage({
     const ch1 = stundenAlsCh(neu.stdHj1);
     const ch2 = stundenAlsCh(neu.stdHj2);
     if (!Number.isFinite(ch1) || !Number.isFinite(ch2) || ch1 < 0 || ch2 < 0) {
-      setErr("Bitte gültige Stundenzahlen eingeben.");
+      meldeFehler("Bitte gültige Stundenzahlen eingeben.");
       return;
     }
     const ok = await sendeUv(
@@ -201,7 +202,7 @@ export function Schritt1Ausgangslage({
             })),
             ...a.halbjahreswechsel.map((x) => ({
               person: x,
-              angabe: x.hinweis,
+              angabe: mitKomma(x.hinweis),
               angabeFarbe: "text-blue-900",
             })),
           ]}
@@ -215,12 +216,10 @@ export function Schritt1Ausgangslage({
             Platzhalter-Lehrkräfte (geplante Einstellungen / N. N., {a.platzhalter.length})
           </h3>
           <p className="mt-0.5 text-xs text-slate-600">
-            Platzhalter sind über <code>ist_platzhalter = ja</code> klar von realen Lehrkräften getrennt und
-            können in der gesamten Unterrichtsverteilung verplant werden, bis die Stelle besetzt ist.
+            Platzhalter stehen für Stellen, die noch nicht besetzt sind. Sie sind überall als „N. N.“ gekennzeichnet
+            und können wie Lehrkräfte verplant werden, bis die Stelle besetzt ist.
           </p>
         </div>
-
-        <Fehlermeldung text={err} />
 
         {a.platzhalter.length > 0 && (
           <div className="overflow-x-auto">
@@ -274,10 +273,10 @@ export function Schritt1Ausgangslage({
             <div className="grid gap-2 sm:grid-cols-4">
               {(
                 [
-                  ["krz", "Kürzel (z. B. NN-CH)", "font-mono uppercase", 12, undefined],
-                  ["bez", "Bezeichnung (z. B. N. N. Chemie/Mathe)", "sm:col-span-1", 80, undefined],
-                  ["stdHj1", "Std. 1. HJ (z. B. 25.5)", "font-mono", null, "Stunden 1. Halbjahr"],
-                  ["stdHj2", "Std. 2. HJ (z. B. 25.5)", "font-mono", null, "Stunden 2. Halbjahr"],
+                  ["krz", "Kürzel (z. B. NN-CH)", "font-mono uppercase", 12, "Kürzel"],
+                  ["bez", "Bezeichnung (z. B. N. N. Chemie/Mathe)", "sm:col-span-1", 80, "Bezeichnung"],
+                  ["stdHj1", "Std. 1. HJ (z. B. 25,5)", "font-mono", null, "Stunden 1. Halbjahr"],
+                  ["stdHj2", "Std. 2. HJ (z. B. 25,5)", "font-mono", null, "Stunden 2. Halbjahr"],
                 ] as const
               ).map(([feld, placeholder, stil, maxLength, label]) => (
                 <input
@@ -300,6 +299,7 @@ export function Schritt1Ausgangslage({
                   <button
                     key={f.fach_id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setNeu({ ...neu, fachIds: umgeschaltet(neu.fachIds, f.fach_id) })}
                     className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
                       active

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type { HalbjahrDiffDaten, VarianteVergleichDaten } from "@fachwerk/fach";
 import { Meldung, Tabelle, type Statusmeldung } from "@/components/ui";
+import { mitKomma } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { Auswahl, Knopf, rechts } from "../uv/uv-bausteine";
 
@@ -46,7 +47,7 @@ function Konfliktpunkte({ titel, farbe, punkte }: { titel: string; farbe: string
       ) : (
         <ul className={`mt-1 list-disc pl-5 ${farbe}`}>
           {punkte.map((k, i) => (
-            <li key={i}>{k.text}</li>
+            <li key={i}>{mitKomma(k.text)}</li>
           ))}
         </ul>
       )}
@@ -238,7 +239,7 @@ export function VariantenClient({
         setze({ begruendung: "" });
         setMsg({
           type: "ok",
-          text: `Delta-Änderung (${activeRange.ab} bis ${activeRange.bis}) zur Variante hinzugefügt.`,
+          text: `Änderung (${activeRange.ab} bis ${activeRange.bis}) zur Variante hinzugefügt.`,
         });
       },
     );
@@ -248,7 +249,7 @@ export function VariantenClient({
     if (!vergleich || vergleich.hauptplan_konflikte_anzahl > 0) return;
     if (
       !window.confirm(
-        `Alle ${vergleich.deltas.length} Änderungen aus „${vergleich.variante_bezeichnung}“ atomar in den Hauptplan ${planHalbjahr} übernehmen? Vorab wird automatisch ein Sicherungspunkt (VACUUM INTO) angelegt.`,
+        `Alle ${vergleich.deltas.length} Änderungen aus „${vergleich.variante_bezeichnung}“ in den Hauptplan ${planHalbjahr} übernehmen? Vorher wird automatisch eine Sicherung angelegt.`,
       )
     ) {
       return;
@@ -264,7 +265,7 @@ export function VariantenClient({
       (daten) => {
         setMsg({
           type: "ok",
-          text: `${daten.angewandte_deltas} Änderungen in den Hauptplan übernommen (Vorab-Backup: ${daten.backup_datei}).`,
+          text: `${daten.angewandte_deltas} Änderungen in den Hauptplan übernommen (Sicherung vorab: ${daten.backup_datei}).`,
         });
         router.push(planUrl);
       },
@@ -274,7 +275,10 @@ export function VariantenClient({
   function handleDiscardVariante() {
     if (!vergleich) return;
     if (!window.confirm(`Variante „${vergleich.variante_bezeichnung}“ unwiderruflich verwerfen?`)) return;
-    void sende(variantePfad, { aktion: "verwerfen" }, "Verwerfen fehlgeschlagen.", () => router.push(planUrl));
+    void sende(variantePfad, { aktion: "verwerfen" }, "Verwerfen fehlgeschlagen.", () => {
+      setMsg({ type: "ok", text: `Variante „${vergleich.variante_bezeichnung}“ verworfen.` });
+      router.push(planUrl);
+    });
   }
 
   return (
@@ -320,7 +324,7 @@ export function VariantenClient({
         </div>
 
         <form onSubmit={handleCreateVariante} className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
-          <h2 className="text-sm font-semibold text-slate-900">Neue Delta-Variante anlegen</h2>
+          <h2 className="text-sm font-semibold text-slate-900">Neue Variante anlegen</h2>
           <p className="text-xs text-slate-600">
             Eine Variante speichert ausschließlich Abweichungen vom Hauptplan und verändert diesen erst bei
             ausdrücklicher Übernahme.
@@ -333,6 +337,7 @@ export function VariantenClient({
               value={neuName}
               onChange={(e) => setNeuName(e.target.value)}
               placeholder="z. B. Entlastung Chemie / Alternative Q1"
+              aria-label="Name der neuen Variante"
               className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-xs"
             />
             <button
@@ -393,7 +398,7 @@ export function VariantenClient({
           {vergleich.basis_geaendert_seit_erstellung && (
             <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-2">
               <p>
-                <strong>Hauptplan seit Varianten-Anlage verändert (R1):</strong> Die Variante wurde auf
+                <strong>Hauptplan seit dem Anlegen der Variante geändert:</strong> Die Variante wurde auf
                 Hauptplan-Version {vergleich.basis_erstellt_version} erstellt; aktueller Stand ist Version{" "}
                 {vergleich.basis_aktuell_version}. Bitte prüfen Sie den aktuellen Vergleich vor der Übernahme.
               </p>
@@ -411,7 +416,7 @@ export function VariantenClient({
           {vergleich.hauptplan_konflikte_anzahl > 0 && (
             <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-950">
               <strong>Übernahme gesperrt – Konflikt mit Hauptplan ({vergleich.hauptplan_konflikte_anzahl}):</strong>{" "}
-              Mindestens eine Delta-Zeile passt nicht mehr zum aktuellen Hauptplan (z. B. weil die ersetzte
+              Mindestens eine Änderung passt nicht mehr zum aktuellen Hauptplan (z. B. weil die ersetzte
               Lehrkraft dort inzwischen geändert wurde). Bitte die markierte Zeile entfernen und neu anlegen.
             </div>
           )}
@@ -419,7 +424,7 @@ export function VariantenClient({
           {/* 1. Gespeicherte Deltas + Test-Änderung hinzufügen */}
           <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
             <h3 className="text-sm font-semibold text-slate-900">
-              Enthaltene Delta-Änderungen ({vergleich.deltas.length})
+              Enthaltene Änderungen ({vergleich.deltas.length})
             </h3>
             {vergleich.deltas.length === 0 ? (
               <p className="text-xs text-slate-500">Diese Variante enthält noch keine Änderungen.</p>
@@ -485,6 +490,7 @@ export function VariantenClient({
                 </div>
                 <div className="grid gap-2 md:grid-cols-4 text-xs">
                   <Auswahl
+                    label="Lerngruppe"
                     wert={umbesetzung.lgId}
                     onWert={(lgId) => setze({ lgId })}
                     optionen={lerngruppen.map((l) => [
@@ -494,6 +500,7 @@ export function VariantenClient({
                     className="rounded border border-slate-300 bg-white px-2 py-1.5 md:col-span-2"
                   />
                   <Auswahl
+                    label="Neue Lehrkraft"
                     wert={umbesetzung.personId}
                     onWert={(personId) => setze({ personId })}
                     optionen={personen.map((p) => [p.person_id, `${p.kuerzel} – ${p.name}`])}
@@ -517,6 +524,7 @@ export function VariantenClient({
                     value={umbesetzung.begruendung}
                     onChange={(e) => setze({ begruendung: e.target.value })}
                     placeholder="Kurzbegründung (optional)"
+                    aria-label="Kurzbegründung"
                     className="flex-1 min-w-52 rounded border border-slate-300 px-2.5 py-1.5"
                   />
                   <span className="font-mono text-[11px] text-slate-500">

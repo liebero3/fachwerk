@@ -5,6 +5,8 @@ import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { MehrjahresVorschauDaten } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
+import { ZeilenKnopf } from "@/components/ui-formular";
+import { nameVorname } from "@/lib/anzeige";
 import { Auswahl, rechts } from "../uv/uv-bausteine";
 
 const ZAHL = "px-3 py-2 text-right font-mono";
@@ -285,8 +287,8 @@ export function MehrjahresVorschauPanel({
           Voraussichtliche Abgänge im Fach {daten.fach_bezeichnung} ({daten.abgaenge.length})
         </h3>
         <p className="mt-1 text-xs text-slate-600">
-          Klick auf eine Person öffnet direkt ihre Abgangsvorschau (Unterricht + betroffene Sonderaufgaben &
-          Reserve) in der rechten Schublade.
+          Ein Klick auf eine Person zeigt, welcher Unterricht und welche Sonderaufgaben mit ihr wegfallen und wer als
+          Reserve im Haus ist.
         </p>
         {daten.abgaenge.length === 0 ? (
           <p className="mt-2 text-xs text-slate-500">
@@ -301,11 +303,9 @@ export function MehrjahresVorschauPanel({
                 className="flex flex-wrap items-center justify-between gap-2 py-2 cursor-pointer rounded px-2 -mx-2 hover:bg-slate-50"
               >
                 <div>
-                  <span className="font-mono font-semibold text-slate-900">{a.kuerzel}</span>{" "}
-                  <span className="font-medium text-slate-800">
-                    {a.name}
-                    {a.vorname ? `, ${a.vorname}` : ""}
-                  </span>
+                  <ZeilenKnopf>
+                    <span className="font-mono font-semibold text-slate-900">{a.kuerzel}</span> {nameVorname(a)}
+                  </ZeilenKnopf>
                   <span
                     className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                       SICHERHEIT_FARBE[a.abgang_sicherheit ?? ""] ?? "bg-slate-100 text-slate-700"

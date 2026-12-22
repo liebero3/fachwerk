@@ -48,6 +48,7 @@ export default async function AufgabenPage({
         </div>
       )}
       <AufgabenGvpWorkspace
+        key={ctx.plan.plan_id}
         initialWorkspace={workspace}
         istVariante={Boolean(ctx.variante)}
         initialAufgabeId={sp.aufgabe ?? null}

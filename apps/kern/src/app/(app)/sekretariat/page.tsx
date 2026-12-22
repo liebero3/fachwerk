@@ -25,6 +25,8 @@ export default async function SekretariatPage({
   return (
     <section className="space-y-4">
       <SekretariatClient
+        key={ctx.plan?.plan_id}
+        heute={heute}
         initialWorkspace={workspace}
         initialTab={sp.tab === "svws" ? "svws" : "nachweise"}
       />
