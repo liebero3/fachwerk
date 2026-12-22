@@ -21,3 +21,18 @@ export function abgangsLabels(abzug: PlanAbzug) {
     };
   };
 }
+
+/** Abgangsvorschau, wie Personenblatt und Personen-Schublade sie anzeigen. */
+export interface AbgangsvorschauAnsicht {
+  unterricht: Array<{ aufgabe_id: string; bezeichnung: string; stunden_ch: number }>;
+  aufgaben: Array<{
+    aufgabe_id: string;
+    bezeichnung: string;
+    rolle: string;
+    anrechnung_ch: number;
+    weitere_traeger_labels: string[];
+    qualifizierte_reserve_labels: string[];
+    interessierte_labels: string[];
+    einzelabhaengig_ohne_reserve: boolean;
+  }>;
+}
