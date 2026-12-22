@@ -24,7 +24,7 @@ Das Konzept beschreibt Informationsarchitektur, mentale Modelle, Rollen-Einstieg
    - **Sicherheit:** Rechnerische Abgänge sind klar von angekündigten/feststehenden getrennt; mehrjährige Oberstufen-Prognosen zeigen immer den **Ganzkurs-Korridor** neben dem proportionalen Rechenwert.
    - **Schutzklassen:** Klasse 2 (Selbstauskunft/Wünsche) und Klasse 3 (Vereinbarungen) stehen in klar abgesetzten Bereichen mit sichtbarer Angabe, wer sie lesen darf.
 6. **Übersicht statt Automatik, angstfreies Ändern.**  
-   Es gibt keine „Auto-Verteilen“-Knöpfe und keine Eignungs-Rankings. Stattdessen zeigt jede erwogene Umbesetzung sofort eine **Zwei-Seiten-Live-Wirkung** (abgebende und aufnehmende Person, gelöste und neu entstehende offene Punkte). Änderungen speichern sofort mit **Rückgängig (`Strg+Z`)**, benannten Sicherungspunkten („vor Gespräch mit Fachschaft Mathematik“) und dem direkten Weg *„Ab hier als Variante testen“*.
+   Es gibt keine „Auto-Verteilen“-Knöpfe und keine Eignungs-Rankings. Eine rechnende Suche gibt es nur beim Ausfall einer Lehrkraft (4.2a): Sie zeigt mehrere Rechenwege, auswählen und übernehmen muss die Schulleitung. Stattdessen zeigt jede erwogene Umbesetzung sofort eine **Zwei-Seiten-Live-Wirkung** (abgebende und aufnehmende Person, gelöste und neu entstehende offene Punkte). Änderungen speichern sofort mit **Rückgängig (`Strg+Z`)**, benannten Sicherungspunkten („vor Gespräch mit Fachschaft Mathematik“) und dem direkten Weg *„Ab hier als Variante testen“*.
 
 ---
 
@@ -99,6 +99,17 @@ Die UV-Seite führt oben einen klaren **6-Schritte-Stepper**, zwischen dem jeder
    - **Ausgaben:** **Einsatzmitteilung je Lehrkraft** und **Übersicht je Klasse** als Druck (sofortiger Nutzen schon vor Stufe 4), **Weg 1** als strukturierte **Übergabeliste** in SVWS-Pflegereihenfolge (vollständig oder als Delta seit letzter Fassung; Abnahme über den einheitlichen Rückkontroll-Import), sowie optional **Weg 2** als Untis-`GPU002.txt` (Extra 2b).
 
 *Qualitätssicherung vor Baubeginn von Stufe 2:* Kurze Bedienprobe des Abgleichs an der vollständigen 78-Personen-Musterschule mit drei festen Aufgaben (HOF-Konflikt lösen, drei offene Lerngruppen besetzen, freie Kapazität in Mathematik finden).
+
+### 4.2a Ausfall einer Lehrkraft durchrechnen (`/varianten/ausfall`)
+
+Für längere Abwesenheiten (Elternzeit, Krankheit über Wochen, Abgang), nicht für den täglichen Vertretungsplan: Ein Stundenplan mit Uhrzeiten ist nicht vorhanden, die Seite weist darauf hin. Einstieg aus Personenblatt, Personen-Schublade, Unterrichtsverteilung und Varianten.
+
+1. **Person und Zeitraum** wählen, vorbelegt ist das aktive Halbjahr.
+2. **Betroffene Lerngruppen** ansehen und bei Bedarf abwählen. Je Lerngruppe stehen direkte Übernahmen, Ketten (B übernimmt und gibt dafür eine eigene Lerngruppe an C ab, höchstens drei Schritte) und die Gründe, warum andere Qualifizierte nicht direkt infrage kommen. Eine Übernahme lässt sich festlegen. Weitere Aufgaben der Person ohne eingetragene Vertretung erscheinen als Hinweis.
+3. **Möglichkeiten für alle Lerngruppen zusammen** vergleichen, wahlweise sortiert nach offenen Stunden, zusätzlichen Wechseln oder Saldo-Abweichung. Gleichstand entscheidet das Kürzel. Die Reihenfolge ist keine Empfehlung, Punkte für Personen gibt es nicht, Wünsche gehen nicht ein.
+4. **Folgen** ansehen (Saldo vorher und nachher, betroffene Klassen, offene Lerngruppen, neue und entfallende Prüfpunkte) und als Variante anlegen. Der Plan ändert sich erst mit der Übernahme der Variante. Im gültigen Halbjahr führt das SVWS, dort gibt es keine Variante. Stattdessen wird die **Umbesetzungsliste** gedruckt (Wechsel in der Reihenfolge der Ketten, offene Lerngruppen, Salden) und nach der Entscheidung von Hand ins SVWS eingetragen. In der Planung steht der Druck zusätzlich bereit.
+
+Für Folgen und Variante prüft der Server die Auswahl noch einmal nach denselben Regeln wie die Suche. Harte Ausschlüsse sind Abwesenheit, Abgang oder Befristungsende im Zeitraum, fehlende Qualifikation, die Saldo-Obergrenze, die Grenze im Vorbereitungsdienst, bestehende Doppelbesetzung, eigener Unterricht in derselben Schiene, 📌-Vorbelegungen und entschiedene Fächer. Die Suche geht nach steigender Zahl zusätzlicher Wechsel vor und hat eine feste Zahl von Rechenschritten. Wird sie erreicht, steht auf der Seite, bis zu wie vielen Wechseln das Ergebnis gesichert ist.
 
 ### 4.3 Fächer & Vorschau (Fachbilanz, Mehrjahres-Korridor, Ausschreibungen)
 

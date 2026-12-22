@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type { PersonenblattDaten, VereinbarungDetailRec } from "@fachwerk/fach";
@@ -139,6 +140,14 @@ export function PersonenblattClient({
           >
             {showAbgangSim ? "Abgangsvorschau ausblenden" : "Abgangsvorschau simulieren"}
           </button>
+          {blatt.person.personalgruppe === "Lehrkraft" && (
+            <Link
+              href={`/varianten/ausfall?plan=${encodeURIComponent(blatt.planstand.plan_id)}&person=${encodeURIComponent(blatt.person.person_id)}`}
+              className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Ausfall durchrechnen
+            </Link>
+          )}
           {!schreibgeschuetzt && (
             <Knopf onClick={() => setEditOpen((prev) => !prev)}>
               {editOpen ? "Bearbeitung schließen" : "Befristung / Abgang bearbeiten"}

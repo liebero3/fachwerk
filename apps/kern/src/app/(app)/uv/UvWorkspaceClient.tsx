@@ -280,6 +280,12 @@ export function UvWorkspaceClient({
               </Knopf>
             </>
           )}
+          <Link
+            href={`/varianten/ausfall?plan=${encodeURIComponent(ws.plan.plan_id)}`}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Ausfall durchrechnen
+          </Link>
           <Knopf
             onClick={() => klappe("jahr")}
             className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"

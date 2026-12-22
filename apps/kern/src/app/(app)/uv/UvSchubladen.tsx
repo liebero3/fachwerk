@@ -706,12 +706,22 @@ export function UvPersonenSchublade({
         </>
       }
       aktionen={
-        <Link
-          href={`/kollegium/${encodeURIComponent(person.person_id)}?${pbQs.toString()}`}
-          className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-        >
-          Personenblatt
-        </Link>
+        <>
+          <Link
+            href={`/kollegium/${encodeURIComponent(person.person_id)}?${pbQs.toString()}`}
+            className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Personenblatt
+          </Link>
+          {!person.ist_platzhalter && (
+            <Link
+              href={`/varianten/ausfall?plan=${encodeURIComponent(ws.plan.plan_id)}&person=${encodeURIComponent(person.person_id)}`}
+              className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Ausfall durchrechnen
+            </Link>
+          )}
+        </>
       }
     >
       {/* Sichtbare Kopfrechnung in einer Zeile */}
