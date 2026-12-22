@@ -3,7 +3,10 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { sendeJson } from "@/lib/api-client";
 import { authClient } from "@/lib/auth-client";
+import { useDialog } from "@/lib/dialog";
+import { darfVerwerfen } from "@/lib/ungespeichert";
 
 interface ShellPlanOption {
   plan_id: string;
@@ -127,7 +130,10 @@ function AppShellHeader({
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [gewaehlt, setGewaehlt] = useState(0);
+  const trefferRefs = useRef<Array<HTMLAnchorElement | null>>([]);
+  const suchdialog = useDialog(searchOpen, () => setSearchOpen(false));
 
   useEffect(() => {
     if (istSekretariat) return;
@@ -135,8 +141,6 @@ function AppShellHeader({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
-      } else if (e.key === "Escape") {
-        setSearchOpen(false);
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -144,37 +148,36 @@ function AppShellHeader({
   }, [istSekretariat]);
 
   useEffect(() => {
-    if (searchOpen) {
-      setTimeout(() => searchInputRef.current?.focus(), 20);
-    } else {
-      setSearchQuery("");
-      setSearchHits([]);
-    }
+    if (searchOpen) return;
+    setSearchQuery("");
+    setSearchHits([]);
   }, [searchOpen]);
 
   useEffect(() => {
     if (!searchOpen) return;
     const q = searchQuery.trim();
+    setSearchError(null);
     if (!q) {
       setSearchHits([]);
+      setSearchLoading(false);
       return;
     }
+    setSearchLoading(true);
     const ctrl = new AbortController();
     const timer = setTimeout(async () => {
-      setSearchLoading(true);
-      try {
-        const params = kontextParams();
-        params.set("q", q);
-        const res = await fetch(`/api/suche?${params.toString()}`, { signal: ctrl.signal });
-        if (res.ok) {
-          const data = (await res.json()) as { treffer?: SearchHit[] };
-          setSearchHits(data.treffer ?? []);
-        }
-      } catch {
-        // abgebrochen
-      } finally {
-        setSearchLoading(false);
-      }
+      const params = kontextParams();
+      params.set("q", q);
+      const r = await sendeJson<{ treffer?: SearchHit[] }>(`/api/suche?${params}`, null, {
+        method: "GET",
+        signal: ctrl.signal,
+        fallback: "Die Suche ist fehlgeschlagen.",
+      });
+      // Eine abgelöste Anfrage darf die Anzeige der neueren nicht verändern
+      if (ctrl.signal.aborted) return;
+      setSearchHits(r.data.treffer ?? []);
+      setSearchError(r.ok ? null : r.error);
+      setGewaehlt(0);
+      setSearchLoading(false);
     }, 150);
     return () => {
       clearTimeout(timer);
@@ -182,12 +185,27 @@ function AppShellHeader({
     };
   }, [searchOpen, searchQuery, kontextParams]);
 
+  /** Pfeiltasten wählen einen Treffer, Enter öffnet ihn; der Fokus bleibt im Suchfeld. */
+  function handleSuchtaste(e: React.KeyboardEvent) {
+    const richtung = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (suchhinweis || (!richtung && e.key !== "Enter")) return;
+    e.preventDefault();
+    if (!richtung) {
+      trefferRefs.current[gewaehlt]?.click();
+      return;
+    }
+    const neu = (gewaehlt + richtung + searchHits.length) % searchHits.length;
+    setGewaehlt(neu);
+    trefferRefs.current[neu]?.scrollIntoView({ block: "nearest" });
+  }
+
   function withContext(href: string) {
     const qs = kontextParams().toString();
     return qs ? `${href}?${qs}` : href;
   }
 
   function navigateWithPlan(nextPlanId: string, nextVarianteId?: string) {
+    if (!darfVerwerfen()) return;
     const params = new URLSearchParams(searchParams.toString());
     for (const [name, wert] of [["plan", nextPlanId], ["variante", nextVarianteId]] as const) {
       if (wert) params.set(name, wert);
@@ -209,6 +227,7 @@ function AppShellHeader({
   }
 
   async function handleSignOut() {
+    if (!darfVerwerfen()) return;
     await authClient.signOut();
     router.push("/login");
     router.refresh();
@@ -220,14 +239,22 @@ function AppShellHeader({
   const planart = PLANART[activeMeta?.art ?? ""] ?? ABGESCHLOSSEN;
   const suchhinweis = !searchQuery.trim()
     ? "Tippen Sie ein Kürzel (z. B. HOF), einen Namen oder ein Fach (z. B. Chemie)."
-    : searchLoading
+    : searchLoading && searchHits.length === 0
       ? "Suche läuft…"
-      : searchHits.length === 0
+      : searchError ?? (searchHits.length === 0
         ? "Keine Treffer."
-        : null;
+        : null);
+
+  const aufVarianten = pathname.startsWith("/varianten");
 
   return (
     <div className="no-print">
+      <a
+        href="#inhalt"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-2 focus:z-50 focus:rounded focus:bg-slate-900 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
+      >
+        Zum Inhalt springen
+      </a>
       {uebungsdatenAktiv && (
         <div
           role="status"
@@ -244,19 +271,21 @@ function AppShellHeader({
               Fachwerk
             </Link>
             <nav aria-label="Hauptnavigation" className="flex flex-wrap items-center gap-1">
-              {(istSekretariat ? NAV_SEKRETARIAT : NAV_SCHULLEITUNG).map(([href, label]) => (
-                <Link
-                  key={href}
-                  href={withContext(href)}
-                  className={`rounded px-2.5 py-1.5 text-sm font-medium ${
-                    (href === "/" ? pathname === "/" : pathname.startsWith(href))
-                      ? "bg-slate-900 text-white"
-                      : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"
-                  }`}
-                >
-                  {label}
-                </Link>
-              ))}
+              {(istSekretariat ? NAV_SEKRETARIAT : NAV_SCHULLEITUNG).map(([href, label]) => {
+                const aktiv = href === "/" ? pathname === "/" : pathname.startsWith(href);
+                return (
+                  <Link
+                    key={href}
+                    href={withContext(href)}
+                    aria-current={aktiv ? "page" : undefined}
+                    className={`rounded px-2.5 py-1.5 text-sm font-medium ${
+                      aktiv ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                    }`}
+                  >
+                    {label}
+                  </Link>
+                );
+              })}
             </nav>
           </div>
 
@@ -272,7 +301,7 @@ function AppShellHeader({
                     id="sj-select"
                     value={activeSj}
                     onChange={(e) => handleSchuljahrChange(e.target.value)}
-                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-semibold text-slate-900"
+                    className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900"
                   >
                     {schuljahre.map((s) => (
                       <option key={s.schuljahr} value={s.schuljahr}>
@@ -285,9 +314,10 @@ function AppShellHeader({
                       <button
                         key={hj}
                         type="button"
+                        aria-pressed={activeHj === hj}
                         disabled={!activeSjGroup?.[hj]}
                         onClick={() => handleHjSwitch(hj)}
-                        className={`rounded px-1.5 py-0.5 font-medium ${
+                        className={`rounded px-2 py-1 font-medium ${
                           activeHj === hj
                             ? "bg-slate-900 text-white"
                             : "text-slate-700 hover:bg-slate-100 disabled:text-slate-300"
@@ -303,30 +333,40 @@ function AppShellHeader({
                 </div>
 
                 {/* Wähler 2: Stand (Hauptplan vs. Variante, nur bei Planung und Schulleitung) */}
-                {!istSekretariat && activeMeta.art === "Planung" && (
+                {!istSekretariat && (activeMeta.art === "Planung" || aufVarianten) && (
                   <div className="flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1">
-                    <label htmlFor="stand-select" className="text-[11px] font-medium text-slate-500">
-                      Stand:
-                    </label>
-                    <select
-                      id="stand-select"
-                      value={activeVariante?.plan_id ?? ""}
-                      onChange={(e) => navigateWithPlan(effectivePlanId, e.target.value)}
-                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-medium text-slate-900"
-                    >
-                      <option value="">Hauptplan</option>
-                      {planVarianten.map((v) => (
-                        <option key={v.plan_id} value={v.plan_id}>
-                          Variante: {v.bezeichnung}
-                        </option>
-                      ))}
-                    </select>
+                    {activeMeta.art === "Planung" && (
+                      <>
+                        <label htmlFor="stand-select" className="text-[11px] font-medium text-slate-500">
+                          Stand:
+                        </label>
+                        <select
+                          id="stand-select"
+                          value={activeVariante?.plan_id ?? ""}
+                          onChange={(e) => navigateWithPlan(effectivePlanId, e.target.value)}
+                          title={activeVariante ? `Variante: ${activeVariante.bezeichnung}` : "Hauptplan"}
+                          className="max-w-44 truncate rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900"
+                        >
+                          <option value="">Hauptplan</option>
+                          {planVarianten.map((v) => (
+                            <option key={v.plan_id} value={v.plan_id}>
+                              Variante: {v.bezeichnung}
+                            </option>
+                          ))}
+                        </select>
+                      </>
+                    )}
                     <Link
                       href={variantenHref}
-                      className="rounded border border-purple-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-purple-900 hover:bg-purple-50"
+                      aria-current={aufVarianten ? "page" : undefined}
+                      className={`rounded border px-2 py-1 text-xs font-medium ${
+                        aufVarianten
+                          ? "border-purple-800 bg-purple-800 text-white"
+                          : "border-purple-200 bg-white text-purple-900 hover:bg-purple-50"
+                      }`}
                       title="Varianten anlegen oder vergleichen"
                     >
-                      ±
+                      Varianten
                     </Link>
                   </div>
                 )}
@@ -409,44 +449,68 @@ function AppShellHeader({
           onClick={() => setSearchOpen(false)}
         >
           <div
+            ref={(el) => {
+              suchdialog.current = el;
+            }}
             role="dialog"
             aria-modal="true"
-            aria-label="Globale Schnellsuche"
+            aria-label="Schnellsuche"
             className="w-full max-w-lg rounded-lg border border-slate-200 bg-white shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center border-b border-slate-200 px-3 py-2.5">
               <input
-                ref={searchInputRef}
+                data-autofokus
                 type="search"
+                role="combobox"
+                aria-label="Kürzel, Name, Fach oder Aufgabe suchen"
+                aria-expanded={!suchhinweis}
+                aria-controls="suchtreffer"
+                aria-activedescendant={suchhinweis ? undefined : `suchtreffer-${gewaehlt}`}
+                onKeyDown={handleSuchtaste}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Kürzel, Name oder Fach suchen…"
+                placeholder="Kürzel, Name, Fach oder Aufgabe suchen…"
                 className="w-full bg-transparent text-sm text-slate-900 outline-none"
               />
               <button
                 type="button"
                 onClick={() => setSearchOpen(false)}
-                className="ml-2 rounded border border-slate-200 px-1.5 py-0.5 text-xs text-slate-500 hover:bg-slate-100"
+                className="ml-2 rounded border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
               >
-                Esc
+                Schließen
               </button>
             </div>
             <div className="max-h-80 overflow-y-auto p-2">
               {suchhinweis ? (
-                <p className="px-2 py-4 text-center text-xs text-slate-500">{suchhinweis}</p>
+                <p
+                  role={searchError ? "alert" : "status"}
+                  className={`px-2 py-4 text-center text-xs ${searchError ? "text-red-900" : "text-slate-600"}`}
+                >
+                  {suchhinweis}
+                </p>
               ) : (
-                <ul className="divide-y divide-slate-100">
+                <ul id="suchtreffer" role="listbox" aria-label="Treffer" className="divide-y divide-slate-100">
                   {searchHits.map((hit, idx) => (
-                    <li key={`${hit.typ}-${idx}`}>
+                    <li key={`${hit.typ}-${idx}`} role="presentation">
                       <Link
+                        ref={(el) => {
+                          trefferRefs.current[idx] = el;
+                        }}
+                        id={`suchtreffer-${idx}`}
+                        role="option"
+                        aria-selected={idx === gewaehlt}
+                        tabIndex={-1}
                         href={hit.href}
                         onClick={() => setSearchOpen(false)}
-                        className="flex items-center justify-between rounded px-2.5 py-2 text-sm hover:bg-slate-100"
+                        onMouseMove={() => setGewaehlt(idx)}
+                        className={`flex items-center justify-between rounded px-2.5 py-2 text-sm ${
+                          idx === gewaehlt ? "bg-blue-100" : ""
+                        }`}
                       >
                         <div>
                           <div className="font-medium text-slate-900">{hit.titel}</div>
-                          <div className="text-xs text-slate-500">{hit.untertitel}</div>
+                          <div className="text-xs text-slate-600">{hit.untertitel}</div>
                         </div>
                         <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
                           {TREFFER_TEXT[hit.typ]}
@@ -457,6 +521,11 @@ function AppShellHeader({
                 </ul>
               )}
             </div>
+            {!suchhinweis && (
+              <p className="border-t border-slate-200 px-3 py-1.5 text-[11px] text-slate-600">
+                ↑ ↓ wählen · Enter öffnen · Esc schließen
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -480,7 +549,7 @@ export function AppShell({ children, ...kopf }: ShellProps & { children: React.R
       <Suspense fallback={<div className="h-14 border-b border-slate-200 bg-white no-print" />}>
         <AppShellHeader {...kopf} />
       </Suspense>
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6">{children}</main>
+      <main id="inhalt" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 outline-none">{children}</main>
     </div>
   );
 }

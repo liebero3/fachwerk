@@ -5,7 +5,9 @@ import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { PersonenblattDaten } from "@fachwerk/fach";
 import type { AbgangsvorschauAnsicht } from "@/lib/abgangsvorschau";
-import { kopfrechnungText, nameVorname, saldoFarbe } from "@/lib/anzeige";
+import { kopfrechnungText, mitKomma, nameVorname, saldoFarbe } from "@/lib/anzeige";
+import { sendeJson } from "@/lib/api-client";
+import { useDialog } from "@/lib/dialog";
 import { Fehlermeldung } from "./ui";
 import { Knopf, umschalter } from "./ui-formular";
 
@@ -65,39 +67,26 @@ export function PersonenSchublade({
     const params = new URLSearchParams({ plan: planId, abgangsvorschau: "1" });
     if (varianteId) params.set("variante", varianteId);
 
-    fetch(`/api/personen/${encodeURIComponent(personId)}?${params.toString()}`, {
-      signal: ctrl.signal,
-    })
-      .then(async (res) => {
-        const data = (await res.json()) as {
-          ok?: boolean;
-          blatt?: PersonenblattDaten;
-          abgangsvorschau?: AbgangsvorschauAnsicht;
-          error?: string;
-        };
-        if (!res.ok || !data.blatt) {
-          throw new Error(data.error || "Personenblatt konnte nicht geladen werden.");
-        }
-        setBlatt(data.blatt);
-        setAbgang(data.abgangsvorschau ?? null);
-      })
-      .catch((err) => {
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        setError(err instanceof Error ? err.message : "Fehler beim Laden.");
-      })
-      .finally(() => setLoading(false));
+    void sendeJson<{ blatt?: PersonenblattDaten; abgangsvorschau?: AbgangsvorschauAnsicht }>(
+      `/api/personen/${encodeURIComponent(personId)}?${params.toString()}`,
+      null,
+      { method: "GET", signal: ctrl.signal, fallback: "Personenblatt konnte nicht geladen werden." },
+    ).then((r) => {
+      if (ctrl.signal.aborted) return;
+      setLoading(false);
+      if (!r.ok) {
+        setBlatt(null);
+        setError(r.error);
+        return;
+      }
+      setBlatt(r.data.blatt ?? null);
+      setAbgang(r.data.abgangsvorschau ?? null);
+    });
 
     return () => ctrl.abort();
   }, [personId, planId, varianteId]);
 
-  useEffect(() => {
-    if (!personId) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [personId, onClose]);
+  const ref = useDialog(personId !== null, onClose);
 
   if (!personId) return null;
 
@@ -112,10 +101,12 @@ export function PersonenSchublade({
       onClick={onClose}
     >
       <aside
+        ref={ref}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label="Personenblatt-Schublade"
-        className="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl"
+        aria-label="Personenblatt"
+        className="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
@@ -216,7 +207,7 @@ export function PersonenSchublade({
                     <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
                       {blatt.wechsel_im_halbjahr && blatt.wechsel_hinweis && (
                         <div>
-                          <strong>Wechsel im Halbjahr:</strong> {blatt.wechsel_hinweis}
+                          <strong>Wechsel im Halbjahr:</strong> {mitKomma(blatt.wechsel_hinweis)}
                         </div>
                       )}
                       {blatt.person.befristet_bis && (
