@@ -1,8 +1,6 @@
 import { formatHours } from "@fachwerk/schema/client";
 import type { AusfallErgebnis, AusfallFolgen } from "@fachwerk/fach";
 
-/** Ganze Stunden ohne das Komma, das `formatHours` stehen lässt. */
-export const stunden = (ch: number, mitVorzeichen = false) => formatHours(ch, mitVorzeichen).replace(/,$/, "");
 export const datum = (iso: string) => iso.split("-").reverse().join(".");
 
 /** Kursbezeichnung ergänzen, wo die Klasse allein nicht eindeutig ist (z. B. klassenübergreifende Gruppen). */
@@ -54,7 +52,7 @@ export function Umbesetzungsliste({ ergebnis, folgen }: { ergebnis: AusfallErgeb
                 {lerngruppe(w)}
               </td>
               <td className={zelle}>{w.fach_kuerzel}</td>
-              <td className={`${zelle} text-right`}>{stunden(a.deputat_stunden_ch)}</td>
+              <td className={`${zelle} text-right`}>{formatHours(a.deputat_stunden_ch)}</td>
               <td className={zelle}>{w.von_kuerzel}</td>
               <td className={`${zelle} font-bold`}>
                 {w.nach_kuerzel}
@@ -62,6 +60,17 @@ export function Umbesetzungsliste({ ergebnis, folgen }: { ergebnis: AusfallErgeb
               </td>
               <td className={`${zelle} whitespace-nowrap`}>{datum(a.gilt_ab)}</td>
               <td className={`${zelle} whitespace-nowrap`}>{datum(a.gilt_bis)}</td>
+            </tr>
+          ))}
+          {folgen.entfallende_doppelbesetzungen.map((d) => (
+            <tr key={`doppel|${d.lerngruppe_id}|${d.gilt_ab}`} className="print-break-inside-avoid">
+              <td className={zelle}>{lerngruppe(d)} (Doppelbesetzung)</td>
+              <td className={zelle}>{d.fach_kuerzel}</td>
+              <td className={`${zelle} text-right`}>{formatHours(d.stunden_ch)}</td>
+              <td className={zelle}>{person.kuerzel}</td>
+              <td className={zelle}>entfällt (kein Ersatz)</td>
+              <td className={`${zelle} whitespace-nowrap`}>{datum(d.gilt_ab)}</td>
+              <td className={`${zelle} whitespace-nowrap`}>{datum(d.gilt_bis)}</td>
             </tr>
           ))}
         </tbody>
@@ -75,12 +84,12 @@ export function Umbesetzungsliste({ ergebnis, folgen }: { ergebnis: AusfallErgeb
           <ul className="list-disc pl-5">
             {folgen.offene.map((o) => (
               <li key={o.lerngruppe_id}>
-                {o.fach_kuerzel} {lerngruppe(o)}, {stunden(o.stunden_ch)} Std.
+                {o.fach_kuerzel} {lerngruppe(o)}, {formatHours(o.stunden_ch)} Std.
               </li>
             ))}
             {nichtEingerechnet.map((l) => (
               <li key={l.lerngruppe_id}>
-                {l.fach_kuerzel} {lerngruppe(l)}, {stunden(l.stunden_ch)} Std. (nicht eingerechnet, weiter bei{" "}
+                {l.fach_kuerzel} {lerngruppe(l)}, {formatHours(l.stunden_ch)} Std. (nicht eingerechnet, weiter bei{" "}
                 {person.kuerzel} eingetragen)
               </li>
             ))}
@@ -110,7 +119,7 @@ export function Umbesetzungsliste({ ergebnis, folgen }: { ergebnis: AusfallErgeb
                 </td>
                 {folgen.abschnitte.map((a, i) => (
                   <td key={a.gilt_ab} className={`${zelle} whitespace-nowrap text-right`}>
-                    {stunden(p.saldo_vorher_ch[i]!, true)} → {stunden(p.saldo_nachher_ch[i]!, true)}
+                    {formatHours(p.saldo_vorher_ch[i]!, true)} → {formatHours(p.saldo_nachher_ch[i]!, true)}
                   </td>
                 ))}
               </tr>

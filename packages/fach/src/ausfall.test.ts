@@ -17,6 +17,7 @@ import {
   sortiereAusfallMoeglichkeiten,
   uebernehmeDeltaVariante,
   vergleicheVarianteMitHauptplan,
+  wendeAusfallAenderungenAn,
   type AusfallErgebnis,
   type AusfallMoeglichkeit,
   type AusfallParams,
@@ -833,5 +834,218 @@ describe("Ausfall durchrechnen: Variante anlegen und übernehmen", () => {
         ermittleAenderungen: () => aenderungen,
       }),
     ).toThrow(/Planung/);
+  });
+
+  it("Befund H1 (1): verdeckter Fachschaftsvorschlag von abwesender 2.-HJ-Lehrkraft P_007 auf LG_0620 rückt nicht nach, parallele Doppelbesetzung bleibt erhalten", () => {
+    const basis = ladePlanAbzugAusDb(musterDb(false).db);
+    // P_001 führt LG_0620 im 1. HJ als SL-Entscheidung; darunter liegt ein verdeckter Vorschlag der im 1. HJ
+    // abwesenden P_007 (die LG_0620 regulär erst im 2. HJ führt). Außerdem hat P_055 im 1. HJ sowohl eine
+    // wirksame Doppelbesetzung als auch einen verdeckten Hauptbesetzungs-Vorschlag auf LG_0620.
+    const abzug: PlanAbzug = {
+      ...basis,
+      kapazitaeten: basis.kapazitaeten.map((k) =>
+        k.person_id === "P_007" && k.plan_id === "2027/28-1" ? { ...k, abwesenheit_ch: k.umfang_ch } : k,
+      ),
+      zuteilungen: [
+        ...basis.zuteilungen.map((z) =>
+          z.lerngruppe_id === "LG_0620" && z.person_id === "P_001"
+            ? { ...z, ebene: "Entscheidung der Schulleitung" }
+            : z,
+        ),
+        {
+          lerngruppe_id: "LG_0620",
+          person_id: "P_007",
+          ebene: "Vorschlag der Fachschaft",
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_0620",
+          person_id: "P_055",
+          ebene: "Entscheidung der Schulleitung",
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: true,
+        },
+        {
+          lerngruppe_id: "LG_0620",
+          person_id: "P_055",
+          ebene: "Vorschlag der Fachschaft",
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+      ],
+    };
+
+    const params: AusfallParams = {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-07-31",
+    };
+    // Nur eine andere Lerngruppe von P_001 vergeben, sodass LG_0620 im 1. HJ offen bleibt.
+    const folgen = berechneAusfallFolgen(abzug, params, [{ lerngruppe_id: "LG_0616", person_id: "P_002" }]);
+    expect(folgen.offene.map((o) => o.lerngruppe_id)).toContain("LG_0620");
+    expect(
+      folgen.aenderungen.some(
+        (a) =>
+          a.aktion === "delete" &&
+          a.lerngruppe_id === "LG_0620" &&
+          a.person_id === "P_007" &&
+          a.gilt_ab === "2027-08-01" &&
+          a.gilt_bis === "2028-01-31" &&
+          a.doppelbesetzung === false,
+      ),
+    ).toBe(true);
+    expect(
+      folgen.aenderungen.some(
+        (a) =>
+          a.aktion === "delete" &&
+          a.lerngruppe_id === "LG_0620" &&
+          a.person_id === "P_055" &&
+          a.doppelbesetzung === false,
+      ),
+    ).toBe(true);
+
+    const nachher = wendeAusfallAenderungenAn(abzug, folgen.aenderungen);
+    const hj1 = ermittleWirksameZuteilungen(abzug, "2027/28-1", nachher).filter(
+      (w) => w.lerngruppe.lerngruppe_id === "LG_0620",
+    );
+    // Keine Hauptbesetzung im 1. HJ (weder P_007 noch P_055 rücken nach), parallele Doppelbesetzung P_055 bleibt!
+    expect(hj1.filter((w) => !w.zuteilung.doppelbesetzung)).toEqual([]);
+    expect(hj1.filter((w) => w.zuteilung.doppelbesetzung).map((w) => w.zuteilung.person_id)).toEqual(["P_055"]);
+    // Im 2. HJ bleibt P_007 unverändert wirksame Hauptbesetzung auf LG_0620.
+    const hj2 = ermittleWirksameZuteilungen(abzug, "2027/28-2", nachher).filter(
+      (w) => w.lerngruppe.lerngruppe_id === "LG_0620" && !w.zuteilung.doppelbesetzung,
+    );
+    expect(hj2.map((w) => w.zuteilung.person_id)).toEqual(["P_007"]);
+    // Kein PERSON_ABWESEND-Konflikt durch ein nachgerücktes P_007 im 1. HJ.
+    expect(
+      folgen.halbjahre[0]!.neue_konflikte.some((k) => k.code === "PERSON_ABWESEND" && k.person_id === "P_007"),
+    ).toBe(false);
+  });
+
+  it("Befund H1 (2): P_007 wird bei ganzjährigem Ausfall von P_001 für LG_0620 im 1. HJ nicht fälschlich ausgeschlossen", () => {
+    const abzug = ladePlanAbzugAusDb(musterDb(false).db);
+    const params: AusfallParams = {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-07-31",
+    };
+    const r = berechneAusfall(abzug, params);
+    const lg0620 = r.lerngruppen.find((l) => l.lerngruppe_id === "LG_0620")!;
+    expect(lg0620.ausgeschlossen.find((a) => a.person_id === "P_007")).toBeUndefined();
+    expect(lg0620.direkt.some((k) => k.person_id === "P_007")).toBe(true);
+
+    // Auch in berechneAusfallFolgen darf P_007 LG_0620 für das 1. HJ übernehmen.
+    const f = berechneAusfallFolgen(abzug, params, [{ lerngruppe_id: "LG_0620", person_id: "P_007" }]);
+    expect(f.moeglichkeit.wechsel[0]).toMatchObject({ lerngruppe_id: "LG_0620", nach_person_id: "P_007" });
+
+    // Gegenprobe: Wer im selben Zeitabschnitt bereits Doppelbesetzung ist (P_060 auf LG_0053), bleibt ausgeschlossen.
+    const abzug26 = ladePlanAbzugAusDb(musterDb(true).db);
+    const r55 = berechneAusfall(abzug26, {
+      plan_id: "2026/27-1",
+      person_id: "P_055",
+      gilt_ab: "2026-08-01",
+      gilt_bis: "2027-01-31",
+      max_schritte: 20_000,
+    });
+    const lg0053 = r55.lerngruppen.find((l) => l.lerngruppe_id === "LG_0053")!;
+    expect(lg0053.ausgeschlossen.find((a) => a.person_id === "P_060")).toMatchObject({
+      grund: "bereits in dieser Lerngruppe eingesetzt",
+    });
+  });
+
+  it("Befund M1: Doppelbesetzung der ausfallenden Person (P_060 / LG_0053) wird aus Änderungen, Saldo, Umbesetzungsliste und Variante entfernt", () => {
+    const params: AusfallParams = {
+      plan_id: "2026/27-1",
+      person_id: "P_060",
+      gilt_ab: "2026-08-01",
+      gilt_bis: "2027-01-31",
+      max_schritte: 40_000,
+    };
+    const { r, folgen, vergleich, nachher } = uebernimm(true, params, (erg) => erg.moeglichkeiten[0]!);
+    expect(r.hinweise.some((h) => h.includes("Doppelbesetzung") && h.includes("5a"))).toBe(true);
+    expect(
+      folgen.aenderungen.some(
+        (a) =>
+          a.aktion === "delete" &&
+          a.lerngruppe_id === "LG_0053" &&
+          a.person_id === "P_060" &&
+          a.doppelbesetzung === true &&
+          a.deputat_stunden_ch === 200,
+      ),
+    ).toBe(true);
+    expect(folgen.entfallende_doppelbesetzungen).toEqual([
+      {
+        lerngruppe_id: "LG_0053",
+        fach_kuerzel: "M",
+        klasse: "5a",
+        bezeichnung: "5a",
+        stunden_ch: 200,
+        gilt_ab: "2026-08-01",
+        gilt_bis: "2027-01-31",
+      },
+    ]);
+
+    const p60 = folgen.personen.find((p) => p.person_id === "P_060")!;
+    const p60Uv = folgen.halbjahre[0]!.uv_salden.find((u) => u.person_id === "P_060")!;
+    // P_060 hatte 25,5 Std. Soll und 25,0 Std. Ist (23 Haupt + 2 Doppel); nach vollständigem Wegfall bleibt 0 Ist → -25,5 Std.
+    expect(p60.saldo_vorher_ch).toEqual([-50]);
+    expect(p60.saldo_nachher_ch).toEqual([-2550]);
+    expect(p60Uv.nachher_ch).toBe(-2550);
+    expect(p60Uv.durchschnitt_ch).toBe(-2550);
+
+    // Nach Übernahme der Variante: P_060 hat keine Doppelbesetzung mehr auf LG_0053, Hauptbesetzung P_055 bleibt.
+    expect(vergleich.hauptplan_konflikte_anzahl).toBe(0);
+    const wirksamLg53 = ermittleWirksameZuteilungen(nachher, "2026/27-1").filter(
+      (w) => w.lerngruppe.lerngruppe_id === "LG_0053",
+    );
+    expect(wirksamLg53.map((w) => [w.zuteilung.person_id, w.zuteilung.doppelbesetzung])).toEqual([["P_055", false]]);
+    const uv = berechneErweiterteUvKonflikte(nachher, "2026/27-1");
+    expect(uv.saldenAktiv.get("P_060")!.saldo_ch).toBe(-2550);
+    expect(uv.konflikte.some((k) => k.code === "UNBESETZTE_LERNGRUPPE" && k.lerngruppe_id === "LG_0053")).toBe(false);
+  });
+
+  it("Befund M2: Halbjahresdurchschnitt bei unterjährigem Kapazitätswechsel von P_002 wird tagesgewichtet über alle Zeitscheiben berechnet", () => {
+    const basis = ladePlanAbzugAusDb(musterDb(false).db);
+    // P_002 wechselt in 2027/28-1 zum 01.11. von 15,0 auf 25,5 Std. Umfang (Anrechnung 0,5 Std., Ist 16,0 Std.):
+    // 01.08.–31.10. (92 Tage): Soll 14,5 → Saldo +1,5 Std. (+150 ch)
+    // 01.11.–31.01. (92 Tage): Soll 25,0 → Saldo −9,0 Std. (−900 ch)
+    // Echter Halbjahresdurchschnitt vorher: (92 × 150 + 92 × −900) / 184 = −375 ch (−3,75 Std.)
+    // Nach Übernahme von LG_0620 (+2,0 Std.) ab 01.11.: (92 × 150 + 92 × −700) / 184 = −275 ch (−2,75 Std.)
+    const kapP002 = basis.kapazitaeten.find((k) => k.person_id === "P_002" && k.plan_id === "2027/28-1")!;
+    const abzug: PlanAbzug = {
+      ...basis,
+      kapazitaeten: [
+        ...basis.kapazitaeten.filter((k) => !(k.person_id === "P_002" && k.plan_id === "2027/28-1")),
+        { ...kapP002, gilt_ab: "2027-08-01", gilt_bis: "2027-10-31", umfang_ch: 1500 },
+        { ...kapP002, gilt_ab: "2027-11-01", gilt_bis: "2028-01-31", umfang_ch: 2550 },
+      ],
+    };
+    const folgen = berechneAusfallFolgen(
+      abzug,
+      { plan_id: "2027/28-1", person_id: "P_001", gilt_ab: "2027-11-01", gilt_bis: "2028-01-31" },
+      [{ lerngruppe_id: "LG_0620", person_id: "P_002" }],
+    );
+    const p002 = folgen.personen.find((p) => p.person_id === "P_002")!;
+    expect(p002.saldo_vorher_ch).toEqual([-900]);
+    expect(p002.saldo_nachher_ch).toEqual([-700]);
+
+    const uvP002 = folgen.halbjahre[0]!.uv_salden.find((u) => u.person_id === "P_002")!;
+    // UV-Stand zum Halbjahresbeginn bleibt +1,5 Std. (unverändert), tagesgewichteter Halbjahresdurchschnitt −3,75 → −2,75 Std.
+    expect(uvP002.vorher_ch).toBe(150);
+    expect(uvP002.nachher_ch).toBe(150);
+    expect(uvP002.durchschnitt_vorher_ch).toBe(-375);
+    expect(uvP002.durchschnitt_ch).toBe(-275);
   });
 });

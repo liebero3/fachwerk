@@ -224,6 +224,16 @@ interface Posten {
   schiene: string | null;
 }
 
+/** Eine Doppelbesetzung der ausfallenden Person, soweit sie in den Ausfallzeitraum fällt. */
+interface DoppelPosten {
+  lg: LerngruppeRec;
+  fach_id: string | null;
+  last: number[];
+  teile: Teilstueck[];
+  gilt_ab: string;
+  gilt_bis: string;
+}
+
 interface Modell {
   abzug: PlanAbzug;
   params: AusfallParams;
@@ -246,13 +256,15 @@ interface Modell {
   posten: Posten[];
   betroffen: Posten[];
   gesperrt: Map<string, string>;
-  /** Personen, die im Zeitraum bereits in der Lerngruppe eingesetzt sind. */
-  inLerngruppe: Map<string, Set<number>>;
+  /** Wirksame Hauptbesetzungen je Lerngruppe und Zeitabschnitt. */
+  hauptInLerngruppe: Map<string, Array<Set<number>>>;
+  /** Wirksame Doppelbesetzungen je Lerngruppe und Zeitabschnitt. */
+  doppelInLerngruppe: Map<string, Array<Set<number>>>;
   /** Belegte Schienen als „Person|Abschnitt|Schiene“, Doppelbesetzungen zählen wie in der UV nicht. */
   schienenBelegt: Set<string>;
   klassenJePerson: Array<Set<string>>;
   abgebbar: Posten[][];
-  doppelbesetzungen: LerngruppeRec[];
+  doppelbesetzungen: DoppelPosten[];
   rang: (person: number, posten: Posten) => QualifikationsRang;
 }
 
@@ -347,15 +359,16 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
   const min = new Array<number>(P * S).fill(0);
   const umfang = new Array<number>(P * S).fill(0);
   const verfuegbar = new Array<boolean>(P * S).fill(false);
-  const inLerngruppe = new Map<string, Set<number>>();
+  const hauptInLerngruppe = new Map<string, Array<Set<number>>>();
+  const doppelInLerngruppe = new Map<string, Array<Set<number>>>();
   const schienenBelegt = new Set<string>();
   const klassenJePerson = personen.map(() => new Set<string>());
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const planById = new Map(plaene.map((p) => [p.plan_id, p]));
 
-  // lerngruppe → Abschnitt → Hauptbesetzungen
+  // lerngruppe → Abschnitt → Hauptbesetzungen bzw. Doppelbesetzungen der ausfallenden Person
   const haupt = new Map<string, ZuteilungRec[][]>();
-  const doppelAusfall = new Map<string, LerngruppeRec>();
+  const doppelAusfall = new Map<string, ZuteilungRec[][]>();
 
   abschnitte.forEach((a, s) => {
     const kapImAbschnitt = abzug.kapazitaeten.filter(
@@ -381,14 +394,21 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
       if (nr === undefined) continue;
       ist[nr * S + s]! += w.zuteilung.deputat_stunden_ch;
       const lgId = w.lerngruppe.lerngruppe_id;
-      const drin = inLerngruppe.get(lgId) ?? new Set<number>();
-      drin.add(nr);
-      inLerngruppe.set(lgId, drin);
       klassenJePerson[nr]!.add(klasseVon(w.lerngruppe));
       if (w.zuteilung.doppelbesetzung) {
-        if (nr === ausfallNr) doppelAusfall.set(lgId, w.lerngruppe);
+        const jeDoppel = doppelInLerngruppe.get(lgId) ?? abschnitte.map(() => new Set<number>());
+        jeDoppel[s]!.add(nr);
+        doppelInLerngruppe.set(lgId, jeDoppel);
+        if (nr === ausfallNr) {
+          const je = doppelAusfall.get(lgId) ?? abschnitte.map(() => []);
+          je[s]!.push(w.zuteilung);
+          doppelAusfall.set(lgId, je);
+        }
         continue;
       }
+      const jeHaupt = hauptInLerngruppe.get(lgId) ?? abschnitte.map(() => new Set<number>());
+      jeHaupt[s]!.add(nr);
+      hauptInLerngruppe.set(lgId, jeHaupt);
       const schiene = w.lerngruppe.schiene?.trim();
       if (schiene) schienenBelegt.add(`${nr}|${s}|${schiene}`);
       const je = haupt.get(lgId) ?? abschnitte.map(() => []);
@@ -422,6 +442,34 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
   const abgebbar: Posten[][] = personen.map(() => []);
   const betroffen: Posten[] = [];
 
+  const baueTeilstuecke = (je: ZuteilungRec[][], nr: number) => {
+    const last = abschnitte.map((_, s) =>
+      je[s]!.filter((z) => personNr.get(z.person_id) === nr).reduce((a, z) => a + z.deputat_stunden_ch, 0),
+    );
+    const teile: Teilstueck[] = [];
+    abschnitte.forEach((a, s) => {
+      const z = je[s]!.find((x) => personNr.get(x.person_id) === nr);
+      if (!z) return;
+      const vor = teile[teile.length - 1];
+      if (
+        vor &&
+        addDaysIso(vor.gilt_bis, 1) === a.gilt_ab &&
+        vor.deputat_stunden_ch === last[s] &&
+        vor.wochenstunden_ch === z.wochenstunden_ch
+      ) {
+        vor.gilt_bis = a.gilt_bis;
+      } else {
+        teile.push({
+          gilt_ab: a.gilt_ab,
+          gilt_bis: a.gilt_bis,
+          wochenstunden_ch: z.wochenstunden_ch,
+          deputat_stunden_ch: last[s]!,
+        });
+      }
+    });
+    return { last, teile };
+  };
+
   for (const lgId of [...haupt.keys()].sort()) {
     const lg = lgById.get(lgId)!;
     const je = haupt.get(lgId)!;
@@ -431,30 +479,7 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
     }
     const halter = new Set(je.flat().map((z) => personNr.get(z.person_id)!));
     for (const nr of halter) {
-      const last = abschnitte.map((_, s) =>
-        je[s]!.filter((z) => personNr.get(z.person_id) === nr).reduce((a, z) => a + z.deputat_stunden_ch, 0),
-      );
-      const teile: Teilstueck[] = [];
-      abschnitte.forEach((a, s) => {
-        const z = je[s]!.find((x) => personNr.get(x.person_id) === nr);
-        if (!z) return;
-        const vor = teile[teile.length - 1];
-        if (
-          vor &&
-          addDaysIso(vor.gilt_bis, 1) === a.gilt_ab &&
-          vor.deputat_stunden_ch === last[s] &&
-          vor.wochenstunden_ch === z.wochenstunden_ch
-        ) {
-          vor.gilt_bis = a.gilt_bis;
-        } else {
-          teile.push({
-            gilt_ab: a.gilt_ab,
-            gilt_bis: a.gilt_bis,
-            wochenstunden_ch: z.wochenstunden_ch,
-            deputat_stunden_ch: last[s]!,
-          });
-        }
-      });
+      const { last, teile } = baueTeilstuecke(je, nr);
       const gewicht = last.reduce((sum, l, s) => sum + l * tage[s]!, 0);
       if (gewicht <= 0) continue;
       const pos: Posten = {
@@ -485,6 +510,25 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
         abgebbar[nr]!.push(pos);
       }
     }
+  }
+
+  const doppelbesetzungen: DoppelPosten[] = [];
+  for (const lgId of [...doppelAusfall.keys()].sort()) {
+    const lg = lgById.get(lgId)!;
+    const aufg = aufgabeById.get(lg.aufgabe_id);
+    if (aufg?.fach_id && entschieden.has(aufg.fach_id)) {
+      gesperrt.set(lgId, "Fach ist als „entschieden“ festgeschrieben (UV, Schritt 6).");
+    }
+    const { last, teile } = baueTeilstuecke(doppelAusfall.get(lgId)!, ausfallNr);
+    if (teile.length === 0) continue;
+    doppelbesetzungen.push({
+      lg,
+      fach_id: aufg?.fach_id ?? null,
+      last,
+      teile,
+      gilt_ab: teile[0]!.gilt_ab,
+      gilt_bis: teile[teile.length - 1]!.gilt_bis,
+    });
   }
 
   const ausgenommen = new Set((params.ausgenommen ?? []).map((id) => personNr.get(id)));
@@ -528,11 +572,12 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
         a.lg.lerngruppe_id.localeCompare(b.lg.lerngruppe_id),
     ),
     gesperrt,
-    inLerngruppe,
+    hauptInLerngruppe,
+    doppelInLerngruppe,
     schienenBelegt,
     klassenJePerson,
     abgebbar,
-    doppelbesetzungen: [...doppelAusfall.values()],
+    doppelbesetzungen,
     rang,
   };
 }
@@ -552,7 +597,15 @@ function ausschlussGrund(m: Modell, person: number, pos: Posten): string | null 
   for (let s = 0; s < S; s++) {
     if (pos.last[s]! > 0 && !m.verfuegbar[person * S + s]) return "im Zeitraum abwesend oder ohne Stunden";
   }
-  if (m.inLerngruppe.get(pos.lg.lerngruppe_id)?.has(person)) return "bereits in dieser Lerngruppe eingesetzt";
+  for (let s = 0; s < S; s++) {
+    if (
+      pos.last[s]! > 0 &&
+      (m.hauptInLerngruppe.get(pos.lg.lerngruppe_id)?.[s]?.has(person) ||
+        m.doppelInLerngruppe.get(pos.lg.lerngruppe_id)?.[s]?.has(person))
+    ) {
+      return "bereits in dieser Lerngruppe eingesetzt";
+    }
+  }
   for (let s = 0; pos.schiene && s < S; s++) {
     if (pos.last[s]! > 0 && m.schienenBelegt.has(`${person}|${s}|${pos.schiene}`)) {
       return `unterrichtet gleichzeitig in Schiene ${pos.schiene}`;
@@ -1226,8 +1279,14 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
       `In dieser Planung sind noch ${unbesetzt} Lerngruppen unbesetzt. Freie Stunden erscheinen deshalb größer, als sie am Ende sein werden.`,
     );
   }
-  for (const lg of m.doppelbesetzungen) {
-    hinweise.push(`Doppelbesetzung in ${klasseVon(lg)} (${lg.bezeichnung}) entfällt und wird nicht ersetzt.`);
+  for (const d of m.doppelbesetzungen) {
+    if (m.gesperrt.has(d.lg.lerngruppe_id)) {
+      hinweise.push(
+        `Doppelbesetzung in ${klasseVon(d.lg)} (${d.lg.bezeichnung}) bleibt unverändert, weil das Fach als „entschieden“ festgeschrieben ist.`,
+      );
+    } else {
+      hinweise.push(`Doppelbesetzung in ${klasseVon(d.lg)} (${d.lg.bezeichnung}) entfällt und wird nicht ersetzt.`);
+    }
   }
   if (m.abschnitte.some((a) => a.gilt_ab !== m.plaene.find((p) => p.plan_id === a.plan_id)!.gilt_ab)) {
     hinweise.push(
@@ -1291,6 +1350,7 @@ export interface AusfallAenderung {
   gilt_bis: string;
   wochenstunden_ch: Centihours;
   deputat_stunden_ch: Centihours;
+  doppelbesetzung?: boolean;
   begruendung: string;
 }
 
@@ -1307,13 +1367,14 @@ export interface AusfallFolgenPerson {
 export interface AusfallFolgenHalbjahr {
   plan_id: string;
   halbjahr: string;
-  /** Saldo, wie ihn UV und Varianten zeigen (Stand zum Halbjahresbeginn). */
+  /** Saldo je beteiligter Person: UV-Stand zum Halbjahresbeginn und tagesgewichteter Halbjahresdurchschnitt. */
   uv_salden: Array<{
     person_id: string;
     kuerzel: string;
     vorher_ch: Centihours;
     nachher_ch: Centihours;
-    /** Durchschnitt über alle Tage des Halbjahrs. */
+    /** Tagesgewichteter Durchschnitt über alle Tage des Halbjahrs (vorher / nachher). */
+    durchschnitt_vorher_ch: Centihours;
     durchschnitt_ch: Centihours;
   }>;
   /** Der Ausfall umfasst das ganze Halbjahr, UV-Saldo und Saldo im Zeitraum sind also dasselbe. */
@@ -1322,14 +1383,139 @@ export interface AusfallFolgenHalbjahr {
   geloeste_konflikte: UvKonfliktErweitert[];
 }
 
+export interface AusfallEntfallendeDoppelbesetzung {
+  lerngruppe_id: string;
+  fach_kuerzel: string;
+  klasse: string;
+  bezeichnung: string;
+  stunden_ch: Centihours;
+  gilt_ab: string;
+  gilt_bis: string;
+}
+
 export interface AusfallFolgen {
   moeglichkeit: AusfallMoeglichkeit;
   abschnitte: Array<{ gilt_ab: string; gilt_bis: string; halbjahr: string }>;
   personen: AusfallFolgenPerson[];
   klassen: string[];
   offene: Array<{ lerngruppe_id: string; fach_kuerzel: string; klasse: string; bezeichnung: string; stunden_ch: Centihours }>;
+  entfallende_doppelbesetzungen: AusfallEntfallendeDoppelbesetzung[];
   halbjahre: AusfallFolgenHalbjahr[];
   aenderungen: AusfallAenderung[];
+}
+
+/**
+ * Tagesgewichteter Halbjahresdurchschnitt des Saldos über alle Kapazitäts- und Zuteilungs-Zeitscheiben
+ * des gesamten Halbjahrs (`plan.gilt_ab..plan.gilt_bis`), vor und nach den Ausfall-Änderungen.
+ */
+function berechneHalbjahresDurchschnitte(
+  abzug: PlanAbzug,
+  plan: PlanstandRec,
+  nachher: ZuteilungRec[],
+  personIds: string[],
+): Map<string, { vorher_ch: Centihours; nachher_ch: Centihours }> {
+  const ergebnis = new Map<string, { vorher_ch: Centihours; nachher_ch: Centihours }>();
+  if (personIds.length === 0) return ergebnis;
+
+  const personSet = new Set(personIds);
+  const partner = plan.partner_plan_id
+    ? (abzug.planstaende.find((p) => p.plan_id === plan.partner_plan_id) ?? null)
+    : null;
+  const koppelMitPartner = partner !== null && plan.art === "Planung" && partner.art === "Planung";
+  const relevanteLgIds = new Set(
+    abzug.lerngruppen
+      .filter(
+        (l) =>
+          (l.plan_id === plan.plan_id || (koppelMitPartner && l.plan_id === partner!.plan_id)) &&
+          giltLerngruppeImPlan(l, plan),
+      )
+      .map((l) => l.lerngruppe_id),
+  );
+
+  const imHalbjahr = (t: { gilt_ab: string; gilt_bis: string }) =>
+    t.gilt_ab <= plan.gilt_bis && t.gilt_bis >= plan.gilt_ab;
+  const alleZ = [...abzug.zuteilungen, ...nachher].filter(
+    (z) => relevanteLgIds.has(z.lerngruppe_id) && imHalbjahr(z),
+  );
+  const beruehrteLgs = new Set(alleZ.filter((z) => personSet.has(z.person_id)).map((z) => z.lerngruppe_id));
+
+  const schnitte = new Set<string>([plan.gilt_ab]);
+  const merkeSchnitt = (t: { gilt_ab: string; gilt_bis: string }) => {
+    if (t.gilt_ab > plan.gilt_ab && t.gilt_ab <= plan.gilt_bis) schnitte.add(t.gilt_ab);
+    if (t.gilt_bis >= plan.gilt_ab && t.gilt_bis < plan.gilt_bis) schnitte.add(addDaysIso(t.gilt_bis, 1));
+  };
+  for (const k of abzug.kapazitaeten) {
+    if (k.plan_id === plan.plan_id && personSet.has(k.person_id)) merkeSchnitt(k);
+  }
+  for (const z of alleZ) {
+    if (beruehrteLgs.has(z.lerngruppe_id)) merkeSchnitt(z);
+  }
+
+  const punkte = [...schnitte].sort();
+  const halbjahrTage = tageInklusiv(plan.gilt_ab, plan.gilt_bis);
+  const sumVorher = new Map<string, number>(personIds.map((id) => [id, 0]));
+  const sumNachher = new Map<string, number>(personIds.map((id) => [id, 0]));
+
+  // Nur die von den Beteiligten berührten Lerngruppen/Kapazitäten/Einsätze auswerten (ergebnisgleich, aber ohne Volllauf).
+  const lerngruppenKlein = abzug.lerngruppen.filter((l) => beruehrteLgs.has(l.lerngruppe_id));
+  const zVorherKlein = abzug.zuteilungen.filter((z) => beruehrteLgs.has(z.lerngruppe_id) && imHalbjahr(z));
+  const zNachherKlein = nachher.filter((z) => beruehrteLgs.has(z.lerngruppe_id) && imHalbjahr(z));
+  const kapKlein = abzug.kapazitaeten.filter((k) => k.plan_id === plan.plan_id && personSet.has(k.person_id));
+  const einsaetzeKlein = abzug.einsaetze.filter((e) => e.plan_id === plan.plan_id && personSet.has(e.person_id));
+  const abzugKlein: PlanAbzug = {
+    ...abzug,
+    lerngruppen: lerngruppenKlein,
+    zuteilungen: zVorherKlein,
+    einsaetze: einsaetzeKlein,
+  };
+
+  for (let i = 0; i < punkte.length; i++) {
+    const start = punkte[i]!;
+    const ende = i + 1 < punkte.length ? addDaysIso(punkte[i + 1]!, -1) : plan.gilt_bis;
+    const tage = tageInklusiv(start, ende);
+
+    const kapImAbschnitt = kapKlein.filter((k) => k.gilt_ab <= start && k.gilt_bis >= start);
+    const sollMap = berechneUnterrichtssollMap({ ...abzugKlein, kapazitaeten: kapImAbschnitt }, plan.plan_id);
+    const abzugImAbschnitt: PlanAbzug = {
+      ...abzugKlein,
+      planstaende: abzug.planstaende.map((p) =>
+        p.plan_id === plan.plan_id ? { ...p, gilt_ab: start, gilt_bis: ende } : p,
+      ),
+    };
+
+    const istVorher = new Map<string, number>();
+    for (const w of ermittleWirksameZuteilungen(abzugImAbschnitt, plan.plan_id)) {
+      if (personSet.has(w.zuteilung.person_id)) {
+        istVorher.set(
+          w.zuteilung.person_id,
+          (istVorher.get(w.zuteilung.person_id) ?? 0) + w.zuteilung.deputat_stunden_ch,
+        );
+      }
+    }
+    const istNachher = new Map<string, number>();
+    for (const w of ermittleWirksameZuteilungen(abzugImAbschnitt, plan.plan_id, zNachherKlein)) {
+      if (personSet.has(w.zuteilung.person_id)) {
+        istNachher.set(
+          w.zuteilung.person_id,
+          (istNachher.get(w.zuteilung.person_id) ?? 0) + w.zuteilung.deputat_stunden_ch,
+        );
+      }
+    }
+
+    for (const pid of personIds) {
+      const soll = sollMap.get(pid)?.soll_ch ?? 0;
+      sumVorher.set(pid, sumVorher.get(pid)! + ((istVorher.get(pid) ?? 0) - soll) * tage);
+      sumNachher.set(pid, sumNachher.get(pid)! + ((istNachher.get(pid) ?? 0) - soll) * tage);
+    }
+  }
+
+  for (const pid of personIds) {
+    ergebnis.set(pid, {
+      vorher_ch: Math.round(sumVorher.get(pid)! / halbjahrTage) || 0,
+      nachher_ch: Math.round(sumNachher.get(pid)! / halbjahrTage) || 0,
+    });
+  }
+  return ergebnis;
 }
 
 /**
@@ -1429,77 +1615,149 @@ export function berechneAusfallFolgen(
 
   const ausfall = m.personen[m.ausfallNr]!;
   const aenderungen: AusfallAenderung[] = [];
-  const fuege = (pos: Posten, aktion: "set" | "delete", person: string, ersetzt: string, text: string) => {
-    for (const t of pos.teile) {
+  const fuege = (
+    teile: Teilstueck[],
+    lgId: string,
+    aktion: "set" | "delete",
+    person: string,
+    ersetzt: string,
+    doppelbesetzung: boolean,
+    text: string,
+  ) => {
+    for (const t of teile) {
       aenderungen.push({
         aktion,
-        lerngruppe_id: pos.lg.lerngruppe_id,
+        lerngruppe_id: lgId,
         person_id: person,
         ersetzt_person_id: ersetzt,
         ...t,
+        doppelbesetzung,
         begruendung: text,
       });
     }
   };
+  const entferneVerdeckte = (
+    lgId: string,
+    aktivJeAbschnitt: boolean[],
+    doppelbesetzung: boolean,
+    wirksamJeAbschnitt: Array<Set<number>> | undefined,
+  ) => {
+    // Nur die im jeweiligen Abschnitt tatsächlich wirksame Besetzung derselben Art bleibt ausgenommen.
+    const teileJePerson = new Map<string, Teilstueck[]>();
+    m.abschnitte.forEach((a, s) => {
+      if (!aktivJeAbschnitt[s]) return;
+      const wirksam = wirksamJeAbschnitt?.[s];
+      const gesehen = new Set<string>();
+      for (const z of abzug.zuteilungen) {
+        if (
+          z.lerngruppe_id !== lgId ||
+          z.doppelbesetzung !== doppelbesetzung ||
+          z.gilt_ab > a.gilt_bis ||
+          z.gilt_bis < a.gilt_ab ||
+          gesehen.has(z.person_id)
+        ) {
+          continue;
+        }
+        const nr = m.personNr.get(z.person_id) ?? -1;
+        if (wirksam?.has(nr)) continue;
+        gesehen.add(z.person_id);
+        const liste = teileJePerson.get(z.person_id) ?? [];
+        const vor = liste[liste.length - 1];
+        if (
+          vor &&
+          addDaysIso(vor.gilt_bis, 1) === a.gilt_ab &&
+          vor.wochenstunden_ch === z.wochenstunden_ch &&
+          vor.deputat_stunden_ch === z.deputat_stunden_ch
+        ) {
+          vor.gilt_bis = a.gilt_bis;
+        } else {
+          liste.push({
+            gilt_ab: a.gilt_ab,
+            gilt_bis: a.gilt_bis,
+            wochenstunden_ch: z.wochenstunden_ch,
+            deputat_stunden_ch: z.deputat_stunden_ch,
+          });
+        }
+        teileJePerson.set(z.person_id, liste);
+      }
+    });
+    for (const pid of [...teileJePerson.keys()].sort()) {
+      fuege(
+        teileJePerson.get(pid)!,
+        lgId,
+        "delete",
+        pid,
+        pid,
+        doppelbesetzung,
+        "Vorschlag rückt nicht ungeprüft nach",
+      );
+    }
+  };
   for (const z of zuege) {
     fuege(
-      z.pos,
+      z.pos.teile,
+      z.pos.lg.lerngruppe_id,
       "set",
       m.personen[z.nach]!.person_id,
       m.personen[z.pos.halter]!.person_id,
+      false,
       z.stufe === 1 ? `Ausfall ${ausfall.kuerzel}` : `Folgetausch zum Ausfall ${ausfall.kuerzel}`,
     );
   }
   for (const pos of offen) {
-    fuege(pos, "delete", ausfall.person_id, ausfall.person_id, `Ausfall ${ausfall.kuerzel}: bleibt offen`);
-    // Überlagerte Vorschläge anderer Personen würden sonst nachrücken, ohne dass sie geprüft wurden.
-    const wirksam = m.inLerngruppe.get(pos.lg.lerngruppe_id)!;
-    const verdeckt = new Set(
-      abzug.zuteilungen
-        .filter(
-          (z) =>
-            z.lerngruppe_id === pos.lg.lerngruppe_id &&
-            !z.doppelbesetzung &&
-            !wirksam.has(m.personNr.get(z.person_id) ?? -1),
-        )
-        .map((z) => z.person_id),
+    fuege(
+      pos.teile,
+      pos.lg.lerngruppe_id,
+      "delete",
+      ausfall.person_id,
+      ausfall.person_id,
+      false,
+      `Ausfall ${ausfall.kuerzel}: bleibt offen`,
     );
-    for (const pid of [...verdeckt].sort()) {
-      for (const t of pos.teile) {
-        const beruehrt = abzug.zuteilungen.some(
-          (z) =>
-            z.lerngruppe_id === pos.lg.lerngruppe_id &&
-            z.person_id === pid &&
-            z.gilt_ab <= t.gilt_bis &&
-            z.gilt_bis >= t.gilt_ab,
-        );
-        if (!beruehrt) continue;
-        aenderungen.push({
-          aktion: "delete",
-          lerngruppe_id: pos.lg.lerngruppe_id,
-          person_id: pid,
-          ersetzt_person_id: pid,
-          ...t,
-          begruendung: "Vorschlag rückt nicht ungeprüft nach",
-        });
-      }
-    }
+    // Überlagerte Vorschläge anderer Personen würden sonst nachrücken, ohne dass sie geprüft wurden.
+    entferneVerdeckte(
+      pos.lg.lerngruppe_id,
+      pos.last.map((l) => l > 0),
+      false,
+      m.hauptInLerngruppe.get(pos.lg.lerngruppe_id),
+    );
+  }
+  const entfallendeDoppel = m.doppelbesetzungen.filter((d) => !m.gesperrt.has(d.lg.lerngruppe_id));
+  for (const d of entfallendeDoppel) {
+    fuege(
+      d.teile,
+      d.lg.lerngruppe_id,
+      "delete",
+      ausfall.person_id,
+      ausfall.person_id,
+      true,
+      `Ausfall ${ausfall.kuerzel}: Doppelbesetzung entfällt`,
+    );
+    entferneVerdeckte(
+      d.lg.lerngruppe_id,
+      m.abschnitte.map((a) => d.teile.some((t) => t.gilt_ab <= a.gilt_ab && t.gilt_bis >= a.gilt_bis)),
+      true,
+      m.doppelInLerngruppe.get(d.lg.lerngruppe_id),
+    );
   }
 
   const nachher = wendeAusfallAenderungenAn(abzug, aenderungen);
   const abschnittJePlan = new Map<string, AusfallAbschnitt[]>();
   for (const a of m.abschnitte) abschnittJePlan.set(a.plan_id, [...(abschnittJePlan.get(a.plan_id) ?? []), a]);
   const beteiligt = [m.ausfallNr, ...moeglichkeit.beteiligte.map((b) => m.personNr.get(b.person_id)!)];
-  // Offene Lerngruppen verlassen die ausfallende Person ebenfalls.
+  // Offene Lerngruppen und entfallende Doppelbesetzungen verlassen die ausfallende Person ebenfalls.
   for (const pos of offen) pos.last.forEach((l, s) => (last[m.ausfallNr * S + s]! -= l));
+  for (const d of entfallendeDoppel) d.last.forEach((l, s) => (last[m.ausfallNr * S + s]! -= l));
 
   const sig = (k: UvKonfliktErweitert) => `${k.stufe}|${k.konflikt_key}|${k.text}`;
+  const beteiligteIds = beteiligt.map((p) => m.personen[p]!.person_id);
   const halbjahre = [...abschnittJePlan.entries()].map(([planId, teile]): AusfallFolgenHalbjahr => {
     const plan = m.plaene.find((p) => p.plan_id === planId)!;
     const v = berechneErweiterteUvKonflikte(abzug, planId);
     const n = berechneErweiterteUvKonflikte(abzug, planId, { zuteilungenOverride: nachher });
     const vSet = new Set(v.konflikte.map(sig));
     const nSet = new Set(n.konflikte.map(sig));
+    const durchschnitte = berechneHalbjahresDurchschnitte(abzug, plan, nachher, beteiligteIds);
     return {
       plan_id: planId,
       halbjahr: plan.halbjahr,
@@ -1507,17 +1765,14 @@ export function berechneAusfallFolgen(
         teile[0]!.gilt_ab === plan.gilt_ab && teile[teile.length - 1]!.gilt_bis === plan.gilt_bis,
       uv_salden: beteiligt.map((p) => {
         const id = m.personen[p]!.person_id;
-        const vorher = v.saldenAktiv.get(id)?.saldo_ch ?? 0;
-        let summe = 0;
-        m.abschnitte.forEach((a, s) => {
-          if (a.plan_id === planId) summe += (last[p * S + s]! - m.ist[p * S + s]!) * a.tage;
-        });
+        const d = durchschnitte.get(id)!;
         return {
           person_id: id,
           kuerzel: m.personen[p]!.kuerzel,
-          vorher_ch: vorher,
+          vorher_ch: v.saldenAktiv.get(id)?.saldo_ch ?? 0,
           nachher_ch: n.saldenAktiv.get(id)?.saldo_ch ?? 0,
-          durchschnitt_ch: vorher + Math.round(summe / teile[0]!.halbjahr_tage),
+          durchschnitt_vorher_ch: d.vorher_ch,
+          durchschnitt_ch: d.nachher_ch,
         };
       }),
       neue_konflikte: n.konflikte.filter((k) => !vSet.has(sig(k))),
@@ -1551,9 +1806,11 @@ export function berechneAusfallFolgen(
       saldo_vorher_ch: spalten.map(({ s }) => m.ist[p * S + s]! - m.soll[p * S + s]!),
       saldo_nachher_ch: spalten.map(({ s }) => last[p * S + s]! - m.soll[p * S + s]!),
     })),
-    klassen: [...new Set([...zuege.map((z) => z.pos), ...offen].map((p) => klasseVon(p.lg)))].sort((a, b) =>
-      a.localeCompare(b, "de", { numeric: true }),
-    ),
+    klassen: [
+      ...new Set(
+        [...zuege.map((z) => z.pos.lg), ...offen.map((p) => p.lg), ...entfallendeDoppel.map((d) => d.lg)].map(klasseVon),
+      ),
+    ].sort((a, b) => a.localeCompare(b, "de", { numeric: true })),
     offene: offen.map((p) => ({
       lerngruppe_id: p.lg.lerngruppe_id,
       fach_kuerzel: abzug.faecher.find((f) => f.fach_id === p.fach_id)?.kuerzel ?? "?",
@@ -1561,6 +1818,17 @@ export function berechneAusfallFolgen(
       bezeichnung: p.lg.bezeichnung,
       stunden_ch: Math.max(...p.last),
     })),
+    entfallende_doppelbesetzungen: entfallendeDoppel.flatMap((d) =>
+      d.teile.map((t) => ({
+        lerngruppe_id: d.lg.lerngruppe_id,
+        fach_kuerzel: abzug.faecher.find((f) => f.fach_id === d.fach_id)?.kuerzel ?? "?",
+        klasse: klasseVon(d.lg),
+        bezeichnung: d.lg.bezeichnung,
+        stunden_ch: t.deputat_stunden_ch,
+        gilt_ab: t.gilt_ab,
+        gilt_bis: t.gilt_bis,
+      })),
+    ),
     halbjahre,
     aenderungen,
   };
@@ -1578,7 +1846,11 @@ export function wendeAusfallAenderungenAn(abzug: PlanAbzug, aenderungen: Ausfall
         ziel_tabelle: "zuteilung",
         ziel_id: a.lerngruppe_id,
         aktion: a.aktion,
-        payload_json: JSON.stringify(a.aktion === "set" ? { ...a, ebene: EBENE_ENTSCHEIDUNG } : a),
+        payload_json: JSON.stringify(
+          a.aktion === "set"
+            ? { ...a, ebene: EBENE_ENTSCHEIDUNG, doppelbesetzung: Boolean(a.doppelbesetzung) }
+            : { ...a, doppelbesetzung: Boolean(a.doppelbesetzung) },
+        ),
       })),
     },
     probe,

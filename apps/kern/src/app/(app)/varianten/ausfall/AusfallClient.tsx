@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { formatHours } from "@fachwerk/schema/client";
 import type {
   AusfallErgebnis,
   AusfallFolgen,
@@ -12,7 +13,9 @@ import type {
   AusfallWechselEingabe,
 } from "@fachwerk/fach";
 import { mitKomma } from "@/lib/anzeige";
-import { datum, stunden, Umbesetzungsliste } from "./Umbesetzungsliste";
+import { datum, Umbesetzungsliste } from "./Umbesetzungsliste";
+
+const istFormalQualifiziert = (rang: string) => rang === "Lehrbefähigung" || rang === "Unterrichtserlaubnis";
 
 const SORTIERUNGEN: Array<{ wert: AusfallSortierung; text: string; dann: string }> = [
   { wert: "offen", text: "Wenigste offene Stunden", dann: "fachfremd, zusätzliche Wechsel, Saldo-Abweichung" },
@@ -25,7 +28,7 @@ const auswahlVon = (m: AusfallMoeglichkeit): AusfallWechselEingabe[] =>
 
 /** Saldo je Zeitabschnitt, gleiche Nachbarwerte zusammengefasst. */
 function saldoText(vorher: number[], nachher: number[]): string {
-  const teile = vorher.map((v, i) => `${stunden(v, true)} → ${stunden(nachher[i]!, true)}`);
+  const teile = vorher.map((v, i) => `${formatHours(v, true)} → ${formatHours(nachher[i]!, true)}`);
   return teile.filter((t, i) => t !== teile[i - 1]).join(" / ");
 }
 
@@ -38,7 +41,7 @@ function WechselListe({ m, lerngruppen }: { m: AusfallMoeglichkeit; lerngruppen:
           <span className="font-medium text-slate-900">
             {w.fach_kuerzel} {w.klasse}
           </span>{" "}
-          <span className="text-slate-500">({stunden(w.stunden_ch)} Std.)</span>{" "}
+          <span className="text-slate-500">({formatHours(w.stunden_ch)} Std.)</span>{" "}
           <span className="font-mono">
             {w.von_kuerzel} → <strong>{w.nach_kuerzel}</strong>
           </span>
@@ -53,7 +56,7 @@ function WechselListe({ m, lerngruppen }: { m: AusfallMoeglichkeit; lerngruppen:
         const lg = lerngruppen.find((l) => l.lerngruppe_id === id);
         return (
           <li key={id} className="text-red-900">
-            {lg?.fach_kuerzel} {lg?.klasse} ({stunden(lg?.stunden_ch ?? 0)} Std.) <strong>bleibt offen</strong>
+            {lg?.fach_kuerzel} {lg?.klasse} ({formatHours(lg?.stunden_ch ?? 0)} Std.) <strong>bleibt offen</strong>
           </li>
         );
       })}
@@ -205,14 +208,20 @@ export function AusfallClient({
 
   function schalteFachfremd(an: boolean) {
     setFachfremd(an);
-    // Festgelegte fachfremde Übernahmen gelten nur, solange fachfremd zugelassen ist.
-    const fachfremdeWahl = (v: AusfallWechselEingabe) =>
-      ergebnis?.lerngruppen
-        .find((l) => l.lerngruppe_id === v.lerngruppe_id)
-        ?.direkt.some(
-          (k) => k.person_id === v.person_id && k.rang !== "Lehrbefähigung" && k.rang !== "Unterrichtserlaubnis",
-        );
-    if (!an) setVorgaben((alt) => alt.filter((v) => !fachfremdeWahl(v)));
+    // Festgelegte nicht-formal-qualifizierte Übernahmen (direkt oder über Ketten) gelten nur mit „Fachfremd zulassen“.
+    const formalQualifiziert = (v: AusfallWechselEingabe) => {
+      const lg = ergebnis?.lerngruppen.find((l) => l.lerngruppe_id === v.lerngruppe_id);
+      if (!lg) return false;
+      return (
+        lg.direkt.some((k) => k.person_id === v.person_id && istFormalQualifiziert(k.rang)) ||
+        lg.ketten.some((m) => {
+          const w = m.wechsel.find((x) => x.lerngruppe_id === v.lerngruppe_id) ?? m.wechsel[0];
+          return w?.nach_person_id === v.person_id && istFormalQualifiziert(w.rang);
+        }) ||
+        lg.ausgeschlossen.some((a) => a.person_id === v.person_id)
+      );
+    };
+    if (!an && ergebnis) setVorgaben((alt) => alt.filter(formalQualifiziert));
   }
 
   const kuerzelVon = (id: string) => personen.find((p) => p.person_id === id)?.kuerzel ?? id;
@@ -328,7 +337,7 @@ export function AusfallClient({
             <div className={`${karte} space-y-3`}>
               <h2 className="text-sm font-semibold text-slate-900">
                 2. Betroffene Lerngruppen von {ergebnis.person.kuerzel} ({ergebnis.lerngruppen.length},{" "}
-                {stunden(ergebnis.betroffen_ch)} Std. je Woche eingerechnet)
+                {formatHours(ergebnis.betroffen_ch)} Std. je Woche eingerechnet)
               </h2>
               {ergebnis.lerngruppen.length === 0 ? (
                 <p className="text-slate-600">Im Zeitraum ist kein Unterricht eingetragen.</p>
@@ -376,7 +385,7 @@ export function AusfallClient({
                                   <span className="ml-1 text-slate-500">({lg.bezeichnung})</span>
                                 )}
                               </td>
-                              <td className="px-2 py-1.5 text-right font-mono">{stunden(lg.stunden_ch)}</td>
+                              <td className="px-2 py-1.5 text-right font-mono">{formatHours(lg.stunden_ch)}</td>
                               <td className="px-2 py-1.5">
                                 <button
                                   type="button"
@@ -447,7 +456,7 @@ export function AusfallClient({
                     {ergebnis.aufgaben.map((a) => (
                       <li key={`${a.bezeichnung}|${a.rolle}`}>
                         {a.bezeichnung} ({a.rolle}
-                        {a.anrechnung_ch > 0 ? `, ${stunden(a.anrechnung_ch)} Std. Anrechnung` : ""}):{" "}
+                        {a.anrechnung_ch > 0 ? `, ${formatHours(a.anrechnung_ch)} Std. Anrechnung` : ""}):{" "}
                         {a.weitere_traeger.length > 0 ? (
                           <span className="text-slate-600">auch {a.weitere_traeger.join(", ")}</span>
                         ) : (
@@ -556,12 +565,12 @@ export function AusfallClient({
                           return (
                             <tr key={m.schluessel} className={`align-top ${aktiv ? "bg-purple-50" : ""}`}>
                               <td className={`px-2 py-2 text-right font-mono ${m.offen_ch > 0 ? "text-red-900" : ""}`}>
-                                {stunden(m.offen_ch)}
+                                {formatHours(m.offen_ch)}
                               </td>
                               <td className="px-2 py-2 text-right font-mono">{m.zusatzwechsel}</td>
-                              <td className="px-2 py-2 text-right font-mono">{stunden(m.fachfremd_ch)}</td>
+                              <td className="px-2 py-2 text-right font-mono">{formatHours(m.fachfremd_ch)}</td>
                               <td className="px-2 py-2 text-right font-mono">
-                                {stunden(m.saldo_abweichung_ch, true)}
+                                {formatHours(m.saldo_abweichung_ch, true)}
                               </td>
                               <td className="px-2 py-2">
                                 <WechselListe m={m} lerngruppen={ergebnis.lerngruppen} />
@@ -602,9 +611,9 @@ export function AusfallClient({
                   {ergebnis.suche.abgebrochen
                     ? `Die Suche wurde nach ${ergebnis.suche.schritte.toLocaleString("de-DE")} Rechenschritten beendet. ${
                         ergebnis.suche.vollstaendig_bis >= 0
-                          ? `Bis ${ergebnis.suche.vollstaendig_bis} zusätzliche Wechsel ist die geringste Zahl offener Stunden sicher gefunden; darüber`
-                          : "Es"
-                      } kann es Möglichkeiten mit weniger offenen Stunden geben, die hier fehlen.`
+                          ? `Bis ${ergebnis.suche.vollstaendig_bis} zusätzliche Wechsel ist die geringste Zahl offener Stunden sicher gefunden; darüber kann es`
+                          : "Es kann"
+                      } Möglichkeiten mit weniger offenen Stunden geben, die hier fehlen.`
                     : `Vollständig gesucht (bis ${ergebnis.suche.max_zusatzwechsel} zusätzliche Wechsel): Weniger offene Stunden sind mit diesen Angaben nicht möglich.`}
                 </p>
                 <details>
@@ -623,13 +632,13 @@ export function AusfallClient({
                       auch, wenn dieser Unterricht abgegeben werden könnte. Andere Überschneidungen sind nicht bekannt.
                     </li>
                     <li>
-                      Niemand liegt nachher mehr als {stunden(ergebnis.obergrenze_ch)} Std. über dem eigenen Soll
+                      Niemand liegt nachher mehr als {formatHours(ergebnis.obergrenze_ch)} Std. über dem eigenen Soll
                       (Teilzeit, Ermäßigung und Anrechnung sind abgezogen). Im Vorbereitungsdienst gilt zusätzlich die
                       Grenze für selbstständigen Unterricht.
                     </li>
                     <li>
                       Abgegeben wird nur, wenn die Person sonst über der Grenze läge, und höchstens so viel, dass sie nicht
-                      weiter als {stunden(ergebnis.toleranz_ch)} Std. unter das Soll rutscht. Eine Kette hat höchstens
+                      weiter als {formatHours(ergebnis.toleranz_ch)} Std. unter das Soll rutscht. Eine Kette hat höchstens
                       drei Schritte.
                     </li>
                     <li>📌-Vorbelegungen werden nicht weitergegeben, Fächer mit Stand „entschieden“ nicht verändert.</li>
@@ -662,7 +671,11 @@ export function AusfallClient({
                             </th>
                           ))}
                           {folgen.halbjahre
-                            .filter((h) => !h.ganzes_halbjahr)
+                            .filter(
+                              (h) =>
+                                !h.ganzes_halbjahr ||
+                                folgen.abschnitte.filter((a) => a.halbjahr === h.halbjahr).length > 1,
+                            )
                             .map((h) => (
                               <th key={h.plan_id} className={`${th} text-right`}>
                                 Durchschnitt {h.halbjahr}
@@ -679,19 +692,23 @@ export function AusfallClient({
                             </td>
                             {folgen.abschnitte.map((a, i) => (
                               <td key={a.gilt_ab} className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                                {stunden(p.saldo_vorher_ch[i]!, true)} →{" "}
+                                {formatHours(p.saldo_vorher_ch[i]!, true)} →{" "}
                                 <strong className={p.faellt_aus ? "" : saldoFarbe(p.saldo_nachher_ch[i]!)}>
-                                  {stunden(p.saldo_nachher_ch[i]!, true)}
+                                  {formatHours(p.saldo_nachher_ch[i]!, true)}
                                 </strong>
                               </td>
                             ))}
                             {folgen.halbjahre
-                              .filter((h) => !h.ganzes_halbjahr)
+                              .filter(
+                                (h) =>
+                                  !h.ganzes_halbjahr ||
+                                  folgen.abschnitte.filter((a) => a.halbjahr === h.halbjahr).length > 1,
+                              )
                               .map((h) => {
                                 const u = h.uv_salden.find((x) => x.person_id === p.person_id)!;
                                 return (
                                   <td key={h.plan_id} className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                                    {stunden(u.vorher_ch, true)} → {stunden(u.durchschnitt_ch, true)}
+                                    {formatHours(u.durchschnitt_vorher_ch, true)} → {formatHours(u.durchschnitt_ch, true)}
                                   </td>
                                 );
                               })}
@@ -709,6 +726,14 @@ export function AusfallClient({
                       <h3 className="mb-1 font-semibold text-slate-700">Wechsel</h3>
                       <WechselListe m={folgen.moeglichkeit} lerngruppen={ergebnis.lerngruppen} />
                     </div>
+                    {folgen.entfallende_doppelbesetzungen.length > 0 && (
+                      <p>
+                        <strong>Entfallende Doppelbesetzung:</strong>{" "}
+                        {folgen.entfallende_doppelbesetzungen
+                          .map((d) => `${d.fach_kuerzel} ${d.klasse} (${formatHours(d.stunden_ch)} Std., entfällt)`)
+                          .join(", ")}
+                      </p>
+                    )}
                     <p>
                       <strong>Klassen und Kurse mit Wechsel oder Lücke ({folgen.klassen.length}):</strong>{" "}
                       {folgen.klassen.join(", ")}
@@ -717,7 +742,7 @@ export function AusfallClient({
                       <strong>Offen:</strong>{" "}
                       {folgen.offene.length === 0
                         ? "nichts"
-                        : `${folgen.offene.map((o) => `${o.fach_kuerzel} ${o.klasse}`).join(", ")} (${stunden(folgen.moeglichkeit.offen_ch)} Std.)${ergebnis.variante_moeglich ? ", in der Variante als unbesetzt geführt" : ""}`}
+                        : `${folgen.offene.map((o) => `${o.fach_kuerzel} ${o.klasse}`).join(", ")} (${formatHours(folgen.moeglichkeit.offen_ch)} Std.)${ergebnis.variante_moeglich ? ", in der Variante als unbesetzt geführt" : ""}`}
                     </p>
                     {folgen.halbjahre.map((h) => (
                       <div key={h.plan_id}>
@@ -772,9 +797,19 @@ export function AusfallClient({
                   <div className="space-y-3 border-t border-slate-100 pt-3">
                     {druckknopf(true)}
                     <p className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-blue-950">
-                      Der Planstand {ergebnis.halbjahr} hat den Status „{ergebnis.plan_art}“. Dort gelten die Angaben aus dem
-                      SVWS, eine Variante gibt es deshalb nicht. Die Umbesetzungsliste ist die Vorlage, um den Wechsel nach
-                      der Entscheidung im SVWS einzutragen.{" "}
+                      {ergebnis.plan_art === "Planung" ? (
+                        <>
+                          Für {ergebnis.halbjahr} lässt sich keine Variante anlegen, weil das gekoppelte Partner-Halbjahr
+                          nicht mehr im Status „Planung“ ist. Die Umbesetzungsliste dient als Vorlage, um den Wechsel nach der
+                          Entscheidung im Hauptplan oder im SVWS einzutragen.
+                        </>
+                      ) : (
+                        <>
+                          Der Planstand {ergebnis.halbjahr} hat den Status „{ergebnis.plan_art}“. Dort gelten die Angaben aus
+                          dem SVWS, eine Variante gibt es deshalb nicht. Die Umbesetzungsliste ist die Vorlage, um den Wechsel
+                          nach der Entscheidung im SVWS einzutragen.
+                        </>
+                      )}{" "}
                       {planungsLink && (
                         <Link
                           href={`${planungsLink.href}&person=${encodeURIComponent(person)}`}
