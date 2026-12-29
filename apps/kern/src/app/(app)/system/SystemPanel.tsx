@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { Statusmeldung } from "@/components/ui";
 import { AuswahlFeld, FARBE, KleineMeldung, Knopf, TextFeld } from "@/components/ui-formular";
+import { KEINE_VERBINDUNG } from "@/lib/api-client";
 import { anmeldeFehler, authClient } from "@/lib/auth-client";
 import { useAktion, useFormular } from "@/lib/formular";
 
@@ -108,30 +109,38 @@ export function SystemPanel({
   async function handleStartTotp(e: React.FormEvent) {
     e.preventDefault();
     setTotpMsg(null);
-    const res = await authClient.twoFactor.enable({ password });
-    if (res.error) {
-      setTotpMsg({ type: "err", text: anmeldeFehler(res.error, "Die Einrichtung konnte nicht gestartet werden.") });
-      return;
+    try {
+      const res = await authClient.twoFactor.enable({ password });
+      if (res.error) {
+        setTotpMsg({ type: "err", text: anmeldeFehler(res.error, "Die Einrichtung konnte nicht gestartet werden.") });
+        return;
+      }
+      if (res.data && "totpURI" in res.data) {
+        setTotpUri(res.data.totpURI ?? null);
+        setBackupCodes(res.data.backupCodes ?? []);
+      }
+      setPassword("");
+    } catch {
+      setTotpMsg({ type: "err", text: KEINE_VERBINDUNG });
     }
-    if (res.data && "totpURI" in res.data) {
-      setTotpUri(res.data.totpURI ?? null);
-      setBackupCodes(res.data.backupCodes ?? []);
-    }
-    setPassword("");
   }
 
   async function handleVerifyTotp(e: React.FormEvent) {
     e.preventDefault();
     setTotpMsg(null);
-    const res = await authClient.twoFactor.verifyTotp({ code: verifyCode.trim() });
-    if (res.error) {
-      setTotpMsg({ type: "err", text: anmeldeFehler(res.error, "Der Code konnte nicht geprüft werden.") });
-      return;
+    try {
+      const res = await authClient.twoFactor.verifyTotp({ code: verifyCode.trim() });
+      if (res.error) {
+        setTotpMsg({ type: "err", text: anmeldeFehler(res.error, "Der Code konnte nicht geprüft werden.") });
+        return;
+      }
+      setTwoFactorEnabled(true);
+      setTotpUri(null);
+      setVerifyCode("");
+      setTotpMsg({ type: "ok", text: "Die Zwei-Faktor-Anmeldung ist jetzt aktiv." });
+    } catch {
+      setTotpMsg({ type: "err", text: KEINE_VERBINDUNG });
     }
-    setTwoFactorEnabled(true);
-    setTotpUri(null);
-    setVerifyCode("");
-    setTotpMsg({ type: "ok", text: "Die Zwei-Faktor-Anmeldung ist jetzt aktiv." });
   }
 
   function handleToggleEinstellung({ feld, an, aus }: (typeof EINSTELLUNGEN)[number], next: boolean) {

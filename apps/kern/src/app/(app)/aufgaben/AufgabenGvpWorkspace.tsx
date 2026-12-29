@@ -322,16 +322,20 @@ export function AufgabenGvpWorkspace({
   const entferneEinsatz = (json: Antwort) => ({ aktion: "entferne_einsatz", einsatz_id: json.einsatz_id });
 
   /** Wechselt das Aufgabenblatt; nicht gespeicherte Formulareingaben nur nach Rückfrage. */
-  function waehleAufgabe(aufgabeId: string | null) {
-    if (!darfVerwerfen(formularOffen)) return false;
+  function waehleAufgabe(aufgabeId: string | null, ohneRueckfrage = false) {
+    if (!ohneRueckfrage && !darfVerwerfen(formularOffen)) return false;
     setSelectedId(aufgabeId);
-    setEditMode("none");
+    if (editMode !== "none") {
+      setEditMode("none");
+      setAfStart(NEUE_AUFGABE);
+      af.setze(NEUE_AUFGABE);
+    }
     setWechselEinsatzId(null);
     return true;
   }
 
-  function zeigeAufgabe(aufgabeId: string) {
-    if (!waehleAufgabe(aufgabeId)) return;
+  function zeigeAufgabe(aufgabeId: string, ohneRueckfrage = false) {
+    if (!waehleAufgabe(aufgabeId, ohneRueckfrage)) return;
     const inaktiv = ws.inaktive_aufgaben.some((a) => a.aufgabe_id === aufgabeId);
     setFilter(inaktiv ? "inaktiv" : "alle");
     setQuery("");
@@ -349,10 +353,10 @@ export function AufgabenGvpWorkspace({
     setWechselEinsatzId(null);
   }
 
-  // Treffer der Schnellsuche öffnen, auch wenn die Seite schon geladen ist
+  // Treffer der Schnellsuche oder URL-Wechsel öffnen, auch wenn die Seite schon geladen ist (Links prüft `vorLink`)
   const gesucht = useRef(initialAufgabeId);
   useEffect(() => {
-    if (initialAufgabeId && initialAufgabeId !== gesucht.current) zeigeAufgabe(initialAufgabeId);
+    if (initialAufgabeId && initialAufgabeId !== gesucht.current) zeigeAufgabe(initialAufgabeId, true);
     gesucht.current = initialAufgabeId;
   });
 
@@ -1118,8 +1122,7 @@ export function AufgabenGvpWorkspace({
                                         { aktion: "entferne_einsatz", einsatz_id: t.einsatz_id },
                                         `${t.kuerzel} als ${t.rolle} entfernt.`,
                                         selectedAufgabe.aufgabe_id,
-                                        // Eine Befristung ließe sich nicht wieder eintragen
-                                        () => (t.befristet_bis ? null : einsatzAuftrag(selectedAufgabe.aufgabe_id, t)),
+                                        () => einsatzAuftrag(selectedAufgabe.aufgabe_id, t),
                                       )
                                     }
                                     className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-800 hover:bg-red-50"
@@ -1859,7 +1862,7 @@ export function AufgabenGvpWorkspace({
         <GvpAusgabeUndFassungenPanel
           ws={ws}
           readOnly={readOnly}
-          onSelectAufgabe={zeigeAufgabe}
+          onSelectAufgabe={(id) => zeigeAufgabe(id)}
           onReload={() => reloadWorkspace()}
           busy={busy}
           sende={sende}

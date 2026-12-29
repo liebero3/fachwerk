@@ -31,17 +31,18 @@ function VorschauPerson({
   titel,
   person,
   rang,
+  onOeffnePerson,
 }: {
   titel: string;
   person: NonNullable<UmbesetzungsVorschauDaten["abgebende_person"]>;
   rang?: string;
+  onOeffnePerson: (personId: string) => void;
 }) {
-  const { oeffnePerson } = useUv();
   return (
     <div className="rounded border border-slate-200 bg-white p-2">
       <div className="text-[10px] text-slate-500">{titel}</div>
       <Knopf
-        onClick={() => oeffnePerson(person.person_id)}
+        onClick={() => onOeffnePerson(person.person_id)}
         className="font-mono font-semibold text-slate-900 hover:underline"
       >
         {person.kuerzel} ({person.name})
@@ -248,6 +249,11 @@ export function LerngruppenSchublade({
     if (ok) setTauschOffen(false);
   }
 
+  function wechsleZuPerson(personId: string) {
+    if (!darfVerwerfen(begruendungOffen)) return;
+    oeffnePerson(personId);
+  }
+
   return (
     <Schublade
       label={`Lerngruppe ${lg.bezeichnung}`}
@@ -302,7 +308,7 @@ export function LerngruppenSchublade({
         <>
           {rueckwegPerson && (
             <Knopf
-              onClick={() => oeffnePerson(rueckwegPerson.person_id)}
+              onClick={() => wechsleZuPerson(rueckwegPerson.person_id)}
               className="mb-1 text-xs font-medium text-blue-700 hover:underline"
             >
               ← Zurück zu {rueckwegPerson.kuerzel} ({rueckwegPerson.name})
@@ -397,13 +403,18 @@ export function LerngruppenSchublade({
           <div className="space-y-2">
             <div className="grid gap-2 sm:grid-cols-2">
               {vorschau.abgebende_person && (
-                <VorschauPerson titel="Abgebende Person" person={vorschau.abgebende_person} />
+                <VorschauPerson
+                  titel="Abgebende Person"
+                  person={vorschau.abgebende_person}
+                  onOeffnePerson={wechsleZuPerson}
+                />
               )}
               {vorschau.aufnehmende_person && (
                 <VorschauPerson
                   titel="Aufnehmende Person"
                   person={vorschau.aufnehmende_person}
                   rang={vorschau.aufnehmende_person.rang}
+                  onOeffnePerson={wechsleZuPerson}
                 />
               )}
             </div>
