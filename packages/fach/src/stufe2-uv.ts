@@ -1582,12 +1582,14 @@ export function berechneUvWorkspace(
     .map((vf) => {
       let lgCnt = 0;
       let zutCnt = 0;
-      try {
-        const parsed = JSON.parse(vf.abzug_json) as { lerngruppen?: unknown[]; zuteilungen?: unknown[] };
-        lgCnt = Array.isArray(parsed.lerngruppen) ? parsed.lerngruppen.length : 0;
-        zutCnt = Array.isArray(parsed.zuteilungen) ? parsed.zuteilungen.length : 0;
-      } catch {
-        // Fallback 0
+      if (typeof vf.abzug_json === "string" && vf.abzug_json.length > 0) {
+        try {
+          const parsed = JSON.parse(vf.abzug_json) as { lerngruppen?: unknown[]; zuteilungen?: unknown[] };
+          lgCnt = Array.isArray(parsed.lerngruppen) ? parsed.lerngruppen.length : 0;
+          zutCnt = Array.isArray(parsed.zuteilungen) ? parsed.zuteilungen.length : 0;
+        } catch {
+          // Fallback 0
+        }
       }
       return {
         fassung_id: vf.fassung_id,

@@ -144,7 +144,7 @@ describe("Übereinstimmung von Migrationen und Drizzle-Schema", () => {
       const abdruck = crypto.createHash("sha256").update(trigger.join("\n")).digest("hex").slice(0, 16);
       // Schlägt das fehl, hat sich eine Werteliste oder Zeitraumregel geändert. Bestehende Datenbanken bekommen
       // sie nur über eine neue Migration, die `setzeIntegritaetsTrigger` aufruft; danach Version und Abdruck nachziehen.
-      expect({ version: CURRENT_SCHEMA_VERSION, abdruck }).toEqual({ version: 7, abdruck: "98f771f7d8327e13" });
+      expect({ version: CURRENT_SCHEMA_VERSION, abdruck }).toEqual({ version: 8, abdruck: "df10ba78a249c118" });
     } finally {
       sqlite.close();
     }

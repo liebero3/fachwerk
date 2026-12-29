@@ -1,4 +1,4 @@
-import type { Centihours } from "@fachwerk/schema";
+import { normalisiereAnrechnungTopf, type Centihours } from "@fachwerk/schema";
 import { berechneAbgangsvorschau, berechneFachbilanz, berechneKollegiumListe, ermittleWirksameZuteilungen } from "./abfragen.ts";
 import {
   ermittleAktuellsteNachweise,
@@ -181,9 +181,10 @@ export function berechneKollegiumStufe3Daten(
           if (anrCh > 0) angerechnet += 1;
           else ohneAnrechnung += 1;
 
-          if (e.anrechnung_aus === "Anrechnungsstunden der Schule") anrSchule += anrCh;
-          else if (e.anrechnung_aus === "Leitungszeit") anrLeitung += anrCh;
-          else if (e.anrechnung_aus === "zweckgebunden" || e.anrechnung_aus === "zweckgebundene Zuweisung") anrZweck += anrCh;
+          const topf = normalisiereAnrechnungTopf(e.anrechnung_aus);
+          if (topf === "Anrechnungsstunden der Schule") anrSchule += anrCh;
+          else if (topf === "Leitungszeit") anrLeitung += anrCh;
+          else if (topf === "zweckgebunden") anrZweck += anrCh;
           else anrSonst += anrCh;
 
           return {

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import {
   aenderungsprotokoll,
   aufgabe,
@@ -9,6 +9,7 @@ import {
   einsatz,
   gvp_fassung,
   newId,
+  normalisiereAnrechnungTopf,
   person,
   planstand,
   qualifikation,
@@ -19,6 +20,7 @@ import {
   withImmediateTransaction,
   type Centihours,
   type FachwerkConnection,
+  type FachwerkDb,
 } from "@fachwerk/schema";
 import { ermittleWirksameZuteilungen } from "./abfragen.ts";
 import {
@@ -31,7 +33,7 @@ import {
   stichtagFuerPlan,
 } from "./stufe3-helfer.ts";
 import { addDaysIso, Fachfehler, istGueltigesIsoDatum } from "./validierung.ts";
-import type { AufgabeRec, BesetzungsvorgangRec, PlanAbzug } from "./types.ts";
+import type { AufgabeRec, BesetzungsvorgangRec, GvpFassungRec, PlanAbzug } from "./types.ts";
 
 export const GVP_BEREICHE = [
   "1.1 Schulleitung",
@@ -988,10 +990,59 @@ function bereinigeTextFuerStrukturAusgabe(
 /**
  * Berechnet die vollständigen Daten für den Arbeitsraum „4. Aufgaben & GVP“ (Stufe 3).
  */
+function holeDb(connOderDb: FachwerkConnection | FachwerkDb): FachwerkDb {
+  return "db" in connOderDb ? connOderDb.db : connOderDb;
+}
+
+/** Lädt das vollständige `abzug_json` einer einzelnen GVP-Fassung gezielt aus SQLite (ohne den Planabzug-Cache zu belasten). */
+export function ladeGvpFassungAbzug(
+  connOderDb: FachwerkConnection | FachwerkDb,
+  fassungId: string,
+): GvpFassungAbzug | null {
+  const row = holeDb(connOderDb)
+    .select({ abzug_json: gvp_fassung.abzug_json })
+    .from(gvp_fassung)
+    .where(eq(gvp_fassung.fassung_id, fassungId))
+    .all()[0];
+  if (!row) return null;
+  return JSON.parse(row.abzug_json) as GvpFassungAbzug;
+}
+
+/** Lädt die `abzug_json`-Snapshots mehrerer GVP-Fassungen gebündelt für den Vorfassungs-Vergleich direkt aus SQLite. */
+export function ladeGvpFassungAbzuege(
+  connOderDb: FachwerkConnection | FachwerkDb,
+  fassungIds: readonly string[],
+): Map<string, GvpFassungAbzug> {
+  const uniqueIds = [...new Set(fassungIds.filter(Boolean))];
+  const result = new Map<string, GvpFassungAbzug>();
+  if (uniqueIds.length === 0) return result;
+  const db = holeDb(connOderDb);
+  for (let i = 0; i < uniqueIds.length; i += 500) {
+    const chunk = uniqueIds.slice(i, i + 500);
+    const rows = db
+      .select({ fassung_id: gvp_fassung.fassung_id, abzug_json: gvp_fassung.abzug_json })
+      .from(gvp_fassung)
+      .where(inArray(gvp_fassung.fassung_id, chunk))
+      .all();
+    for (const r of rows) {
+      try {
+        result.set(r.fassung_id, JSON.parse(r.abzug_json) as GvpFassungAbzug);
+      } catch {
+        // Beschädigtes JSON überspringen, damit andere Fassungen lesbar bleiben
+      }
+    }
+  }
+  return result;
+}
+
 export function berechneAufgabenGvpWorkspace(
   abzug: PlanAbzug,
   zielPlanId: string,
   heuteIso = lokalesDatumDe(),
+  optionen?: {
+    conn?: FachwerkConnection | FachwerkDb;
+    gvpFassungAbzuege?: ReadonlyMap<string, GvpFassungAbzug>;
+  },
 ): AufgabenGvpWorkspaceDaten | null {
   const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
   if (!plan) return null;
@@ -1426,9 +1477,8 @@ export function berechneAufgabenGvpWorkspace(
   for (const tk of topfKeys) topfBuckets.set(tk, new Map());
 
   const normTopf = (t: string | null | undefined): string => {
-    const v = (t ?? "").trim();
-    if (v === "Anrechnungsstunden der Schule" || v === "Leitungszeit") return v;
-    if (v === "zweckgebunden" || v === "zweckgebundene Zuweisung") return "zweckgebunden";
+    const v = normalisiereAnrechnungTopf(t);
+    if (v === "Anrechnungsstunden der Schule" || v === "Leitungszeit" || v === "zweckgebunden") return v;
     return "Ohne Topf";
   };
 
@@ -1755,16 +1805,38 @@ export function berechneAufgabenGvpWorkspace(
         ) || a.fassung_id.localeCompare(b.fassung_id),
     );
 
+  // abzug_json erst dann gezielt per Batch laden, wenn >= 2 Fassungen für diesen Planstand existieren und eine Verbindung/Vorgabe übergeben wurde
+  let geladeneAbzuege: ReadonlyMap<string, GvpFassungAbzug> | null = optionen?.gvpFassungAbzuege ?? null;
+  if (!geladeneAbzuege && alleFassungen.length > 1 && optionen?.conn) {
+    const fehlendeIds = alleFassungen
+      .filter((f) => !(typeof f.abzug_json === "string" && f.abzug_json.length > 0))
+      .map((f) => f.fassung_id);
+    if (fehlendeIds.length > 0) {
+      geladeneAbzuege = ladeGvpFassungAbzuege(optionen.conn, fehlendeIds);
+    }
+  }
+
+  const leseFassungAbzug = (f: GvpFassungRec): GvpFassungAbzug | null => {
+    const vorab = geladeneAbzuege?.get(f.fassung_id);
+    if (vorab) return vorab;
+    if (typeof f.abzug_json === "string" && f.abzug_json.length > 0) {
+      try {
+        return JSON.parse(f.abzug_json) as GvpFassungAbzug;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+
   const fassungenMitDiff = alleFassungen
     .map((f, idx) => {
       let diff: GvpFassungDiffEintrag[] = [];
       if (idx > 0) {
-        try {
-          const prev = JSON.parse(alleFassungen[idx - 1]!.abzug_json) as GvpFassungAbzug;
-          const cur = JSON.parse(f.abzug_json) as GvpFassungAbzug;
+        const prev = leseFassungAbzug(alleFassungen[idx - 1]!);
+        const cur = leseFassungAbzug(f);
+        if (prev && cur) {
           diff = berechneGvpFassungsDiff(prev, cur);
-        } catch {
-          diff = [];
         }
       }
       return {
@@ -2080,6 +2152,8 @@ export function erzeugeGvpAusgabeDaten(
     fassungId?: string | null;
     anrechnungAnzeigen?: boolean;
     heuteIso?: string;
+    conn?: FachwerkConnection | FachwerkDb;
+    fassungAbzug?: GvpFassungAbzug;
   },
 ): GvpAusgabeDaten {
   const heuteIso = options?.heuteIso ?? lokalesDatumDe();
@@ -2098,7 +2172,21 @@ export function erzeugeGvpAusgabeDaten(
         "GVP_FASSUNG_FALSCHER_PLAN",
       );
     }
-    snapshot = JSON.parse(f.abzug_json) as GvpFassungAbzug;
+    let geladen: GvpFassungAbzug | null = options.fassungAbzug ?? null;
+    if (!geladen && typeof f.abzug_json === "string" && f.abzug_json.length > 0) {
+      geladen = JSON.parse(f.abzug_json) as GvpFassungAbzug;
+    }
+    if (!geladen && options.conn) {
+      geladen = ladeGvpFassungAbzug(options.conn, f.fassung_id);
+    }
+    if (!geladen) {
+      throw new Fachfehler(
+        `Abzugsdaten der GVP-Fassung ${f.fassung_id} sind nicht geladen (bitte Datenbankverbindung oder Fassungsabzug übergeben).`,
+        500,
+        "GVP_FASSUNG_ABZUG_FEHLT",
+      );
+    }
+    snapshot = geladen;
     // P1-6: In Ausgabe 1 („struktur“) keine Freitextfelder aus Nachweisen ausgeben
     nachweise =
       profil === "struktur"
@@ -2294,10 +2382,10 @@ export function erzeugeGvpAusgabeDaten(
       for (const t of a.traeger) {
         const anteil = t.anrechnung_anteil_ch ?? (t.wirksam_am_stichtag === false ? 0 : t.anrechnungsstunden_ch);
         if (anteil <= 0) continue;
-        const topf = t.anrechnung_aus ?? a.anrechnung_aus;
+        const topf = normalisiereAnrechnungTopf(t.anrechnung_aus ?? a.anrechnung_aus);
         if (topf === "Anrechnungsstunden der Schule") schule += anteil;
         else if (topf === "Leitungszeit") leitung += anteil;
-        else if (topf === "zweckgebunden" || topf === "zweckgebundene Zuweisung") zweck += anteil;
+        else if (topf === "zweckgebunden") zweck += anteil;
       }
     }
     toepfeZusammenfassung = {
@@ -2481,10 +2569,7 @@ export function erzeugeGvpCsv(ausgabe: GvpAusgabeDaten): string {
 // Schreibende Mutationen (alle mit BEGIN IMMEDIATE, Validierung & Protokoll)
 // ---------------------------------------------------------------------------
 
-const ERLAUBTE_ANRECHNUNG_TOEPFE = new Set<string>([
-  ...ANRECHNUNG_TOEPFE,
-  "zweckgebundene Zuweisung",
-]);
+const ERLAUBTE_ANRECHNUNG_TOEPFE = new Set<string>(ANRECHNUNG_TOEPFE);
 
 function pruefeKatalogWert(
   wert: string | null | undefined,
@@ -2770,6 +2855,7 @@ export function speichereAufgabe(
     }
 
     // Bedarf im gewählten Planstand anlegen/aktualisieren
+    const anrechnungAusNorm = input.anrechnung_aus?.trim() || null;
     const altBedarf = conn.db
       .select()
       .from(bedarf)
@@ -2782,7 +2868,7 @@ export function speichereAufgabe(
           soll_personen: input.soll_personen,
           soll_vertretung: input.soll_vertretung,
           anrechnung_vorgesehen_ch: anrCh,
-          anrechnung_aus: anrCh > 0 ? (input.anrechnung_aus ?? "Anrechnungsstunden der Schule") : input.anrechnung_aus,
+          anrechnung_aus: anrCh > 0 ? (anrechnungAusNorm ?? "Anrechnungsstunden der Schule") : anrechnungAusNorm,
           herkunft,
           version: altBedarf.version + 1,
           stand,
@@ -2799,7 +2885,7 @@ export function speichereAufgabe(
           soll_personen: input.soll_personen,
           soll_vertretung: input.soll_vertretung,
           anrechnung_vorgesehen_ch: anrCh,
-          anrechnung_aus: anrCh > 0 ? (input.anrechnung_aus ?? "Anrechnungsstunden der Schule") : input.anrechnung_aus,
+          anrechnung_aus: anrCh > 0 ? (anrechnungAusNorm ?? "Anrechnungsstunden der Schule") : anrechnungAusNorm,
           herkunft,
           sicherheit: "feststehend",
           zeilenart: "geplant",
@@ -3001,6 +3087,7 @@ export function speichereAufgabeEinsatz(
 
   const rolle = params.rolle.trim() || "Leitung";
   const detail = (params.detail ?? "").trim();
+  const anrechnungAusNorm = params.anrechnung_aus?.trim() || null;
   const anrCh = toCentihours(params.anrechnungsstunden_std);
   const jetzt = new Date().toISOString();
   const stand = lokalesDatumDe();
@@ -3077,7 +3164,7 @@ export function speichereAufgabeEinsatz(
           rolle,
           detail,
           anrechnungsstunden_ch: anrCh,
-          anrechnung_aus: anrCh > 0 ? (params.anrechnung_aus ?? "Anrechnungsstunden der Schule") : null,
+          anrechnung_aus: anrCh > 0 ? (anrechnungAusNorm ?? "Anrechnungsstunden der Schule") : null,
           beginnt_am: params.beginnt_am,
           endet_am: params.endet_am,
           stand,
@@ -3149,7 +3236,7 @@ export function speichereAufgabeEinsatz(
         unterrichtsstunden_ch: 0,
         doppelbesetzung_ch: 0,
         anrechnungsstunden_ch: anrCh,
-        anrechnung_aus: anrCh > 0 ? (params.anrechnung_aus ?? "Anrechnungsstunden der Schule") : null,
+        anrechnung_aus: anrCh > 0 ? (anrechnungAusNorm ?? "Anrechnungsstunden der Schule") : null,
         rolle,
         detail,
         beginnt_am: params.beginnt_am,
@@ -3851,7 +3938,7 @@ export function parseGvpTabellenText(rawText: string): GvpTabellenZeileGeparst[]
         anr = Number(rawAnr);
       }
     }
-    const topf = cols[5] || (anr > 0 ? "Anrechnungsstunden der Schule" : null);
+    const topf = normalisiereAnrechnungTopf(cols[5]) ?? (anr > 0 ? "Anrechnungsstunden der Schule" : null);
     const herkunft = cols[6] || "Organisation";
     const fundstelle = cols[7] || null;
 
@@ -4200,7 +4287,17 @@ export function aktualisiereGvpFassungNachweise(
   const jetzt = new Date().toISOString();
 
   return withImmediateTransaction(conn.sqlite, () => {
-    const alt = conn.db.select().from(gvp_fassung).where(eq(gvp_fassung.fassung_id, params.fassung_id)).all()[0];
+    const alt = conn.db
+      .select({
+        geprueft_am: gvp_fassung.geprueft_am,
+        benehmen_am: gvp_fassung.benehmen_am,
+        genehmigung_am: gvp_fassung.genehmigung_am,
+        aktenzeichen: gvp_fassung.aktenzeichen,
+        bemerkung: gvp_fassung.bemerkung,
+      })
+      .from(gvp_fassung)
+      .where(eq(gvp_fassung.fassung_id, params.fassung_id))
+      .all()[0];
     if (!alt) throw new Fachfehler(`GVP-Fassung nicht gefunden: ${params.fassung_id}`, 404);
 
     const neuAktenzeichen = params.aktenzeichen?.trim() || null;

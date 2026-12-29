@@ -24,12 +24,32 @@ import {
 } from "@fachwerk/portal-paket";
 import {
   ANRECHNUNG_TOEPFE,
+  berechneAufgabenGvpWorkspace,
+  berechneUvFassungsDiff,
+  berechneUvWorkspace,
+  berechneWeg1Uebergabeliste,
   EBENE_ENTSCHEIDUNG,
   EBENE_VORBELEGUNG,
   EBENE_VORSCHLAG,
+  erstelleGvpFassung,
+  erstelleUvFassung,
+  erzeugeGvpAusgabeDaten,
   HERKUNFT_ARTEN,
+  importiereMusterschuleJson,
+  ladeGvpFassungAbzuege,
+  ladeGvpFassungAbzug,
   ladePlanAbzugAusDb,
+  ladeUvFassungAbzug,
+  speichereAufgabe,
+  speichereUvEntscheidung,
+  vergleicheImportPaketMitUvPlan,
+  type PlanAbzug,
 } from "./index.ts";
+import type { ImportPaketV1 } from "@fachwerk/schema";
+
+const musterschuleRaw = JSON.parse(
+  fs.readFileSync(path.resolve(import.meta.dirname, "../../../musterschule/musterschule.json"), "utf-8"),
+) as Record<string, unknown>;
 
 let ordner: string;
 let conn: FachwerkConnection;
@@ -121,7 +141,259 @@ describe("Wertelisten", () => {
     expect(RueckmeldungStatusSchema.options).toEqual([...RUECKMELDUNG_STATUS_WERTE]);
     expect(RueckmeldungBezugTypSchema.options).toEqual([...RUECKMELDUNG_BEZUG_TYPEN]);
     expect([EBENE_VORSCHLAG, EBENE_VORBELEGUNG, EBENE_ENTSCHEIDUNG]).toEqual([...ZUTEILUNG_EBENEN]);
-    expect([...ANRECHNUNG_TOPF_WERTE]).toEqual(expect.arrayContaining([...ANRECHNUNG_TOEPFE]));
+    expect([...ANRECHNUNG_TOPF_WERTE]).toEqual([...ANRECHNUNG_TOEPFE]);
     expect([...BEDARF_HERKUNFT_WERTE]).toEqual(expect.arrayContaining([...HERKUNFT_ARTEN]));
+  });
+
+  it("normalisiert die Altschreibweise 'zweckgebundene Zuweisung' aus älteren Musterschul-JSONs beim Import auf 'zweckgebunden'", () => {
+    const altMusterschule = JSON.parse(JSON.stringify(musterschuleRaw)) as {
+      bedarf: Array<{ anrechnung_aus?: string | null }>;
+      einsatz: Array<{ anrechnung_aus?: string | null }>;
+    };
+    const bAlt = altMusterschule.bedarf.find((b) => b.anrechnung_aus === "zweckgebunden");
+    const eAlt = altMusterschule.einsatz.find((e) => e.anrechnung_aus === "zweckgebunden");
+    expect(bAlt).toBeDefined();
+    expect(eAlt).toBeDefined();
+    bAlt!.anrechnung_aus = "zweckgebundene Zuweisung";
+    eAlt!.anrechnung_aus = "zweckgebundene Zuweisung";
+
+    importiereMusterschuleJson(conn, altMusterschule);
+    const altBedarf = conn.sqlite
+      .prepare(`SELECT COUNT(*) FROM bedarf WHERE anrechnung_aus = 'zweckgebundene Zuweisung'`)
+      .pluck()
+      .get();
+    const altEinsatz = conn.sqlite
+      .prepare(`SELECT COUNT(*) FROM einsatz WHERE anrechnung_aus = 'zweckgebundene Zuweisung'`)
+      .pluck()
+      .get();
+    expect(altBedarf).toBe(0);
+    expect(altEinsatz).toBe(0);
+    expect(
+      conn.sqlite.prepare(`SELECT COUNT(*) FROM bedarf WHERE anrechnung_aus = 'zweckgebunden'`).pluck().get(),
+    ).toBeGreaterThan(0);
+    expect(
+      conn.sqlite.prepare(`SELECT COUNT(*) FROM einsatz WHERE anrechnung_aus = 'zweckgebunden'`).pluck().get(),
+    ).toBeGreaterThan(0);
+  });
+});
+
+describe("Gezieltes Nachladen von uv_fassung.abzug_json und gvp_fassung.abzug_json", () => {
+  it("lädt in ladePlanAbzugAusDb keine schweren abzug_json-Blobs und lädt UV-Diff, Weg-1-Delta, Rückkontrolle und GVP-Fassungen gezielt nach", () => {
+    importiereMusterschuleJson(conn, musterschuleRaw);
+
+    // 1. UV-Fassung anlegen und anschließend eine Zuteilung ändern
+    const uvFass = erstelleUvFassung(conn, {
+      plan_id: "2027/28-1",
+      bezeichnung: "Lazy-Basis UV",
+      backup_dir: "",
+      benutzer_kennung: "test@sl",
+    });
+    const uvWsVor = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-1", "2027-06-20")!;
+    const testLg = uvWsVor.lerngruppen.find((l) => l.ist_klassenverband && l.wirksam)!;
+    const neuLk = uvWsVor.lehrkraefte.find((lk) => lk.person_id !== testLg.wirksam!.person_id)!;
+    speichereUvEntscheidung(conn, {
+      plan_id: "2027/28-1",
+      lerngruppe_id: testLg.lerngruppe_id,
+      aktion: "setzen",
+      person_id: neuLk.person_id,
+      bemerkung: "Lazy-Test",
+      benutzer_kennung: "test@sl",
+    });
+
+    // 2. Zwei GVP-Fassungen anlegen (mit dazwischen neuer Aufgabe für den Vorfassungs-Diff)
+    const gvpF1 = erstelleGvpFassung(conn, ladePlanAbzugAusDb(conn.db), {
+      plan_id: "2026/27-1",
+      versionsnummer: "2026/27-lazy-v1",
+      benutzer_kennung: "test@sl",
+    });
+    const neuAufg = speichereAufgabe(conn, {
+      plan_id: "2026/27-1",
+      bezeichnung: "Sonderaufgabe Lazy-Diff",
+      art: "organisatorische Sonderaufgabe",
+      funktionsart: "dauerhaft übertragen",
+      gvp_bereich: "2 Schulspezifische Schwerpunkte",
+      gvp_sortierung: null,
+      aufgabenbeschreibung: "Prüfaufgabe für GVP-Fassungs-Diff",
+      uebergeordnete_aufgabe_id: null,
+      ziel_id: null,
+      fundstelle: null,
+      besetzung_durch: "Schulleitung",
+      aktiv: true,
+      herkunft: "Organisation",
+      soll_personen: 1,
+      soll_vertretung: 0,
+      anrechnung_vorgesehen_std: 0.5,
+      anrechnung_aus: "zweckgebunden",
+      benutzer_kennung: "test@sl",
+    });
+    const gvpF2 = erstelleGvpFassung(conn, ladePlanAbzugAusDb(conn.db), {
+      plan_id: "2026/27-1",
+      versionsnummer: "2026/27-lazy-v2",
+      benutzer_kennung: "test@sl",
+    });
+
+    // 3. SQL-Protokollierung: ladePlanAbzugAusDb darf abzug_json weder aus uv_fassung noch aus gvp_fassung abfragen!
+    const abgefragteSqls: string[] = [];
+    const origPrepare = conn.sqlite.prepare.bind(conn.sqlite);
+    conn.sqlite.prepare = ((sql: string) => {
+      abgefragteSqls.push(sql);
+      return origPrepare(sql);
+    }) as typeof conn.sqlite.prepare;
+
+    let abzug: PlanAbzug;
+    try {
+      abzug = ladePlanAbzugAusDb(conn.db);
+    } finally {
+      conn.sqlite.prepare = origPrepare;
+    }
+
+    expect(abgefragteSqls.some((s) => s.includes("abzug_json"))).toBe(false);
+    expect(abzug.uv_fassungen?.find((f) => f.fassung_id === uvFass.fassung_id)?.abzug_json).toBeNull();
+    expect(abzug.gvp_fassungen?.find((f) => f.fassung_id === gvpF1.fassung_id)?.abzug_json).toBeNull();
+    expect(abzug.gvp_fassungen?.find((f) => f.fassung_id === gvpF2.fassung_id)?.abzug_json).toBeNull();
+
+    // 4. Gezieltes Nachladen für UV-Fassung (Einzel-Loader, Diff, Weg-1-Delta & Rückkontrolle)
+    const uvSnap = ladeUvFassungAbzug(conn, uvFass.fassung_id);
+    expect(uvSnap).not.toBeNull();
+    expect(uvSnap!.lerngruppen.length).toBeGreaterThan(10);
+
+    expect(() => berechneUvFassungsDiff(abzug, "2027/28-1", uvFass.fassung_id)).toThrow(/nicht geladen/);
+    const uvDiff = berechneUvFassungsDiff(abzug, "2027/28-1", uvFass.fassung_id, undefined, { conn });
+    expect(uvDiff.aenderungen).toHaveLength(1);
+    expect(uvDiff.aenderungen[0]?.lerngruppe_id).toBe(testLg.lerngruppe_id);
+    expect(uvDiff.aenderungen[0]?.neu_person_kuerzel).toBe(neuLk.kuerzel);
+
+    const weg1Delta = berechneWeg1Uebergabeliste(abzug, "2027/28-1", {
+      seitFassungId: uvFass.fassung_id,
+      conn,
+    });
+    expect(weg1Delta.klassenverband.length + weg1Delta.kurse.length).toBe(1);
+
+    const rkPaket: ImportPaketV1 = {
+      format: "fachwerk-import.v1",
+      erzeugt_am: "2027-08-15T08:00:00.000Z",
+      extraktor_version: "0.1.0",
+      paket_sha256: "0".repeat(64),
+      schule: { schulnummer: "999001", schulform: "GY", bezeichnung: "Test", svws_revision: 70, is_tainted: false },
+      abschnitt: {
+        svws_abschnitt_id: 20,
+        schuljahr: "2027/28",
+        halbjahr: "2027/28-1",
+        gilt_ab: "2027-08-01",
+        gilt_bis: "2028-01-31",
+      },
+      profil: "klassisch",
+      faecher: [],
+      personen: [
+        {
+          svws_id: 1,
+          gu_id: null,
+          kuerzel: testLg.wirksam!.person_kuerzel,
+          name: "Alt",
+          vorname: "A",
+          person_typ: "LEHRKRAFT",
+          amt: null,
+          status: null,
+          eintritt_schule: null,
+          abgang_vollzogen: null,
+          abgang_grund: null,
+          sichtbar: true,
+        },
+      ],
+      kapazitaeten: [],
+      qualifikationen: [],
+      jahrgaenge: [],
+      klassenleitungen: [],
+      lerngruppen: [
+        {
+          svws_key: "KV_TEST_1",
+          fach_statistik_krz: testLg.fach_kuerzel,
+          fach_krz: testLg.fach_kuerzel,
+          stufe: "Sek I",
+          jahrgang: testLg.jahrgang,
+          bezeichnung: testLg.bezeichnung,
+          kursart: "Klassenverband",
+          wochenstunden_ch: testLg.wochenstunden_ch,
+          schuelerzahl: 25,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          svws_kurzbez: null,
+          klassen_kuerzel: testLg.klassen_kuerzel ?? testLg.bezeichnung,
+          zuteilungen: [
+            {
+              svws_lehrer_id: 1,
+              wochenstunden_ch: testLg.wochenstunden_ch,
+              deputat_stunden_ch: testLg.wochenstunden_ch,
+              doppelbesetzung: false,
+            },
+          ],
+        },
+      ],
+      anrechnungen: [],
+      funktionen: [],
+      summenprobe_quelle: {
+        unterricht_deputat_gesamt_ch: testLg.wochenstunden_ch,
+        anrechnung_gesamt_ohne_945_ch: 0,
+        je_lehrer_unterricht_ch: {},
+        je_lehrer_anrechnung_ch: {},
+      },
+      warnungen: [],
+    };
+    const rk = vergleicheImportPaketMitUvPlan(abzug, "2027/28-1", rkPaket);
+    expect(rk.eintraege.some((e) => e.status === "abweichende_lehrkraft")).toBe(true);
+
+    // 5. Gezieltes Nachladen für GVP-Fassungen (Einzel-Loader, Batch-Loader, Anzeige & Vorfassungs-Diff)
+    const gvpSnap1 = ladeGvpFassungAbzug(conn, gvpF1.fassung_id);
+    expect(gvpSnap1).not.toBeNull();
+    expect(gvpSnap1!.versionsnummer).toBe("2026/27-lazy-v1");
+    const gvpBatch = ladeGvpFassungAbzuege(conn, [gvpF1.fassung_id, gvpF2.fassung_id]);
+    expect(gvpBatch.size).toBe(2);
+
+    // Ohne conn (z. B. Lagebild) werden keine GVP-Fassungs-Blobs gelesen
+    const gvpWsOhneConn = berechneAufgabenGvpWorkspace(abzug, "2026/27-1", "2026-10-15")!;
+    expect(gvpWsOhneConn.fassungen).toHaveLength(2);
+    expect(gvpWsOhneConn.fassungen[0]!.diff_zur_vorfassung).toEqual([]);
+
+    // Mit conn wird der Vorfassungs-Diff gezielt per Batch nachgeladen
+    const gvpWsMitConn = berechneAufgabenGvpWorkspace(abzug, "2026/27-1", "2026-10-15", { conn })!;
+    expect(gvpWsMitConn.fassungen[0]!.versionsnummer).toBe("2026/27-lazy-v2");
+    expect(
+      gvpWsMitConn.fassungen[0]!.diff_zur_vorfassung.some((d) => d.aufgabe_id === neuAufg.aufgabe_id && d.art === "neu"),
+    ).toBe(true);
+
+    expect(() =>
+      erzeugeGvpAusgabeDaten(abzug, "2026/27-1", "vollfassung", { fassungId: gvpF1.fassung_id }),
+    ).toThrow(/nicht geladen/);
+    const gvpAusgabe1 = erzeugeGvpAusgabeDaten(abzug, "2026/27-1", "vollfassung", {
+      fassungId: gvpF1.fassung_id,
+      conn,
+    });
+    expect(gvpAusgabe1.bereiche.flatMap((b) => b.zeilen).some((z) => z.aufgabe_id === neuAufg.aufgabe_id)).toBe(false);
+
+    // 6. Reine Funktionen mit inline übergebenem abzug_json im Test-PlanAbzug funktionieren weiter ohne DB-Verbindung!
+    const gvpSnap2 = gvpBatch.get(gvpF2.fassung_id)!;
+    const inlineAbzug: PlanAbzug = {
+      ...abzug,
+      uv_fassungen: (abzug.uv_fassungen ?? []).map((f) =>
+        f.fassung_id === uvFass.fassung_id ? { ...f, abzug_json: JSON.stringify(uvSnap) } : f,
+      ),
+      gvp_fassungen: (abzug.gvp_fassungen ?? []).map((f) =>
+        f.fassung_id === gvpF1.fassung_id
+          ? { ...f, abzug_json: JSON.stringify(gvpSnap1) }
+          : f.fassung_id === gvpF2.fassung_id
+            ? { ...f, abzug_json: JSON.stringify(gvpSnap2) }
+            : f,
+      ),
+    };
+    expect(berechneUvFassungsDiff(inlineAbzug, "2027/28-1", uvFass.fassung_id).aenderungen).toHaveLength(1);
+    expect(
+      berechneAufgabenGvpWorkspace(inlineAbzug, "2026/27-1", "2026-10-15")!.fassungen[0]!.diff_zur_vorfassung.some(
+        (d) => d.aufgabe_id === neuAufg.aufgabe_id && d.art === "neu",
+      ),
+    ).toBe(true);
+    expect(
+      erzeugeGvpAusgabeDaten(inlineAbzug, "2026/27-1", "vollfassung", { fassungId: gvpF1.fassung_id }).versionsnummer,
+    ).toBe("2026/27-lazy-v1");
   });
 });

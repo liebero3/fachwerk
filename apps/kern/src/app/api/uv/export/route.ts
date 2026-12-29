@@ -33,6 +33,7 @@ export async function GET(req: Request) {
     const daten = berechneWeg1Uebergabeliste(abzug, ctx.planId, {
       seitFassungId: seitFassung,
       zuteilungenOverride: ctx.zuteilungenOverride,
+      conn,
     });
 
     if (format === "json") {

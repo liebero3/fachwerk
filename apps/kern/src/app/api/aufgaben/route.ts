@@ -157,7 +157,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ ok: true, workspace: null });
     }
     const heute = lokalesDatumDe();
-    const workspace = berechneAufgabenGvpWorkspace(abzug, planId, heute);
+    const workspace = berechneAufgabenGvpWorkspace(abzug, planId, heute, { conn });
     if (!workspace) {
       return NextResponse.json({ error: `Planstand nicht gefunden: ${planId}` }, { status: 404 });
     }

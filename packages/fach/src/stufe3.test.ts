@@ -199,7 +199,9 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
         backupDir,
       });
 
-      const wsDanach = berechneAufgabenGvpWorkspace(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-10-15")!;
+      const wsDanach = berechneAufgabenGvpWorkspace(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-10-15", {
+        conn,
+      })!;
       expect(wsDanach.fassungen).toHaveLength(2);
       const latest = wsDanach.fassungen[0]!;
       expect(latest.versionsnummer).toBe("2026/27-v2");
@@ -208,6 +210,7 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       // Gespeicherte Fassung 1 bleibt unveränderlich (enthält die neue Aufgabe NICHT!)
       const f1Ausgabe = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "vollfassung", {
         fassungId: f1.fassung_id,
+        conn,
       });
       expect(f1Ausgabe.nachweise?.aktenzeichen).toBe("43.1-GVP-2026");
       expect(
@@ -950,6 +953,7 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       // P1-6: Ausgabe 1 schwärzt Personennamen & Kürzel auch aus Freitexten und liefert keine Bemerkung/Aktenzeichen
       const strAusgabe = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "struktur", {
         fassungId: f1.fassung_id,
+        conn,
       });
       const strJson = JSON.stringify(strAusgabe);
       const strCsv = erzeugeGvpCsv(strAusgabe);
@@ -970,6 +974,7 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       // P1-8: CSV enthält Metadaten-Kopfzeilen, Vertraulichkeitshinweis und Spalte „Ausgabe“
       const vollAusgabe = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "vollfassung", {
         fassungId: f1.fassung_id,
+        conn,
       });
       const vollCsv = erzeugeGvpCsv(vollAusgabe);
       expect(vollCsv).toContain("# Vertraulichkeit;VERTRAULICH – NICHT ZUR VERÖFFENTLICHUNG");
@@ -1281,6 +1286,7 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       conn.sqlite.prepare(`DELETE FROM person WHERE person_id = ?`).run(pTest.person_id);
       const ausgabeArchiv = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "struktur", {
         fassungId: fArchiv.fassung_id,
+        conn,
       });
       const zeileArchiv = ausgabeArchiv.bereiche
         .flatMap((b) => b.zeilen)

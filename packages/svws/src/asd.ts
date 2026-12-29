@@ -339,9 +339,9 @@ export function mapEinsatzstatus(
 
 export function mapAnrechnungTopf(
   grundKrz: string,
-): "Anrechnungsstunden der Schule" | "Leitungszeit" | "zweckgebundene Zuweisung" {
+): "Anrechnungsstunden der Schule" | "Leitungszeit" | "zweckgebunden" {
   const g = grundKrz.trim();
   if (g === "900" || g === "905" || g === "915") return "Leitungszeit";
-  if (g === "940" || g === "960" || g === "605" || g === "610") return "zweckgebundene Zuweisung";
+  if (g === "940" || g === "960" || g === "605" || g === "610") return "zweckgebunden";
   return "Anrechnungsstunden der Schule";
 }

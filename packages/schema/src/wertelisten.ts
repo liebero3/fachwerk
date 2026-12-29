@@ -19,14 +19,26 @@ export const EINSATZSTATUS_WERTE = [
 ] as const;
 export const ABGANG_SICHERHEITEN = ["rechnerisch", "angekündigt", "feststehend"] as const;
 export const FUEHRENDE_QUELLEN = ["SVWS", "Werkzeug"] as const;
-/** Schreibweise in Entwurf, Importpaket und Musterschule. */
-export const IMPORT_ANRECHNUNG_TOEPFE = [
+/** Kanonische Anrechnungstöpfe in der Datenbank (`bedarf.anrechnung_aus`, `einsatz.anrechnung_aus`). */
+export const ANRECHNUNG_TOPF_WERTE = [
   "Anrechnungsstunden der Schule",
   "Leitungszeit",
+  "zweckgebunden",
+] as const;
+/** Zulässige Topf-Schreibweisen im Importpaket inkl. Altschreibweise `zweckgebundene Zuweisung` (wird beim Einlesen normalisiert). */
+export const IMPORT_ANRECHNUNG_TOEPFE = [
+  ...ANRECHNUNG_TOPF_WERTE,
   "zweckgebundene Zuweisung",
 ] as const;
-/** Der Aufgabenkatalog schreibt für den dritten Topf zusätzlich die Kurzform `zweckgebunden`. */
-export const ANRECHNUNG_TOPF_WERTE = [...IMPORT_ANRECHNUNG_TOEPFE, "zweckgebunden"] as const;
+
+/** Normalisiert bekannte Altschreibweisen (`zweckgebundene Zuweisung` -> `zweckgebunden`) am Dateneingang. */
+export function normalisiereAnrechnungTopf(wert: string | null | undefined): string | null {
+  if (wert === null || wert === undefined) return null;
+  const trimmed = wert.trim();
+  if (!trimmed) return null;
+  if (trimmed === "zweckgebundene Zuweisung") return "zweckgebunden";
+  return trimmed;
+}
 export const BEDARF_HERKUNFT_WERTE = [
   "Stundentafel",
   "Schulprogramm",
