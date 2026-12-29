@@ -26,7 +26,7 @@ import {
 } from "./abfragen.ts";
 import { ladePlanAbzugAusDb } from "./import-service.ts";
 import { protokolliere } from "./protokoll.ts";
-import { berechneAnrechnungJePersonMap, istFormaleQualifikation } from "./stufe3-helfer.ts";
+import { berechneAnrechnungJePersonMap, istFormaleQualifikation, lokalesDatumDe } from "./stufe3-helfer.ts";
 import {
   EBENE_ENTSCHEIDUNG,
   EBENE_VORBELEGUNG,
@@ -37,6 +37,7 @@ import {
   ebenePrio,
   ersteKapazitaetJePerson,
   felder,
+  giltImJahrespaar,
   giltLerngruppeImPlan,
   personName,
   rangAusQualifikationsart,
@@ -113,17 +114,25 @@ export function ermittleJahrespaar(abzug: PlanAbzug, planId: string): Jahrespaar
   };
 }
 
-/** IDs der Pläne des Jahrespaars im Status „Planung“ (R1: ein bereits gültiges Partner-Halbjahr bleibt außen vor). */
+/** True genau dann, wenn beide Halbjahre des Jahrespaars gemeinsam im Status „Planung“ sind. */
+function istGekoppeltesPlanungsPaar(paar: JahrespaarInfo): boolean {
+  return paar.partner !== null && paar.plan.art === "Planung" && paar.partner.art === "Planung";
+}
+
+/** IDs der gekoppelten Pläne: nur bei gemeinsamem Planungs-Jahrespaar beide Halbjahre, sonst strikt der aktive Planstand. */
 function planungsPlanIds(paar: JahrespaarInfo): string[] {
-  return [paar.plan.plan_id, ...(paar.partner?.art === "Planung" ? [paar.partner.plan_id] : [])];
+  return istGekoppeltesPlanungsPaar(paar) ? [paar.plan.plan_id, paar.partner!.plan_id] : [paar.plan.plan_id];
 }
 
 export function holeJahrespaarLerngruppen(abzug: PlanAbzug, paar: JahrespaarInfo): LerngruppeRec[] {
   // P0-1 & P1-1: Gekoppeltes Jahrespaar nur, solange beide Pläne gemeinsam in Planung sind.
-  const koppelMitPartner =
-    paar.partner !== null && paar.plan.art === "Planung" && paar.partner.art === "Planung";
+  // Bei gemischtem Status (z. B. 1. HJ gültig, 2. HJ Planung) oder Einzelplänen gelten strikt
+  // die im aktiven Halbjahr wirksamen Lerngruppen des eigenen Planstands.
+  const koppelMitPartner = istGekoppeltesPlanungsPaar(paar);
   return abzug.lerngruppen.filter(
-    (l) => l.plan_id === paar.plan.plan_id || (koppelMitPartner && l.plan_id === paar.partner!.plan_id),
+    (l) =>
+      (l.plan_id === paar.plan.plan_id || (koppelMitPartner && l.plan_id === paar.partner!.plan_id)) &&
+      (koppelMitPartner || giltLerngruppeImPlan(l, paar.plan)),
   );
 }
 
@@ -132,8 +141,8 @@ export function standardZeitraumFuerLerngruppe(
   paar: JahrespaarInfo,
 ): { gilt_ab: string; gilt_bis: string } {
   const zeitraum = ({ gilt_ab, gilt_bis }: PlanstandRec) => ({ gilt_ab, gilt_bis });
-  // P1-1: Wenn der Partner-Plan bereits gültig ist, bleibt der Standardzeitraum strikt im Planungs-Halbjahr.
-  if (paar.partner && paar.partner.art !== "Planung") return zeitraum(paar.plan);
+  // P1-1: Sobald das Jahrespaar nicht beidseitig in Planung ist, bleibt der Standardzeitraum strikt im aktiven Halbjahr.
+  if (!istGekoppeltesPlanungsPaar(paar)) return zeitraum(paar.plan);
   if (lg.gilt_in === "nur 1. HJ" && paar.hj1) return zeitraum(paar.hj1);
   if (lg.gilt_in === "nur 2. HJ" && paar.hj2) return zeitraum(paar.hj2);
   return { gilt_ab: paar.paar_ab, gilt_bis: paar.paar_bis };
@@ -967,10 +976,12 @@ export function berechneUvWorkspace(
     };
   };
 
-  // Zuteilungen je Lerngruppe (im Jahrespaar)
+  // Zuteilungen je Lerngruppe (im gekoppelten Planungs-Jahrespaar, sonst strikt im aktiven Halbjahr)
   const zutsByLg = new Map<string, ZuteilungRec[]>();
+  const zutAb = istGekoppeltesPlanungsPaar(paar) ? paar.paar_ab : paar.plan.gilt_ab;
+  const zutBis = istGekoppeltesPlanungsPaar(paar) ? paar.paar_bis : paar.plan.gilt_bis;
   for (const z of alleZuteilungen) {
-    if (z.gilt_ab <= paar.paar_bis && z.gilt_bis >= paar.paar_ab) anhaengen(zutsByLg, z.lerngruppe_id, z);
+    if (z.gilt_ab <= zutBis && z.gilt_bis >= zutAb) anhaengen(zutsByLg, z.lerngruppe_id, z);
   }
 
   const wirksamAktiv = ermittleWirksameZuteilungen(abzug, paar.plan.plan_id, alleZuteilungen);
@@ -1268,8 +1279,8 @@ export function berechneUvWorkspace(
     if (planBed > 0) return planBed;
     const pl = abzug.planstaende.find((x) => x.plan_id === pId);
     if (!pl) return 0;
-    return paarLgs
-      .filter((l) => giltLerngruppeImPlan(l, pl) && l.kooperation !== "Kurs an Partnerschule")
+    return abzug.lerngruppen
+      .filter((l) => giltImJahrespaar(l, pl, abzug.planstaende) && l.kooperation !== "Kurs an Partnerschule")
       .reduce((acc, l) => acc + l.wochenstunden_ch, 0);
   };
 
@@ -1379,9 +1390,10 @@ export function berechneUvWorkspace(
     }),
   };
 
-  // Optionaler Fachrahmen
+  // Optionaler Fachrahmen (bei gemischtem Status strikt nur der aktive Planstand)
+  const frPlIds = new Set(planungsPlanIds(paar));
   const fachrahmenListe = (abzug.fachrahmen ?? [])
-    .filter((fr) => fr.plan_id === paar.plan.plan_id || (paar.partner && fr.plan_id === paar.partner.plan_id))
+    .filter((fr) => frPlIds.has(fr.plan_id))
     .map((fr) => {
       const p = personById.get(fr.person_id);
       const f = fachById.get(fr.fach_id);
@@ -1578,7 +1590,9 @@ interface UvSchreibKontext {
 
 /** Führt eine UV-Schreibaktion in einer Transaktion auf einem Planstand im Status „Planung“ aus. */
 function inPlanung<T>(conn: FachwerkConnection, planId: string, aktion: (ctx: UvSchreibKontext) => T): T {
-  const jetzt = new Date().toISOString();
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const stand = lokalesDatumDe(now);
   return withImmediateTransaction(conn.sqlite, () => {
     const abzug = ladePlanAbzugAusDb(conn.db);
     const paar = ermittleJahrespaar(abzug, planId);
@@ -1591,22 +1605,37 @@ function inPlanung<T>(conn: FachwerkConnection, planId: string, aktion: (ctx: Uv
         400,
       );
     }
-    return aktion({ conn, abzug, paar, jetzt, stand: jetzt.slice(0, 10) });
+    return aktion({ conn, abzug, paar, jetzt, stand });
   });
 }
 
-function erhoehePaarVersion(conn: FachwerkConnection, paar: JahrespaarInfo, stand: string): void {
-  const ids = [paar.plan.plan_id, ...(paar.partner ? [paar.partner.plan_id] : [])];
-  for (const id of ids) {
+function pruefePlanstandVersion(paar: JahrespaarInfo, erwarteteVersion?: number): void {
+  if (erwarteteVersion === undefined) return;
+  const aktuell = paar.plan.version ?? 1;
+  if (aktuell !== erwarteteVersion) {
+    throw new Fachfehler(
+      `Planstand ${paar.plan.halbjahr} wurde zwischenzeitlich geändert (Version ${aktuell} statt erwartet ${erwarteteVersion}). Bitte neu laden.`,
+      409,
+      "VERSION_KONFLIKT",
+    );
+  }
+}
+
+function erhoehePaarVersion(conn: FachwerkConnection, paar: JahrespaarInfo, stand: string): number {
+  let neueVersion = (paar.plan.version ?? 1) + 1;
+  for (const id of planungsPlanIds(paar)) {
     const row = conn.db.select().from(planstand).where(eq(planstand.plan_id, id)).all()[0];
     if (row) {
+      const next = row.version + 1;
       conn.db
         .update(planstand)
-        .set({ version: row.version + 1, stand })
+        .set({ version: next, stand })
         .where(eq(planstand.plan_id, id))
         .run();
+      if (id === paar.plan.plan_id) neueVersion = next;
     }
   }
+  return neueVersion;
 }
 
 function assertFachNichtGesperrt(abzug: PlanAbzug, paar: JahrespaarInfo, fachId: string): void {
@@ -1857,8 +1886,9 @@ export function erstellePlanungsJahrespaar(
   const hj2Id = `${params.ziel_schuljahr}-2`;
   const hj1 = { pid: hj1Id, ab: `${startJahr}-08-01`, bis: `${startJahr + 1}-01-31` };
   const hj2 = { pid: hj2Id, ab: `${startJahr + 1}-02-01`, bis: `${startJahr + 1}-07-31` };
-  const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const stand = lokalesDatumDe(now);
   const ausVorlage = { zeilenart: "geplant", erfasst_quelle: "Planungs-Vorlage", stand } as const;
   return withImmediateTransaction(conn.sqlite, () => {
     const abzug = ladePlanAbzugAusDb(conn.db);
@@ -2536,9 +2566,11 @@ export function speichereFachrahmen(
     stunden_soll_ch: Centihours;
     toleranz_ch: Centihours;
     benutzer_kennung: string;
+    erwartete_version?: number;
   },
-): void {
-  inPlanung(conn, params.plan_id, ({ abzug, paar, jetzt, stand }) => {
+): { version: number } {
+  return inPlanung(conn, params.plan_id, ({ abzug, paar, jetzt, stand }) => {
+    pruefePlanstandVersion(paar, params.erwartete_version);
     if (!abzug.personen.some((p) => p.person_id === params.person_id)) {
       throw new Fachfehler("Person nicht gefunden.", 404);
     }
@@ -2562,6 +2594,7 @@ export function speichereFachrahmen(
         set: { stunden_soll_ch: params.stunden_soll_ch, toleranz_ch: params.toleranz_ch, stand },
       })
       .run();
+    const version = erhoehePaarVersion(conn, paar, stand);
     protokolliere(conn, {
       zeitpunkt: jetzt,
       benutzer_kennung: params.benutzer_kennung,
@@ -2570,25 +2603,35 @@ export function speichereFachrahmen(
       aktion: "fachrahmen_gespeichert",
       neu: params,
     });
+    return { version };
   });
 }
 
 export function entferneFachrahmen(
   conn: FachwerkConnection,
-  params: { plan_id: string; person_id: string; fach_id: string; stufe: string; benutzer_kennung?: string },
-): void {
-  inPlanung(conn, params.plan_id, ({ paar, jetzt }) => {
+  params: {
+    plan_id: string;
+    person_id: string;
+    fach_id: string;
+    stufe: string;
+    benutzer_kennung?: string;
+    erwartete_version?: number;
+  },
+): { version: number } {
+  return inPlanung(conn, params.plan_id, ({ paar, jetzt, stand }) => {
+    pruefePlanstandVersion(paar, params.erwartete_version);
     conn.db
       .delete(fachrahmen)
       .where(
         and(
-          eq(fachrahmen.plan_id, paar.plan.plan_id),
+          inArray(fachrahmen.plan_id, planungsPlanIds(paar)),
           eq(fachrahmen.person_id, params.person_id),
           eq(fachrahmen.fach_id, params.fach_id),
           eq(fachrahmen.stufe, params.stufe),
         ),
       )
       .run();
+    const version = erhoehePaarVersion(conn, paar, stand);
     // P2-17: Entfernen des Fachrahmens sauber im Änderungsprotokoll festhalten
     protokolliere(conn, {
       zeitpunkt: jetzt,
@@ -2598,6 +2641,7 @@ export function entferneFachrahmen(
       aktion: "fachrahmen_entfernt",
       alt: params,
     });
+    return { version };
   });
 }
 

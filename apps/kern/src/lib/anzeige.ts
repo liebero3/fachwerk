@@ -1,3 +1,4 @@
+import { lokalesDatumDe } from "@fachwerk/portal-paket/client";
 import { formatHours } from "@fachwerk/schema/client";
 
 /** „Name, Vorname“; ohne Vornamen nur der Name. */
@@ -52,4 +53,4 @@ export const FACHSTATUS: Record<string, string> = {
 };
 
 /** Heutiger Tag in deutscher Zeit als „JJJJ-MM-TT“, auf Server und Browser gleich. */
-export const heuteDe = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" });
+export const heuteDe = () => lokalesDatumDe();

@@ -97,8 +97,14 @@ export default async function VariantenPage({
     }
   }
 
+  const partnerPlan = plan.partner_plan_id
+    ? abzug.planstaende.find((p) => p.plan_id === plan.partner_plan_id && p.art !== "Variante")
+    : null;
+  const koppelMitPartner = plan.art === "Planung" && partnerPlan?.art === "Planung";
+  const aktivePlanIds = koppelMitPartner ? [plan.plan_id, partnerPlan!.plan_id] : [plan.plan_id];
+
   const lerngruppen = abzug.lerngruppen
-    .filter((l) => [plan.plan_id, plan.partner_plan_id].includes(l.plan_id) && l.wochenstunden_ch > 0)
+    .filter((l) => aktivePlanIds.includes(l.plan_id) && l.wochenstunden_ch > 0)
     .map((l) => {
       const aufg = aufgById.get(l.aufgabe_id);
       const f = aufg?.fach_id ? fachById.get(aufg.fach_id) : undefined;

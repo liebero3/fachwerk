@@ -14,6 +14,7 @@ import {
   hashKopplungscodeAsync,
   isoDateSchema,
   istSelbstauskunftQualifikationArt,
+  lokalesDatumDe,
   MAX_RUECK_OIDC_KOPPLUNGEN,
   MAX_RUECK_QUALIFIKATIONEN,
   MAX_RUECK_RUECKMELDUNGEN,
@@ -44,10 +45,7 @@ import {
 } from "@fachwerk/portal-paket";
 import { withPortalTransaction } from "./db";
 
-/** N-8: Einheitliches Tagesdatum in deutscher Schulzeitzone (Europe/Berlin) statt UTC. */
-export function lokalesDatumDe(date = new Date()): string {
-  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" }).format(date);
-}
+export { lokalesDatumDe };
 
 /** Obergrenzen je Person für offene, noch nicht quittierte Mutationen (N-2). */
 const OFFENE_GRENZEN = {

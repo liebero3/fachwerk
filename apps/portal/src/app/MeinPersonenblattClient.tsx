@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import type { WunschRichtung, WunschSichtbarkeit } from "@fachwerk/portal-paket";
+import { lokalesDatumDe, type WunschRichtung, type WunschSichtbarkeit } from "@fachwerk/portal-paket/client";
 import type { DemoPerson, MeinPersonenblattAnsicht } from "@/lib/portal-store";
 import { Meldung, PersonenOptionen, sendeJson, useAktion, vollerName } from "./portal-bausteine";
 
@@ -203,7 +203,7 @@ export function MeinPersonenblattClient({
 
   async function handleSaveWunsch(e: React.FormEvent) {
     e.preventDefault();
-    const heute = new Date().toISOString().slice(0, 10);
+    const heute = lokalesDatumDe();
     const zielId = (typ: ZielTyp) => (wunsch.zielTyp === typ ? wunsch.zielId : null);
     const ok = await postMe(
       {

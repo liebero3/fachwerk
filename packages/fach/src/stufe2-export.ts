@@ -20,6 +20,7 @@ import {
   holeJahrespaarLerngruppen,
   istKlassenverbandKursart,
 } from "./stufe2-uv.ts";
+import { lokalesDatumDe } from "./stufe3-helfer.ts";
 import { anhaengen, felder, legeVorabBackupAn, personName } from "./uv-helfer.ts";
 import { Fachfehler, kanonischerJahrgang } from "./validierung.ts";
 import type { EinsatzRec, LerngruppeRec, PlanAbzug, QualifikationsRang, ZuteilungRec } from "./types.ts";
@@ -89,7 +90,12 @@ export function erstelleUvSnapshot(
   erstelltAm: string,
   zuteilungenOverride?: ZuteilungRec[],
 ): UvFassungSnapshot {
-  const ws = berechneUvWorkspace(abzug, planId, erstelltAm.slice(0, 10), { zuteilungenOverride });
+  const erstelltDatum = /^\d{4}-\d{2}-\d{2}$/.test(erstelltAm)
+    ? erstelltAm
+    : !Number.isNaN(Date.parse(erstelltAm))
+      ? lokalesDatumDe(new Date(erstelltAm))
+      : erstelltAm.slice(0, 10);
+  const ws = berechneUvWorkspace(abzug, planId, erstelltDatum, { zuteilungenOverride });
   if (!ws) throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
 
   const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
@@ -391,7 +397,7 @@ export function berechneFachschaftsVorlageDaten(
     abgang_hinweis: string | null;
   }>;
 } {
-  const ws = berechneUvWorkspace(abzug, planId, new Date().toISOString().slice(0, 10));
+  const ws = berechneUvWorkspace(abzug, planId, lokalesDatumDe());
   if (!ws) throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
   const f = abzug.faecher.find((x) => x.fach_id === fachId);
   if (!f) throw new Fachfehler(`Fach nicht gefunden: ${fachId}`, 404);
@@ -492,8 +498,9 @@ export function berechneWeg1Uebergabeliste(
   planId: string,
   optionen?: { seitFassungId?: string | null; zuteilungenOverride?: ZuteilungRec[] },
 ): UebergabelisteDaten {
-  const jetzt = new Date().toISOString();
-  const ws = berechneUvWorkspace(abzug, planId, jetzt.slice(0, 10), {
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const ws = berechneUvWorkspace(abzug, planId, lokalesDatumDe(now), {
     zuteilungenOverride: optionen?.zuteilungenOverride,
   });
   if (!ws) throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);

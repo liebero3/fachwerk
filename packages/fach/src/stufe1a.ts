@@ -16,7 +16,12 @@ import {
   pruefeUnterrichtsQualifikation,
 } from "./abfragen.ts";
 import { protokolliere } from "./protokoll.ts";
-import { ermittleAktuellsteNachweise, hatEinsatzNachfolge, istFormaleQualifikation } from "./stufe3-helfer.ts";
+import {
+  ermittleAktuellsteNachweise,
+  hatEinsatzNachfolge,
+  istFormaleQualifikation,
+  lokalesDatumDe,
+} from "./stufe3-helfer.ts";
 import {
   addiere,
   felder,
@@ -96,7 +101,7 @@ export function leiteStundentafelAusIstAb(
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
 
   const relevanteLgs = abzug.lerngruppen.filter((l) => {
-    if (!gehoertZumJahrespaar(l, plan) || l.wochenstunden_ch <= 0) return false;
+    if (!gehoertZumJahrespaar(l, plan, abzug.planstaende) || l.wochenstunden_ch <= 0) return false;
     const aufg = aufgabeById.get(l.aufgabe_id);
     if (!aufg || aufg.art !== "Unterricht" || !aufg.fach_id) return false;
     if (aufg.stufe !== "Sek I" && !istSek1Jahrgang(l.jahrgang)) return false;
@@ -180,6 +185,7 @@ export function leiteStundentafelAusIstAb(
  */
 function berechneSollAnteile(
   pl: PlanstandRec,
+  planstaende: readonly PlanstandRec[],
   aufgabeIds: Iterable<string>,
   stundentafeln: StundentafelRec[],
   lerngruppen: LerngruppeRec[],
@@ -197,7 +203,7 @@ function berechneSollAnteile(
   const restJeAufgabe = new Map<string, Centihours>();
   for (const lg of lerngruppen) {
     if (lg.wochenstunden_ch <= 0 || lg.kooperation === "Kurs an Partnerschule") continue;
-    if (!gehoertZumJahrespaar(lg, pl) || !giltImHalbjahr(lg, istHj2)) continue;
+    if (!gehoertZumJahrespaar(lg, pl, planstaende) || !giltImHalbjahr(lg, istHj2)) continue;
     if (!istKlassenverbandKursart(lg.kursart)) addiere(restJeAufgabe, lg.aufgabe_id, lg.wochenstunden_ch);
   }
   return [...aufgabeIds].map((aufgabe_id) => ({
@@ -264,7 +270,7 @@ export function berechneStundentafelBedarfsVorschau(
 
   const out: StundentafelBedarfsVorschauZeile[] = [];
   for (const pl of zielPlaene) {
-    const anteile = berechneSollAnteile(pl, betroffeneAufgaben, simSt, abzug.lerngruppen, (planId) =>
+    const anteile = berechneSollAnteile(pl, abzug.planstaende, betroffeneAufgaben, simSt, abzug.lerngruppen, (planId) =>
       abzug.jahrgangsgerueste.filter((g) => g.plan_id === planId),
     );
     for (const { aufgabe_id: aufgabeId, stAnteilCh, restAnteilCh } of anteile) {
@@ -315,8 +321,9 @@ export function speichereStundentafelUndBedarf(
     throw new Fachfehler(`Ungültiges Datum „gueltig_ab“: ${params.gueltig_ab}`, 400);
   }
 
-  const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const stand = lokalesDatumDe(now);
   let bedarfeAktualisiert = 0;
 
   withImmediateTransaction(conn.sqlite, () => {
@@ -382,7 +389,7 @@ export function speichereStundentafelUndBedarf(
       const aufgabenBetroffen = new Set(params.eintraege.map((e) => e.aufgabe_id));
 
       for (const pl of zielPlaene) {
-        const anteile = berechneSollAnteile(pl, aufgabenBetroffen, alleSt, alleLgs, (planId) =>
+        const anteile = berechneSollAnteile(pl, zielPlaene, aufgabenBetroffen, alleSt, alleLgs, (planId) =>
           conn.db.select().from(jahrgangsgeruest).where(eq(jahrgangsgeruest.plan_id, planId)).all(),
         );
         for (const { aufgabe_id: aufgabeId, stAnteilCh, restAnteilCh } of anteile) {
@@ -474,7 +481,7 @@ function berechneKennzahlen(kollegium: KollegiumZeile[], fachbilanz: FachbilanzZ
 export function berechneLagebild(
   abzug: PlanAbzug,
   zielPlanId: string | null,
-  heuteIso = new Date().toISOString().slice(0, 10),
+  heuteIso = lokalesDatumDe(),
   zuteilungenOverride?: ZuteilungRec[],
   aktiveVarianteId?: string | null,
 ): LagebildDaten {
@@ -739,7 +746,7 @@ export function berechnePersonenblatt(
   abzug: PlanAbzug,
   zielPlanId: string,
   personId: string,
-  heuteIso = new Date().toISOString().slice(0, 10),
+  heuteIso = lokalesDatumDe(),
   zuteilungenOverride?: ZuteilungRec[],
 ): PersonenblattDaten | null {
   const p = abzug.personen.find((x) => x.person_id === personId);
@@ -770,7 +777,7 @@ export function berechnePersonenblatt(
     if (z.person_id !== personId) continue;
     if (z.gilt_ab > plan.gilt_bis || z.gilt_bis < plan.gilt_ab) continue;
     const lg = lgById.get(z.lerngruppe_id);
-    if (!lg || !giltImJahrespaar(lg, plan)) continue;
+    if (!lg || !giltImJahrespaar(lg, plan, abzug.planstaende)) continue;
     const aufg = aufgabeById.get(lg.aufgabe_id);
     if (!aufg) continue;
     const f = aufg.fach_id ? fachById.get(aufg.fach_id) : undefined;
@@ -985,8 +992,9 @@ export function aktualisierePersonPlanungsdaten(
     throw new Fachfehler("Bei eingetragenem Abgangsdatum muss eine Abgangssicherheit gewählt werden.", 400);
   }
 
-  const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const stand = lokalesDatumDe(now);
 
   return withImmediateTransaction(conn.sqlite, () => {
     const alt = conn.db.select().from(person).where(eq(person.person_id, params.person_id)).all()[0];

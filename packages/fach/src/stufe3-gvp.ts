@@ -2816,13 +2816,13 @@ export function speichereSchulprogrammziel(
     throw new Fachfehler("Beschlussdatum darf nicht nach dem Laufzeitende liegen.", 400);
   }
 
-  return schreibe(conn, params.benutzer_kennung, ({ jetzt, protokoll }) => {
+  return schreibe(conn, params.benutzer_kennung, ({ stand, protokoll }) => {
     const zid = params.ziel_id?.trim() || newId("Z_SP");
     const felder = {
       bezeichnung,
       beschlossen_am: params.beschlossen_am,
       gueltig_bis: params.gueltig_bis,
-      stand: jetzt.slice(0, 10),
+      stand,
     };
     const alt = conn.db.select().from(schulprogrammziel).where(eq(schulprogrammziel.ziel_id, zid)).all()[0];
     if (alt) {
@@ -2859,12 +2859,12 @@ export function aktualisierePlanAnrechnungstoepfe(
     leitungszeit_ch: toCentihours(params.leitungszeit_std),
   };
 
-  return schreibe(conn, params.benutzer_kennung, ({ jetzt, protokoll }) => {
+  return schreibe(conn, params.benutzer_kennung, ({ stand, protokoll }) => {
     const plan = ladeBearbeitbarenPlan(conn, params.plan_id, "Anrechnungstöpfe ändern");
 
     conn.db
       .update(planstand)
-      .set({ ...toepfe, stand: jetzt.slice(0, 10) })
+      .set({ ...toepfe, stand })
       .where(eq(planstand.plan_id, params.plan_id))
       .run();
     const alt = waehle(plan, ["anrechnungskontingent_ch", "leitungszeit_ch"]);

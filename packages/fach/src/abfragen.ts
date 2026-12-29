@@ -8,7 +8,6 @@ import {
   ersteKapazitaetJePerson,
   felder,
   giltImJahrespaar,
-  giltLerngruppeImPlan,
   rangAusQualifikationsart,
   rangPrio,
   schneideIntervallAus,
@@ -65,18 +64,7 @@ export function ermittleWirksameZuteilungen(
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const zuteilungen = zuteilungenOverride ?? abzug.zuteilungen;
 
-  const partner = plan.partner_plan_id
-    ? (abzug.planstaende.find((p) => p.plan_id === plan.partner_plan_id) ?? null)
-    : null;
-  // Gekoppeltes Jahrespaar gilt ausschließlich, solange beide Pläne gemeinsam in Planung sind.
-  // Gültige Pläne führen ihren eigenen vollständigen SVWS-Bestand ohne Fremd-Lerngruppen vom Partner.
-  const koppelMitPartner = partner !== null && plan.art === "Planung" && partner.art === "Planung";
-
-  const relevanteLgs = abzug.lerngruppen.filter(
-    (l) =>
-      (l.plan_id === plan.plan_id || (koppelMitPartner && l.plan_id === partner!.plan_id)) &&
-      giltLerngruppeImPlan(l, plan),
-  );
+  const relevanteLgs = abzug.lerngruppen.filter((l) => giltImJahrespaar(l, plan, abzug.planstaende));
 
   const zByLg = new Map<string, ZuteilungRec[]>();
   for (const z of zuteilungen) {
@@ -509,7 +497,7 @@ export function pruefeUvAbgleich(
   const salden: SaldenMap = new Map();
   if (!plan) return { konflikte, salden };
 
-  const relevanteLgs = abzug.lerngruppen.filter((l) => giltImJahrespaar(l, plan));
+  const relevanteLgs = abzug.lerngruppen.filter((l) => giltImJahrespaar(l, plan, abzug.planstaende));
 
   const wirksam = ermittleWirksameZuteilungen(abzug, zielPlanId, optionen?.zuteilungenOverride);
   const sollMap = berechneUnterrichtssollMap(abzug, zielPlanId);
@@ -661,7 +649,7 @@ export function berechneKollegiumListe(
   const alleZuteilungen = zuteilungenOverride ?? abzug.zuteilungen;
 
   const relevanteLgIds = new Set(
-    plan ? abzug.lerngruppen.filter((l) => giltImJahrespaar(l, plan)).map((l) => l.lerngruppe_id) : [],
+    plan ? abzug.lerngruppen.filter((l) => giltImJahrespaar(l, plan, abzug.planstaende)).map((l) => l.lerngruppe_id) : [],
   );
 
   // N-3 / N-4: Einheitliche zeitanteilige Halbjahres-Anrechnung aktiver Aufgaben (keine Doppelzählung, keine inaktiven Aufgaben)

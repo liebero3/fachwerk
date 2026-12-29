@@ -8,6 +8,7 @@ import {
   holeJahrespaarLerngruppen,
   type UvLerngruppeZeile,
 } from "./stufe2-uv.ts";
+import { lokalesDatumDe } from "./stufe3-helfer.ts";
 import { personName } from "./uv-helfer.ts";
 import { Fachfehler } from "./validierung.ts";
 import type { PlanAbzug } from "./types.ts";
@@ -540,7 +541,7 @@ export async function pruefeFachschaftsExcel(
   const f = abzug.faecher.find((x) => x.fach_id === metaFachId);
   if (!f) throw new Fachfehler(`Fach aus Excel-Metadaten nicht gefunden: ${metaFachId}`, 404);
 
-  const ws = berechneUvWorkspace(abzug, paar.plan.plan_id, new Date().toISOString().slice(0, 10));
+  const ws = berechneUvWorkspace(abzug, paar.plan.plan_id, lokalesDatumDe());
   if (!ws) throw new Fachfehler("UV-Workspace konnte nicht geladen werden.", 500);
 
   const paarLgIds = new Set(holeJahrespaarLerngruppen(abzug, paar).map((l) => l.lerngruppe_id));
