@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { VEREINBARUNG_STATUS_WERTE } from "@fachwerk/schema";
 import {
   listeVereinbarungenFuerPerson,
   loescheVereinbarung,
@@ -20,7 +21,7 @@ const saveSchema = z
     ziel: z.string().min(1).max(1000),
     unterstuetzung: z.string().min(1).max(120),
     termin: z.string().max(10).nullable(),
-    status: z.enum(["offen", "erreicht", "beendet"]).default("offen"),
+    status: z.enum(VEREINBARUNG_STATUS_WERTE).default("offen"),
     gespraech_am: z.string().min(10).max(10),
     ruecksprache_bis: z.string().max(10).nullable(),
     expected_version: z.number().int().min(1).optional(),

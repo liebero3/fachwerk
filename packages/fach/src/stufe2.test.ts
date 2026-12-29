@@ -1452,13 +1452,13 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
       conn.sqlite
         .prepare(
           `INSERT INTO zuteilung (lerngruppe_id, person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, doppelbesetzung, zeilenart, erfasst_quelle, stand)
-           VALUES (?, ?, 'SVWS-Ist', '2026-08-01', '2027-01-31', 200, 200, 0, 'importiert', 'SVWS', '2026-09-01')`,
+           VALUES (?, ?, 'Entscheidung der Schulleitung', '2026-08-01', '2027-01-31', 200, 200, 0, 'importiert', 'SVWS', '2026-09-01')`,
         )
         .run(lgZ2Id1, pA.person_id);
       conn.sqlite
         .prepare(
           `INSERT INTO zuteilung (lerngruppe_id, person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, doppelbesetzung, zeilenart, erfasst_quelle, stand)
-           VALUES (?, ?, 'SVWS-Ist', '2026-08-01', '2027-01-31', 200, 200, 0, 'importiert', 'SVWS', '2026-09-01')`,
+           VALUES (?, ?, 'Entscheidung der Schulleitung', '2026-08-01', '2027-01-31', 200, 200, 0, 'importiert', 'SVWS', '2026-09-01')`,
         )
         .run(lgZ2Id2, pB.person_id);
       const bauZ2Paket = (l1: number, l2: number): ImportPaketV1 => ({
