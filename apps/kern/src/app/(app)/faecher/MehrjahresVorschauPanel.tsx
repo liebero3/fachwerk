@@ -6,7 +6,7 @@ import { formatHours } from "@fachwerk/schema/client";
 import type { MehrjahresVorschauDaten } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
 import { ZeilenKnopf } from "@/components/ui-formular";
-import { nameVorname } from "@/lib/anzeige";
+import { formatiereDatumDe, nameVorname } from "@/lib/anzeige";
 import { Auswahl, rechts } from "../uv/uv-bausteine";
 
 const ZAHL = "px-3 py-2 text-right font-mono";
@@ -240,7 +240,10 @@ export function MehrjahresVorschauPanel({
                     <div
                       className="mt-0.5 text-[10px] font-semibold text-amber-900"
                       title={(j.unterjaehrige_abgaenge_hj2 ?? [])
-                        .map((u) => `${u.kuerzel} (${u.datum}, ${u.sicherheit}): −${formatHours(u.stunden_ch)} Std.`)
+                        .map(
+                          (u) =>
+                            `${u.kuerzel} (${formatiereDatumDe(u.datum)}, ${u.sicherheit}): −${formatHours(u.stunden_ch)} Std.`,
+                        )
                         .join(" | ")}
                     >
                       ab 2. HJ: −{formatHours(j.unterjaehriger_wegfall_hj2_ch ?? 0)} Std. (
@@ -273,7 +276,10 @@ export function MehrjahresVorschauPanel({
                   <strong>{j.schuljahr} (ab 2. HJ):</strong> −{formatHours(j.unterjaehriger_wegfall_hj2_ch ?? 0)} Std.
                   {" – "}
                   {(j.unterjaehrige_abgaenge_hj2 ?? [])
-                    .map((u) => `${u.kuerzel} (${u.datum}, ${u.sicherheit}: −${formatHours(u.stunden_ch)} Std.)`)
+                    .map(
+                      (u) =>
+                        `${u.kuerzel} (${formatiereDatumDe(u.datum)}, ${u.sicherheit}: −${formatHours(u.stunden_ch)} Std.)`,
+                    )
                     .join(" · ")}
                 </li>
               ))}
@@ -316,7 +322,7 @@ export function MehrjahresVorschauPanel({
                   {a.abgang_art && <span className="ml-1.5 text-slate-500">({a.abgang_art})</span>}
                 </div>
                 <div className="flex items-center gap-3 font-mono">
-                  <span className="text-slate-600">{a.abgang_voraussichtlich}</span>
+                  <span className="text-slate-600">{formatiereDatumDe(a.abgang_voraussichtlich)}</span>
                   <span className="font-semibold text-red-800">
                     −{formatHours(a.stunden_im_fach_ch)} Std.
                   </span>

@@ -1,9 +1,10 @@
 import { formatHours } from "@fachwerk/schema/client";
 import type { AusfallErgebnis, AusfallFolgen } from "@fachwerk/fach";
+import { formatiereDatumDe } from "@/lib/anzeige";
 
 /** Ganze Stunden ohne das Komma, das `formatHours` stehen lässt. */
 export const stunden = (ch: number, mitVorzeichen = false) => formatHours(ch, mitVorzeichen).replace(/,$/, "");
-export const datum = (iso: string) => iso.split("-").reverse().join(".");
+export const datum = (iso: string) => formatiereDatumDe(iso);
 
 /** Kursbezeichnung ergänzen, wo die Klasse allein nicht eindeutig ist (z. B. klassenübergreifende Gruppen). */
 const lerngruppe = (l: { klasse: string; bezeichnung: string }) =>

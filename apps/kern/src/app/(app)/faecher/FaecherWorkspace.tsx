@@ -12,6 +12,7 @@ import type {
 import { PersonenSchublade } from "@/components/PersonenSchublade";
 import { Tabelle } from "@/components/ui";
 import { ZeilenKnopf } from "@/components/ui-formular";
+import { formatiereDatumDe } from "@/lib/anzeige";
 import { AMPEL, AMPEL_RANG, nachDringlichkeit } from "./ampel";
 import { AusschreibungPanel } from "./AusschreibungPanel";
 import { MehrjahresVorschauPanel } from "./MehrjahresVorschauPanel";
@@ -316,7 +317,7 @@ export function FaecherWorkspace({
                               <Lehrkraftname p={p} />
                               {p.abgang_voraussichtlich && p.abgang_sicherheit !== "rechnerisch" && (
                                 <div className="text-[11px] font-medium text-amber-900">
-                                  Abgang {p.abgang_voraussichtlich} ({p.abgang_sicherheit})
+                                  Abgang {formatiereDatumDe(p.abgang_voraussichtlich)} ({p.abgang_sicherheit})
                                 </div>
                               )}
                             </td>

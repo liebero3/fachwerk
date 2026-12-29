@@ -9,8 +9,9 @@ import type {
 } from "@fachwerk/fach";
 
 import { Tabelle } from "@/components/ui";
-import { mitKomma } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, mitKomma } from "@/lib/anzeige";
 import { Auswahl, Knopf, lehrkraefteNachKuerzel, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
+import { GRUPPE_SEITENGROESSE, gruppiereUvKonflikte } from "./uv-gruppierung";
 
 /** Bearbeitungsstand eines offenen Punktes, solange die Eingabezeile geöffnet ist. */
 type Klaerung = { key: string; status: KonfliktBearbeitungsStatus; notiz: string };
@@ -45,9 +46,12 @@ export function Schritt5Abgleich({
   const { ws, kannSchreiben, oeffneLerngruppe, oeffnePerson, entwuerfe, setzeEntwuerfe } = useUv();
   const { busyKey, meldeFehler, sendeUv } = useUvAktion();
 
-  // Sicht 1 Filter & inline Notiz-Editor
+  // Sicht 1 Filter, Gruppierung & inline Notiz-Editor
   const [kStufeFilter, setKStufeFilter] = useState<"alle" | "blocker" | "entscheiden" | "hinweis">("alle");
   const [kStatusFilter, setKStatusFilter] = useState<StatusFilter>("offen_und_klaerung");
+  const [kAnsicht, setKAnsicht] = useState<"gruppiert" | "einzeln">("gruppiert");
+  const [offeneGruppen, setOffeneGruppen] = useState<Record<string, boolean>>({});
+  const [gruppenLimit, setGruppenLimit] = useState<Record<string, number>>({});
   const [editKonflikt, setEditKonflikt] = useState<Klaerung | null>(null);
 
   // Sichten 2 und 3: noch nicht gespeicherte Kürzel je Lerngruppe
@@ -67,11 +71,16 @@ export function Schritt5Abgleich({
 
   const personByKrz = useMemo(() => lehrkraefteNachKuerzel(ws), [ws]);
 
-  const gefilterteKonflikte = ws.konflikte.filter((k) => {
-    if (kStufeFilter !== "alle" && k.stufe !== kStufeFilter) return false;
-    if (kStatusFilter === "offen_und_klaerung") return k.status !== "geklaert_bleibt_so";
-    return kStatusFilter === "alle" || k.status === kStatusFilter;
-  });
+  const gefilterteKonflikte = useMemo(
+    () =>
+      ws.konflikte.filter((k) => {
+        if (kStufeFilter !== "alle" && k.stufe !== kStufeFilter) return false;
+        if (kStatusFilter === "offen_und_klaerung") return k.status !== "geklaert_bleibt_so";
+        return kStatusFilter === "alle" || k.status === kStatusFilter;
+      }),
+    [ws.konflikte, kStufeFilter, kStatusFilter],
+  );
+  const konfliktGruppen = useMemo(() => gruppiereUvKonflikte(gefilterteKonflikte), [gefilterteKonflikte]);
   const anzahlStufe = (stufe: keyof typeof STUFEN_MARKE) => ws.konflikte.filter((k) => k.stufe === stufe).length;
 
   const kursJahrgaenge = useMemo(
@@ -176,6 +185,114 @@ export function Schritt5Abgleich({
   const kuerzelWert = (lg: UvLerngruppeZeile) =>
     entwuerfe.kuerzel[lg.lerngruppe_id] ?? lg.wirksam?.person_kuerzel ?? "";
 
+  function renderKonfliktZeile(k: UvKonfliktErweitert, mitStufenMarke = true) {
+    const badge = STUFEN_MARKE[k.stufe];
+    const isEditing = editKonflikt?.key === k.konflikt_key;
+    const textLesbar = ersetzeIsoDatenDe(mitKomma(k.text));
+
+    return (
+      <li key={k.konflikt_key} className="py-2.5 space-y-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {mitStufenMarke && (
+                <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                  {badge.label}
+                </span>
+              )}
+              {k.status === "in_klaerung" && (
+                <Marke farbe="blau" form="px-1.5 py-0.5 text-[10px] font-semibold">
+                  In Klärung
+                </Marke>
+              )}
+              {k.status === "geklaert_bleibt_so" && (
+                <Marke farbe="gruen" form="px-1.5 py-0.5 text-[10px] font-semibold">
+                  ✓ Geklärt, bleibt so
+                </Marke>
+              )}
+              <span className="break-words text-slate-900">{textLesbar}</span>
+            </div>
+            {k.notiz && (
+              <div className="break-words pl-1 text-[11px] text-slate-600">
+                Notiz: <em>„{k.notiz}“</em>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {k.lerngruppe_id && (
+              <Knopf
+                onClick={() => oeffneLerngruppe(k.lerngruppe_id!)}
+                aria-label={`Lerngruppe öffnen: ${textLesbar}`}
+                className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-800 hover:bg-slate-50"
+              >
+                Lerngruppe öffnen
+              </Knopf>
+            )}
+            {k.person_id && (
+              <Knopf
+                onClick={() => oeffnePerson(k.person_id!)}
+                className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-800 hover:bg-slate-50"
+              >
+                {k.person_kuerzel ?? "Person"} öffnen
+              </Knopf>
+            )}
+            {kannSchreiben && (
+              <Knopf
+                onClick={() =>
+                  setEditKonflikt(
+                    isEditing
+                      ? null
+                      : {
+                          key: k.konflikt_key,
+                          status: k.status === "offen" ? "geklaert_bleibt_so" : k.status,
+                          notiz: k.notiz ?? "",
+                        },
+                  )
+                }
+                aria-label={`Status / Notiz: ${textLesbar}`}
+                className="rounded border border-blue-200 bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
+              >
+                Status / Notiz
+              </Knopf>
+            )}
+          </div>
+        </div>
+
+        {isEditing && editKonflikt && (
+          <div className="flex flex-wrap items-center gap-2 rounded border border-slate-200 bg-slate-50 p-2">
+            <Auswahl
+              label="Status des Punktes"
+              wert={editKonflikt.status}
+              onWert={(status) => setEditKonflikt({ ...editKonflikt, status })}
+              optionen={[
+                ["offen", "Offen"],
+                ["in_klaerung", "In Klärung"],
+                ["geklaert_bleibt_so", "Geklärt, bleibt so"],
+              ]}
+              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+            />
+            <input
+              type="text"
+              value={editKonflikt.notiz}
+              onChange={(e) => setEditKonflikt({ ...editKonflikt, notiz: e.target.value })}
+              placeholder="Sachliche Kurzbegründung (z. B. Ausgleich im 2. HJ; wird nach Planjahr gelöscht)"
+              aria-label="Notiz zum Punkt"
+              className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs sm:min-w-52"
+            />
+            <Knopf
+              disabled={busyKey === k.konflikt_key}
+              onClick={() => saveKonfliktStatusNow(k, editKonflikt.status, editKonflikt.notiz)}
+              className="rounded bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-800"
+            >
+              Speichern
+            </Knopf>
+          </div>
+        )}
+      </li>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {/* 4 Sichten Tabs (ersetzen die leere 80×20-Kreuztabelle) */}
@@ -217,7 +334,7 @@ export function Schritt5Abgleich({
         </div>
       )}
 
-      {/* SICHT 1: Offene Punkte in 3 Dringlichkeitsstufen mit Status */}
+      {/* SICHT 1: Offene Punkte in 3 Dringlichkeitsstufen mit Status & Gruppierung */}
       {activeSicht === "konflikte" && (
         <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -236,132 +353,149 @@ export function Schritt5Abgleich({
               sonst="border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
             />
 
-            <Auswahl
-              label="Statusfilter offene Punkte"
-              wert={kStatusFilter}
-              onWert={setKStatusFilter}
-              optionen={[
-                ["offen_und_klaerung", "Offen & in Klärung"],
-                ["offen", "Nur offen"],
-                ["in_klaerung", `In Klärung (${ws.konflikt_zaehler.in_klaerung})`],
-                ["geklaert_bleibt_so", `Geklärt, bleibt so (${ws.konflikt_zaehler.geklaert})`],
-                ["alle", "Alle Status"],
-              ]}
-              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Umschalter
+                wert={kAnsicht}
+                onWert={setKAnsicht}
+                optionen={[
+                  ["gruppiert", `Gruppiert (${konfliktGruppen.length})`],
+                  ["einzeln", `Einzeln (${gefilterteKonflikte.length})`],
+                ]}
+                className="inline-flex rounded border border-slate-300 bg-slate-50 p-0.5 text-xs"
+                knopf="px-2 py-0.5"
+              />
+
+              <Auswahl
+                label="Statusfilter offene Punkte"
+                wert={kStatusFilter}
+                onWert={setKStatusFilter}
+                optionen={[
+                  ["offen_und_klaerung", "Offen & in Klärung"],
+                  ["offen", "Nur offen"],
+                  ["in_klaerung", `In Klärung (${ws.konflikt_zaehler.in_klaerung})`],
+                  ["geklaert_bleibt_so", `Geklärt, bleibt so (${ws.konflikt_zaehler.geklaert})`],
+                  ["alle", "Alle Status"],
+                ]}
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+              />
+            </div>
           </div>
 
           {gefilterteKonflikte.length === 0 ? (
             <p className="py-6 text-center text-xs text-emerald-800">
               Keine Einträge für diesen Filter.
             </p>
-          ) : (
+          ) : kAnsicht === "einzeln" ? (
             <ul className="divide-y divide-slate-100 text-xs">
-              {gefilterteKonflikte.map((k) => {
-                const badge = STUFEN_MARKE[k.stufe];
-                const isEditing = editKonflikt?.key === k.konflikt_key;
+              {gefilterteKonflikte.map((k) => renderKonfliktZeile(k, true))}
+            </ul>
+          ) : (
+            <div className="space-y-2.5 text-xs">
+              {konfliktGruppen.map((g) => {
+                const badge = STUFEN_MARKE[g.stufe];
+                const istOffen = Boolean(offeneGruppen[g.schluessel]);
+                const limit = gruppenLimit[g.schluessel] ?? GRUPPE_SEITENGROESSE;
+                const sichtbar = istOffen ? g.eintraege.slice(0, limit) : [];
+                const verbleibend = g.eintraege.length - sichtbar.length;
+                const panelId = `konfliktgruppe-${g.schluessel.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 
                 return (
-                  <li key={k.konflikt_key} className="py-2.5 space-y-2">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
-                            {badge.label}
-                          </span>
-                          {k.status === "in_klaerung" && (
-                            <Marke farbe="blau" form="px-1.5 py-0.5 text-[10px] font-semibold">
-                              In Klärung
-                            </Marke>
-                          )}
-                          {k.status === "geklaert_bleibt_so" && (
-                            <Marke farbe="gruen" form="px-1.5 py-0.5 text-[10px] font-semibold">
-                              ✓ Geklärt, bleibt so
-                            </Marke>
-                          )}
-                          <span className="text-slate-900">{mitKomma(k.text)}</span>
-                        </div>
-                        {k.notiz && (
-                          <div className="text-[11px] text-slate-600 pl-1">
-                            Notiz: <em>„{k.notiz}“</em>
+                  <div key={g.schluessel} className="overflow-hidden rounded-lg border border-slate-200">
+                    <button
+                      type="button"
+                      aria-expanded={istOffen}
+                      aria-controls={panelId}
+                      onClick={() =>
+                        setOffeneGruppen((alt) => ({ ...alt, [g.schluessel]: !alt[g.schluessel] }))
+                      }
+                      className="flex w-full flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2.5 text-left hover:bg-slate-100"
+                    >
+                      <span className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span aria-hidden="true" className="w-3 font-mono text-slate-500">
+                          {istOffen ? "▾" : "▸"}
+                        </span>
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                        <strong className="break-words text-slate-900">
+                          {g.titel} ({g.zaehler.gesamt})
+                        </strong>
+                      </span>
+                      <span className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="rounded bg-white px-2 py-0.5 font-medium text-slate-700 border border-slate-200">
+                          {g.zaehler.offen} offen
+                        </span>
+                        {g.zaehler.in_klaerung > 0 && (
+                          <Marke farbe="blau" form="px-2 py-0.5 font-medium">
+                            {g.zaehler.in_klaerung} in Klärung
+                          </Marke>
+                        )}
+                        {g.zaehler.geklaert > 0 && (
+                          <Marke farbe="gruen" form="px-2 py-0.5 font-medium">
+                            {g.zaehler.geklaert} geklärt
+                          </Marke>
+                        )}
+                      </span>
+                    </button>
+
+                    {istOffen && (
+                      <div id={panelId} className="border-t border-slate-200 bg-white px-3">
+                        <ul className="divide-y divide-slate-100">
+                          {sichtbar.map((k) => renderKonfliktZeile(k, false))}
+                        </ul>
+                        {g.eintraege.length > GRUPPE_SEITENGROESSE && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 py-2 text-[11px] text-slate-600">
+                            <span>
+                              Angezeigt: <strong>{sichtbar.length}</strong> von <strong>{g.eintraege.length}</strong>
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {verbleibend > 0 ? (
+                                <>
+                                  <Knopf
+                                    onClick={() =>
+                                      setGruppenLimit((alt) => ({
+                                        ...alt,
+                                        [g.schluessel]: limit + GRUPPE_SEITENGROESSE,
+                                      }))
+                                    }
+                                    className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                                  >
+                                    {Math.min(GRUPPE_SEITENGROESSE, verbleibend)} weitere anzeigen
+                                  </Knopf>
+                                  <Knopf
+                                    onClick={() =>
+                                      setGruppenLimit((alt) => ({
+                                        ...alt,
+                                        [g.schluessel]: g.eintraege.length,
+                                      }))
+                                    }
+                                    className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                                  >
+                                    Alle {g.eintraege.length} anzeigen
+                                  </Knopf>
+                                </>
+                              ) : (
+                                <Knopf
+                                  onClick={() =>
+                                    setGruppenLimit((alt) => ({
+                                      ...alt,
+                                      [g.schluessel]: GRUPPE_SEITENGROESSE,
+                                    }))
+                                  }
+                                  className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  Auf {GRUPPE_SEITENGROESSE} begrenzen
+                                </Knopf>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        {k.lerngruppe_id && (
-                          <Knopf
-                            onClick={() => oeffneLerngruppe(k.lerngruppe_id!)}
-                            aria-label={`Lerngruppe öffnen: ${mitKomma(k.text)}`}
-                            className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-800 hover:bg-slate-50"
-                          >
-                            Lerngruppe öffnen
-                          </Knopf>
-                        )}
-                        {k.person_id && (
-                          <Knopf
-                            onClick={() => oeffnePerson(k.person_id!)}
-                            className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-800 hover:bg-slate-50"
-                          >
-                            {k.person_kuerzel ?? "Person"} öffnen
-                          </Knopf>
-                        )}
-                        {kannSchreiben && (
-                          <Knopf
-                            onClick={() =>
-                              setEditKonflikt(
-                                isEditing
-                                  ? null
-                                  : {
-                                      key: k.konflikt_key,
-                                      status: k.status === "offen" ? "geklaert_bleibt_so" : k.status,
-                                      notiz: k.notiz ?? "",
-                                    },
-                              )
-                            }
-                            aria-label={`Status / Notiz: ${mitKomma(k.text)}`}
-                            className="rounded border border-blue-200 bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
-                          >
-                            Status / Notiz
-                          </Knopf>
-                        )}
-                      </div>
-                    </div>
-
-                    {isEditing && editKonflikt && (
-                      <div className="flex flex-wrap items-center gap-2 rounded border border-slate-200 bg-slate-50 p-2">
-                        <Auswahl
-                          label="Status des Punktes"
-                          wert={editKonflikt.status}
-                          onWert={(status) => setEditKonflikt({ ...editKonflikt, status })}
-                          optionen={[
-                            ["offen", "Offen"],
-                            ["in_klaerung", "In Klärung"],
-                            ["geklaert_bleibt_so", "Geklärt, bleibt so"],
-                          ]}
-                          className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                        />
-                        <input
-                          type="text"
-                          value={editKonflikt.notiz}
-                          onChange={(e) => setEditKonflikt({ ...editKonflikt, notiz: e.target.value })}
-                          placeholder="Sachliche Kurzbegründung (z. B. Ausgleich im 2. HJ; wird nach Planjahr gelöscht)"
-                          aria-label="Notiz zum Punkt"
-                          className="flex-1 min-w-52 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                        />
-                        <Knopf
-                          disabled={busyKey === k.konflikt_key}
-                          onClick={() => saveKonfliktStatusNow(k, editKonflikt.status, editKonflikt.notiz)}
-                          className="rounded bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-800"
-                        >
-                          Speichern
-                        </Knopf>
-                      </div>
                     )}
-                  </li>
+                  </div>
                 );
               })}
-            </ul>
+            </div>
           )}
         </div>
       )}

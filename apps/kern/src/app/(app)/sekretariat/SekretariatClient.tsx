@@ -14,6 +14,7 @@ import {
   TextFeld,
   type Farbe,
 } from "@/components/ui-formular";
+import { formatiereDatumDe } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { useAktion, useFormular } from "@/lib/formular";
 import { useUngespeichert } from "@/lib/ungespeichert";
@@ -24,7 +25,7 @@ const NACHWEIS_STATUS: Record<string, [Farbe, string]> = {
   bald_ablaufend: ["gelb", "● Läuft bald ab"],
   demnaechst: ["blau", "○ In < 12 Mon."],
 };
-const EINGABE = "mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5";
+const EINGABE = "mt-1 w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1.5";
 const NACHWEIS_GUELTIG: [Farbe, string] = ["gruen", "✓ Gültig"];
 
 export function SekretariatClient({
@@ -105,17 +106,17 @@ export function SekretariatClient({
   );
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-2xl font-semibold text-slate-900">Sekretariat</h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 break-words text-sm text-slate-600">
             Zwei Arbeitslisten: <strong>Nachweise & Fristen</strong> sowie{" "}
             <strong>Im SVWS zu berichtigen</strong>
             {ws.halbjahr ? ` · Planstand ${ws.halbjahr}` : ""}.
           </p>
         </div>
-        <div className="no-print flex items-center gap-2">
+        <div className="no-print flex flex-wrap items-center gap-2">
           <Knopf onClick={() => window.print()}>Arbeitsliste drucken</Knopf>
         </div>
       </div>
@@ -124,7 +125,7 @@ export function SekretariatClient({
 
       {/* Genau 2 Reiter nach UI/UX-Konzept §2 */}
       <Reiter
-        className="no-print flex gap-2 border-b border-slate-200 pb-2 text-sm"
+        className="no-print flex flex-wrap gap-2 border-b border-slate-200 pb-2 text-sm"
         aktiv={tab}
         onWahl={setTab}
         eintraege={[
@@ -187,7 +188,7 @@ export function SekretariatClient({
                 {...nw.feld("erworben_am")}
                 className={EINGABE}
               />
-              <div>
+              <div className="min-w-0">
                 <TextFeld
                   label="Gültig bis"
                   type="date"
@@ -216,7 +217,7 @@ export function SekretariatClient({
           </form>
 
           {/* Nachweis-Tabelle */}
-          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <div className="overflow-x-auto max-w-full rounded-lg border border-slate-200 bg-white">
             <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
               <thead className="bg-slate-50 font-semibold text-slate-600">
                 <tr>
@@ -250,7 +251,9 @@ export function SekretariatClient({
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-2 font-mono text-slate-700">{n.gueltig_bis ?? (n.aktueller_nachweis ? "unbefristet" : "–")}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700">
+                        {n.gueltig_bis ? formatiereDatumDe(n.gueltig_bis) : n.aktueller_nachweis ? "unbefristet" : "–"}
+                      </td>
                       <td className="px-3 py-2 text-slate-600">
                         {n.betroffene_aufgaben.length > 0 ? n.betroffene_aufgaben.join(", ") : "–"}
                       </td>
@@ -282,7 +285,8 @@ export function SekretariatClient({
               <h2 className="text-sm font-semibold text-slate-900">
                 Vertragsdaten externer / nichtlehrender Beschäftigter ({ws.externe_vertraege.length})
               </h2>
-              <table className="min-w-full divide-y divide-slate-200 text-left">
+              <div className="overflow-x-auto max-w-full">
+                <table className="min-w-full divide-y divide-slate-200 text-left">
                 <thead className="bg-slate-50 font-semibold text-slate-600">
                   <tr>
                     <th className="px-2.5 py-2">Person</th>
@@ -320,7 +324,7 @@ export function SekretariatClient({
                             className="rounded border border-slate-300 px-2 py-0.5 text-xs"
                           />
                         ) : (
-                          e.befristet_bis ?? "unbefristet"
+                          e.befristet_bis ? formatiereDatumDe(e.befristet_bis) : "unbefristet"
                         )}
                       </td>
                       <td className="no-print px-2.5 py-2 text-right">
@@ -356,6 +360,7 @@ export function SekretariatClient({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           )}
         </div>
@@ -365,7 +370,7 @@ export function SekretariatClient({
       {tab === "svws" && (
         <div className="space-y-4">
           <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-3 text-xs">
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               <FilterChips
                 aktiv={berFilter}
                 onWahl={setBerFilter}
@@ -387,18 +392,18 @@ export function SekretariatClient({
           >
             <TextFeld
               label="Neuen SVWS-Berichtigungshinweis erfassen"
-              rahmen="flex-1 min-w-60"
+              rahmen="w-full min-w-0 sm:flex-1 sm:min-w-60"
               required
               {...ber.feld("text")}
               placeholder="z. B. Kurs CH-GK1 fehlt Lehrkraft in SchILD / doppeltes Kürzel prüfen"
-              className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
+              className="mt-1 w-full min-w-0 rounded border border-slate-300 px-2.5 py-1.5"
             />
             <TextFeld
               label="Bezug (optional)"
-              rahmen=""
+              rahmen="min-w-0"
               {...ber.feld("bezug")}
               placeholder="Kürzel / Klasse"
-              className="mt-1 w-32 rounded border border-slate-300 px-2.5 py-1.5"
+              className="mt-1 w-32 max-w-full rounded border border-slate-300 px-2.5 py-1.5"
             />
             <Knopf
               type="submit"
@@ -409,7 +414,7 @@ export function SekretariatClient({
             </Knopf>
           </form>
 
-          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <div className="overflow-x-auto max-w-full rounded-lg border border-slate-200 bg-white">
             <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
               <thead className="bg-slate-50 font-semibold text-slate-600">
                 <tr>
@@ -428,19 +433,19 @@ export function SekretariatClient({
                         {b.status === "offen" ? "Offen" : "Erledigt"}
                       </Marke>
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="px-3 py-2 break-words">
                       <div className="font-mono font-semibold text-slate-800">{b.bezug ?? b.code}</div>
                       <div className="text-[11px] text-slate-500">{b.quelle}</div>
                     </td>
-                    <td className="px-3 py-2 text-slate-900">
+                    <td className="px-3 py-2 break-words text-slate-900">
                       <div>{b.text_inhalt}</div>
                       {b.erledigt_von && (
                         <div className="text-[11px] text-slate-500">
-                          Erledigt von {b.erledigt_von} ({b.erledigt_am?.slice(0, 10)})
+                          Erledigt von {b.erledigt_von} ({formatiereDatumDe(b.erledigt_am)})
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2 font-mono text-slate-500">{b.erstellt_am.slice(0, 10)}</td>
+                    <td className="px-3 py-2 font-mono text-slate-500">{formatiereDatumDe(b.erstellt_am)}</td>
                     <td className="no-print px-3 py-2 text-right">
                       <Knopf
                         mass="px-2 py-1 text-[11px] font-medium"

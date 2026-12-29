@@ -6,6 +6,7 @@ import { formatHours } from "@fachwerk/schema/client";
 import type { PersonenblattDaten, VereinbarungDetailRec } from "@fachwerk/fach";
 import { Meldung } from "@/components/ui";
 import { AuswahlFeld, Knopf, Marke, TextBereich, TextFeld, type Farbe } from "@/components/ui-formular";
+import { formatiereDatumDe } from "@/lib/anzeige";
 import { useAktion, useFormular } from "@/lib/formular";
 
 const UNTERSTUETZUNG_OPTIONEN = [
@@ -181,7 +182,7 @@ export function PersonenblattStufe4Panel({
                     <div>
                       <Marke farbe={farbe}>{label}</Marke>{" "}
                       <strong className="text-slate-900">{r.bezug_typ}</strong> ({r.bezug_id}) ·{" "}
-                      <span className="font-mono text-slate-500">{r.erstellt_am.slice(0, 10)}</span>
+                      <span className="font-mono text-slate-500">{formatiereDatumDe(r.erstellt_am)}</span>
                       <p className="mt-1 text-slate-800">{r.text_inhalt}</p>
                       {r.antwort_text && (
                         <p className="mt-1 rounded bg-slate-50 px-2 py-1 text-slate-700">
@@ -283,7 +284,7 @@ export function PersonenblattStufe4Panel({
                           } Std. · `
                         : ""}
                       {w.ab_halbjahr ? `ab ${w.ab_halbjahr} · ` : ""}
-                      Verfällt am {w.verfaellt_am ?? "–"}
+                      Verfällt am {formatiereDatumDe(w.verfaellt_am)}
                     </div>
                   </div>
                   <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
@@ -436,9 +437,11 @@ export function PersonenblattStufe4Panel({
                 </div>
                 <p className="text-slate-800">{v.ziel}</p>
                 <div className="text-[11px] text-slate-500">
-                  Gespräch: {v.gespraech_am}
-                  {v.termin ? ` · Termin: ${v.termin}` : ""}
-                  {v.ruecksprache_bis ? ` · Rücksprache-Hinweis aktiv bis ${v.ruecksprache_bis}` : ""}
+                  Gespräch: {formatiereDatumDe(v.gespraech_am)}
+                  {v.termin ? ` · Termin: ${formatiereDatumDe(v.termin)}` : ""}
+                  {v.ruecksprache_bis
+                    ? ` · Rücksprache-Hinweis aktiv bis ${formatiereDatumDe(v.ruecksprache_bis)}`
+                    : ""}
                   {v.von_beiden_bestaetigt && (
                     <span>
                       {" · "}

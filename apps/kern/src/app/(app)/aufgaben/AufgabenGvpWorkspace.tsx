@@ -24,6 +24,7 @@ import {
   type Farbe,
   type Option,
 } from "@/components/ui-formular";
+import { ersetzeIsoDatenDe, formatiereDatumDe } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { alsZahl, useAktion, useFormular } from "@/lib/formular";
 import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
@@ -177,11 +178,11 @@ const ZUSTANDS_CHIPS = [
   ],
 ] as const;
 
-const EINGABE = "mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5";
-const LISTE = "mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5";
+const EINGABE = "mt-1 w-full min-w-0 rounded border border-slate-300 px-2.5 py-1.5";
+const LISTE = "mt-1 w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1.5";
 const GESPERRT = "disabled:bg-slate-100 disabled:text-slate-500";
-const KLEIN = "mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1";
-const LISTE_SCHMAL = "rounded border border-slate-300 bg-white px-2 py-1";
+const KLEIN = "mt-0.5 w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1";
+const LISTE_SCHMAL = "max-w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1";
 const KLEINTEXT = "text-[11px] font-medium text-slate-700";
 const VERWEIS = "text-blue-800 hover:underline";
 const KOPF_FETT = "bg-slate-50 font-semibold text-slate-600";
@@ -477,7 +478,7 @@ export function AufgabenGvpWorkspace({
             : ws.plan.partner_plan_id && ws.plan.partner_gilt_ab
               ? " Hinweis: Partner-Halbjahr wurde nicht automatisch verändert (bitte dort prüfen)."
               : "";
-        return `Unterjähriger Wechsel zum ${datum} eingetragen.${partnerHinweis}`;
+        return `Unterjähriger Wechsel zum ${formatiereDatumDe(datum)} eingetragen.${partnerHinweis}`;
       },
       selectedAufgabe?.aufgabe_id,
       // Ein nachgezogenes Partner-Halbjahr lässt sich von hier aus nicht mit zurücknehmen
@@ -589,11 +590,11 @@ export function AufgabenGvpWorkspace({
   const gefilterteBereiche = useMemo(() => filtereBereiche(ws, filter, query), [ws, filter, query]);
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       {/* Kopfzeile mit primärem GVP-Ausgabe-Knopf */}
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-900">Aufgaben & Geschäftsverteilungsplan (GVP)</h1>
+        <div className="min-w-0">
+          <h1 className="break-words text-2xl font-semibold text-slate-900">Aufgaben & Geschäftsverteilungsplan (GVP)</h1>
           <p className="mt-1 text-sm text-slate-600">
             Planstand <strong>{ws.plan.halbjahr}</strong> ({ws.plan.art}) · {ws.zaehler.gesamt_aktiv} aktive Aufgaben ·{" "}
             {ws.zaehler.unbesetzt} unbesetzt · {ws.zaehler.allein_besetzt} allein besetzt ·{" "}
@@ -651,7 +652,7 @@ export function AufgabenGvpWorkspace({
               onChange={(e) => filtere(filter, e.target.value)}
               placeholder="Aufgabe, Bereich, Fundstelle oder Kürzel…"
               aria-label="Aufgaben filtern"
-              className="w-60 rounded border border-slate-300 px-2.5 py-1 text-xs"
+              className="w-full min-w-0 rounded border border-slate-300 px-2.5 py-1 text-xs sm:w-60"
             />
             <FilterChips<FilterId>
               mass="px-2 py-1 text-xs font-medium"
@@ -672,7 +673,7 @@ export function AufgabenGvpWorkspace({
 
           <div className="grid gap-4 lg:grid-cols-12">
             {/* Links: Hierarchischer GVP-Baum */}
-            <div className="space-y-3 lg:col-span-5">
+            <div className="min-w-0 space-y-3 lg:col-span-5">
               {gefilterteBereiche.length === 0 ? (
                 <div className="rounded-lg border border-slate-200 bg-white p-4 text-xs text-slate-500">
                   Keine Aufgaben für den gewählten Filter gefunden.
@@ -680,9 +681,9 @@ export function AufgabenGvpWorkspace({
               ) : (
                 gefilterteBereiche.map((b) => (
                   <div key={b.bereich} className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-                    <div className="flex items-center justify-between bg-slate-50 px-3 py-2 border-b border-slate-200">
-                      <h2 className="text-xs font-semibold text-slate-900">{b.bereich}</h2>
-                      <span className="font-mono text-[11px] text-slate-500">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 bg-slate-50 px-3 py-2 border-b border-slate-200">
+                      <h2 className="min-w-0 break-words text-xs font-semibold text-slate-900">{b.bereich}</h2>
+                      <span className="shrink-0 font-mono text-[11px] text-slate-500">
                         {b.aufgaben.length} Aufg. · {formatHours(b.summe_anrechnung_vergeben_ch)} Std.
                       </span>
                     </div>
@@ -708,13 +709,13 @@ export function AufgabenGvpWorkspace({
                             }}
                           >
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className={`font-bold ${statusSymbol.cls}`} title={statusSymbol.title}>
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className={`shrink-0 font-bold ${statusSymbol.cls}`} title={statusSymbol.title}>
                                   {statusSymbol.sym}
                                 </span>
                                 <ZeilenKnopf
                                   aria-current={isSel ? "true" : undefined}
-                                  className="truncate text-left font-medium text-slate-900 hover:underline"
+                                  className="min-w-0 truncate text-left font-medium text-slate-900 hover:underline"
                                 >
                                   {k.bezeichnung}
                                 </ZeilenKnopf>
@@ -801,15 +802,15 @@ export function AufgabenGvpWorkspace({
             <div
               ref={blattRef}
               key={editMode === "none" ? selectedId : editMode}
-              className="lg:sticky lg:top-3 lg:col-span-7 lg:max-h-[calc(100vh-1.5rem)] lg:self-start lg:overflow-y-auto"
+              className="min-w-0 lg:sticky lg:top-3 lg:col-span-7 lg:max-h-[calc(100vh-1.5rem)] lg:self-start lg:overflow-y-auto"
             >
               {editMode !== "none" ? (
                 <form
                   onSubmit={handleSaveAufgabe}
                   className="rounded-lg border border-slate-200 bg-white p-4 space-y-3 text-xs"
                 >
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-base font-semibold text-slate-900">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="min-w-0 break-words text-base font-semibold text-slate-900">
                       {editMode === "new" ? "Neue Aufgabe anlegen" : `Aufgabe bearbeiten: ${selectedAufgabe?.bezeichnung}`}
                     </h2>
                     <Knopf
@@ -831,7 +832,7 @@ export function AufgabenGvpWorkspace({
                     )}
                     <TextFeld
                       label="Bezeichnung *"
-                      rahmen="block sm:col-span-2"
+                      rahmen="block min-w-0 sm:col-span-2"
                       required
                       disabled={svwsGefuehrt}
                       {...af.feld("bezeichnung")}
@@ -894,7 +895,7 @@ export function AufgabenGvpWorkspace({
                     />
                     <TextBereich
                       label="Sachliche Aufgabenbeschreibung (für GVP)"
-                      rahmen="block sm:col-span-2"
+                      rahmen="block min-w-0 sm:col-span-2"
                       rows={3}
                       {...af.feld("aufgabenbeschreibung")}
                       className={EINGABE}
@@ -974,7 +975,7 @@ export function AufgabenGvpWorkspace({
               ) : selectedAufgabe ? (
                 <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4 text-xs">
                   <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
-                    <div>
+                    <div className="min-w-0 flex-1 break-words">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
                           {selectedAufgabe.gvp_bereich ?? "Ohne GVP-Bereich"}
@@ -993,7 +994,7 @@ export function AufgabenGvpWorkspace({
                           </span>
                         )}
                       </div>
-                      <h2 className="mt-1.5 text-lg font-semibold text-slate-900">{selectedAufgabe.bezeichnung}</h2>
+                      <h2 className="mt-1.5 break-words text-lg font-semibold text-slate-900">{selectedAufgabe.bezeichnung}</h2>
                       <p className="mt-0.5 text-slate-600">
                         {selectedAufgabe.art}
                         {selectedAufgabe.funktionsart ? ` · ${selectedAufgabe.funktionsart}` : ""}
@@ -1002,7 +1003,7 @@ export function AufgabenGvpWorkspace({
                       </p>
                     </div>
                     {!readOnly && (
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Knopf mass="px-2.5 py-1 font-medium" onClick={() => openEditAufgabe(selectedAufgabe)}>
                           Bearbeiten
                         </Knopf>
@@ -1031,7 +1032,7 @@ export function AufgabenGvpWorkspace({
                   </div>
 
                   {selectedAufgabe.aufgabenbeschreibung && (
-                    <div className="rounded bg-slate-50 p-3 text-slate-700">
+                    <div className="break-words rounded bg-slate-50 p-3 text-slate-700">
                       <div className="font-semibold text-slate-800 mb-1">Aufgabenbeschreibung (GVP)</div>
                       {selectedAufgabe.aufgabenbeschreibung}
                     </div>
@@ -1131,16 +1132,20 @@ export function AufgabenGvpWorkspace({
                             </div>
                             <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
                               <span>Erfahrung: {t.erfahrung_halbjahre} HJ</span>
-                              {t.beginnt_am && <span>ab {t.beginnt_am}</span>}
-                              {t.endet_am && <span className="font-medium text-amber-900">endet am {t.endet_am}</span>}
+                              {t.beginnt_am && <span>ab {formatiereDatumDe(t.beginnt_am)}</span>}
+                              {t.endet_am && (
+                                <span className="font-medium text-amber-900">
+                                  endet am {formatiereDatumDe(t.endet_am)}
+                                </span>
+                              )}
                               {t.abgang_voraussichtlich && (
                                 <span className="font-semibold text-red-800">
-                                  Abgang {t.abgang_voraussichtlich} ({t.abgang_sicherheit})
+                                  Abgang {formatiereDatumDe(t.abgang_voraussichtlich)} ({t.abgang_sicherheit})
                                 </span>
                               )}
                               {t.ruecksprache_bis && (
                                 <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-950">
-                                  Rücksprache bis {t.ruecksprache_bis}
+                                  Rücksprache bis {formatiereDatumDe(t.ruecksprache_bis)}
                                 </span>
                               )}
                             </div>
@@ -1152,12 +1157,13 @@ export function AufgabenGvpWorkspace({
                               >
                                 <AuswahlFeld
                                   label="Nachfolge"
+                                  rahmen="block min-w-0 max-w-full"
                                   beschriftung="text-[11px] font-medium text-slate-700"
                                   leer="Person wählen…"
                                   optionen={personen.filter((o) => o[0] !== t.person_id)}
                                   required
                                   {...wf.feld("person_id")}
-                                  className="mt-0.5 block rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                                  className="mt-0.5 block w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                                 />
                                 <TextFeld
                                   label="Wechsel ab Datum"
@@ -1192,7 +1198,7 @@ export function AufgabenGvpWorkspace({
                       <form onSubmit={handleAddTraeger} className="mt-2.5 grid gap-2 rounded bg-slate-50 p-2.5 sm:grid-cols-6">
                         <AuswahlFeld
                           label="Person hinzufügen"
-                          rahmen="block sm:col-span-3"
+                          rahmen="block min-w-0 sm:col-span-3"
                           beschriftung={KLEINTEXT}
                           leer="Träger / Wahlergebnis wählen…"
                           optionen={ws.personen_optionen.map(
@@ -1205,7 +1211,7 @@ export function AufgabenGvpWorkspace({
                         />
                         <AuswahlFeld
                           label="Rolle"
-                          rahmen="block sm:col-span-2"
+                          rahmen="block min-w-0 sm:col-span-2"
                           beschriftung={KLEINTEXT}
                           optionen={["Leitung", "Stellvertretung", "Mitarbeit", "Inhaber"]}
                           {...tf.feld("rolle")}
@@ -1227,7 +1233,7 @@ export function AufgabenGvpWorkspace({
                         />
                         <AuswahlFeld
                           label="Anrechnungstopf"
-                          rahmen="block sm:col-span-2"
+                          rahmen="block min-w-0 sm:col-span-2"
                           beschriftung={KLEINTEXT}
                           leer="ohne Topf"
                           optionen={ANRECHNUNG_TOEPFE}
@@ -1236,7 +1242,7 @@ export function AufgabenGvpWorkspace({
                         />
                         <TextFeld
                           label="Endet am (z. B. Wahlende)"
-                          rahmen="block sm:col-span-2"
+                          rahmen="block min-w-0 sm:col-span-2"
                           beschriftung={KLEINTEXT}
                           type="date"
                           {...tf.feld("endet_am")}
@@ -1319,9 +1325,10 @@ export function AufgabenGvpWorkspace({
                           </strong>
                           <div className="text-slate-700">
                             {[
-                              vorgang.ausschreibung_am && `Ausschreibung: ${vorgang.ausschreibung_am}`,
-                              vorgang.besetzt_ab && `Besetzt ab: ${vorgang.besetzt_ab}`,
-                              vorgang.uebergabe_bis && `Übergabe bis: ${vorgang.uebergabe_bis}`,
+                              vorgang.ausschreibung_am &&
+                                `Ausschreibung: ${formatiereDatumDe(vorgang.ausschreibung_am)}`,
+                              vorgang.besetzt_ab && `Besetzt ab: ${formatiereDatumDe(vorgang.besetzt_ab)}`,
+                              vorgang.uebergabe_bis && `Übergabe bis: ${formatiereDatumDe(vorgang.uebergabe_bis)}`,
                               vorgang.notiz,
                             ]
                               .filter(Boolean)
@@ -1372,7 +1379,7 @@ export function AufgabenGvpWorkspace({
                         ))}
                         <TextFeld
                           label="Kurznotiz"
-                          rahmen="block sm:col-span-3"
+                          rahmen="block min-w-0 sm:col-span-3"
                           beschriftung={KLEINTEXT}
                           {...bv.feld("notiz")}
                           className={KLEIN}
@@ -1441,7 +1448,7 @@ export function AufgabenGvpWorkspace({
             </form>
           )}
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto max-w-full">
             <Tabelle
               kopf={["Klasse", "Jg.", "Klassenleitung & Stellvertretung", "Hinweis"]}
               kopfClassName={KOPF_FETT}
@@ -1508,7 +1515,7 @@ export function AufgabenGvpWorkspace({
             {ws.anrechnungsbilanz.map((tb) => (
               <div
                 key={tb.topf}
-                className={`rounded-lg border p-4 text-xs ${
+                className={`min-w-0 rounded-lg border p-4 text-xs ${
                   tb.ueberschritten ? "border-red-300 bg-red-50/40" : "border-slate-200 bg-white"
                 }`}
               >
@@ -1571,7 +1578,7 @@ export function AufgabenGvpWorkspace({
             >
               <TextFeld
                 label="Neues Schulprogrammziel"
-                rahmen="flex-1 min-w-56"
+                rahmen="w-full min-w-0 sm:flex-1 sm:min-w-56"
                 required
                 {...zf.feld("bezeichnung")}
                 placeholder="Bezeichnung des Vorhabens…"
@@ -1613,8 +1620,8 @@ export function AufgabenGvpWorkspace({
                       </Marke>
                       <h3 className="mt-1 text-sm font-semibold text-slate-900">{z.bezeichnung}</h3>
                       <div className="text-slate-500">
-                        {z.beschlossen_am ? `Beschluss: ${z.beschlossen_am}` : "Ohne Beschlussdatum"}
-                        {z.gueltig_bis ? ` · gültig bis ${z.gueltig_bis}` : ""}
+                        {z.beschlossen_am ? `Beschluss: ${formatiereDatumDe(z.beschlossen_am)}` : "Ohne Beschlussdatum"}
+                        {z.gueltig_bis ? ` · gültig bis ${formatiereDatumDe(z.gueltig_bis)}` : ""}
                       </div>
                     </div>
                     <div className="font-mono text-slate-700">
@@ -1625,10 +1632,10 @@ export function AufgabenGvpWorkspace({
                   {z.aufgaben.length > 0 && (
                     <ul className="mt-2.5 divide-y divide-slate-100 border-t border-slate-100 pt-2">
                       {z.aufgaben.map((a) => (
-                        <li key={a.aufgabe_id} className="flex justify-between py-1">
+                        <li key={a.aufgabe_id} className="flex flex-wrap justify-between gap-2 py-1">
                           <Knopf
                             onClick={() => zeigeAufgabe(a.aufgabe_id)}
-                            className="text-blue-800 hover:underline font-medium"
+                            className="text-left text-blue-800 hover:underline font-medium"
                           >
                             {a.bezeichnung}
                           </Knopf>
@@ -1650,7 +1657,7 @@ export function AufgabenGvpWorkspace({
       {/* TAB 5: Fristen & Fortbildungsbedarf */}
       {tab === "fristen" && (
         <div className="grid gap-4 lg:grid-cols-2">
-          <div className="rounded-lg border border-slate-200 bg-white p-4 text-xs">
+          <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 text-xs">
             <h2 className="text-sm font-semibold text-slate-900">
               Fristenliste – Wahlämter, Nachweise & Besetzungsvorgänge ({ws.fristen.length})
             </h2>
@@ -1660,21 +1667,21 @@ export function AufgabenGvpWorkspace({
               <ul className="mt-2 divide-y divide-slate-100">
                 {ws.fristen.map((f) => (
                   <li key={f.id} className="flex items-start justify-between gap-2 py-2">
-                    <div>
+                    <div className="min-w-0 break-words">
                       <Marke farbe={dringlichkeitFarbe(f.dringlichkeit)} mass="mr-1.5 rounded px-1.5 py-0.5 text-[10px]">
                         {f.kategorie}
                       </Marke>
                       <strong className="text-slate-900">{f.titel}</strong>
-                      <div className="text-slate-600">{f.detail}</div>
+                      <div className="text-slate-600">{ersetzeIsoDatenDe(f.detail)}</div>
                     </div>
-                    <span className="shrink-0 font-mono text-slate-500">{f.datum}</span>
+                    <span className="shrink-0 font-mono text-slate-500">{formatiereDatumDe(f.datum)}</span>
                   </li>
                 ))}
               </ul>
             )}
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-white p-4 text-xs">
+          <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 text-xs">
             <h2 className="text-sm font-semibold text-slate-900">
               Fortbildungsbedarf für Nachfolge & Reserve ({ws.fortbildungsbedarf.length})
             </h2>
@@ -1721,7 +1728,7 @@ export function AufgabenGvpWorkspace({
               rechtlicher Vollständigkeit). Fehlende Funktionen lassen sich mit einem Klick als Aufgabe anlegen.
             </p>
           </div>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto max-w-full">
             <Tabelle
               kopf={[
                 "Status", "Funktion & Fundstelle", "Besetzung & Hinweis", "Im Katalog",
@@ -1789,9 +1796,9 @@ export function AufgabenGvpWorkspace({
             <h2 className="text-base font-semibold text-slate-900">
               Bestehenden GVP aus einer Tabelle übernehmen
             </h2>
-            <p className="text-slate-600">
+            <p className="break-words text-slate-600">
               Spalten (Tab- oder Semikolon-getrennt aus Excel/Calc):{" "}
-              <code>Bezeichnung · Bereich · Kürzel · Rolle · Anrechnung · [Topf] · [Herkunft] · [Fundstelle]</code>
+              <code className="break-words">Bezeichnung · Bereich · Kürzel · Rolle · Anrechnung · [Topf] · [Herkunft] · [Fundstelle]</code>
             </p>
           </div>
           <textarea
@@ -1831,7 +1838,7 @@ export function AufgabenGvpWorkspace({
           </div>
 
           {pastePreview && (
-            <div className="overflow-x-auto rounded border border-slate-200">
+            <div className="overflow-x-auto max-w-full rounded border border-slate-200">
               <Tabelle
                 kopf={["Zeile", "Bezeichnung", "Bereich", "Kürzel / Rolle", "Anr.", "Prüfung"]}
                 zelle="px-2 py-1.5"

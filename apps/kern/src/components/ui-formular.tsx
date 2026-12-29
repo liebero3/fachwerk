@@ -40,7 +40,7 @@ export function Auswahl({
   ...rest
 }: SelectHTMLAttributes<HTMLSelectElement> & { optionen: readonly Option[]; leer?: string }) {
   return (
-    <select {...rest} className={className}>
+    <select {...rest} className={className ? `min-w-0 max-w-full ${className}` : "min-w-0 max-w-full"}>
       {leer !== undefined && <option value="">{leer}</option>}
       {optionen.map((o) => {
         const [wert, text] = typeof o === "string" ? [o, o] : o;
@@ -65,7 +65,7 @@ interface FeldRahmen {
 /** Beschriftetes Formularfeld; die Eingabe kommt als Kind. */
 export function Feld({
   label,
-  rahmen = "block",
+  rahmen = "block min-w-0",
   beschriftung = "font-medium text-slate-700",
   children,
 }: FeldRahmen & { children: ReactNode }) {

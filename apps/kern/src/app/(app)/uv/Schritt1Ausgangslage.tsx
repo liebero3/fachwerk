@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { formatHours } from "@fachwerk/schema/client";
 import { Tabelle } from "@/components/ui";
-import { mitKomma } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, formatiereDatumDe, mitKomma } from "@/lib/anzeige";
 import { Knopf, Marke, rechts, stundenAlsCh, umgeschaltet, useUv, useUvAktion } from "./uv-bausteine";
 
 /** Kapazität gegen Bedarf eines Halbjahrs; ohne `halbjahr` gibt es kein gekoppeltes Partner-Halbjahr. */
@@ -179,13 +179,13 @@ export function Schritt1Ausgangslage({
             ...a.abgaenge.map((x) => ({
               person: x,
               marke: { text: `Abgang (${x.sicherheit ?? "geplant"})`, farbe: "rot" as const },
-              angabe: x.datum,
+              angabe: formatiereDatumDe(x.datum),
               angabeFarbe: "font-mono text-slate-600",
             })),
             ...a.befristungen.map((x) => ({
               person: x,
               marke: { text: "Befristet", farbe: "gelb" as const },
-              angabe: x.befristet_bis,
+              angabe: formatiereDatumDe(x.befristet_bis),
               angabeFarbe: "font-mono text-slate-600",
             })),
           ]}
@@ -202,7 +202,7 @@ export function Schritt1Ausgangslage({
             })),
             ...a.halbjahreswechsel.map((x) => ({
               person: x,
-              angabe: mitKomma(x.hinweis),
+              angabe: ersetzeIsoDatenDe(mitKomma(x.hinweis)),
               angabeFarbe: "text-blue-900",
             })),
           ]}

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { formatHours, hasSqliteMagicBytes, type ImportPaketV1 } from "@fachwerk/schema/client";
 import type { PrueflisteErgebnis, RueckkontrolleBericht } from "@fachwerk/fach";
 import { Fehlermeldung, Tabelle } from "@/components/ui";
-import { mitKomma } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, mitKomma } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { Auswahl, Knopf, umgeschaltet } from "../uv/uv-bausteine";
 
@@ -54,7 +54,7 @@ function Prueflistenspalte({
       <ul className={`mt-2 max-h-56 space-y-1 overflow-y-auto text-xs ${farbe}`}>
         {punkte.slice(0, 30).map((w, i) => (
           <li key={i} className={`rounded ${flaeche} px-2 py-1`}>
-            {w.text}
+            {ersetzeIsoDatenDe(mitKomma(w.text))}
           </li>
         ))}
         {punkte.length === 0 && <li className="text-slate-400">{leer}</li>}
@@ -441,7 +441,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                           <td className="px-2.5 py-1.5 font-mono">{e.fach_kuerzel}</td>
                           <td className="px-2.5 py-1.5 font-mono">{e.uv_lehrkraft ?? "–"}</td>
                           <td className="px-2.5 py-1.5 font-mono font-semibold">{e.svws_lehrkraft ?? "–"}</td>
-                          <td className="px-2.5 py-1.5 text-slate-700">{mitKomma(e.detail)}</td>
+                          <td className="px-2.5 py-1.5 text-slate-700">{ersetzeIsoDatenDe(mitKomma(e.detail))}</td>
                         </tr>
                       ))}
                     </Tabelle>

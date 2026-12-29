@@ -5,7 +5,7 @@ import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { PersonenblattDaten } from "@fachwerk/fach";
 import type { AbgangsvorschauAnsicht } from "@/lib/abgangsvorschau";
-import { kopfrechnungText, mitKomma, nameVorname, saldoFarbe } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, formatiereDatumDe, kopfrechnungText, mitKomma, nameVorname, saldoFarbe } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { useDialog } from "@/lib/dialog";
 import { Fehlermeldung } from "./ui";
@@ -215,17 +215,17 @@ export function PersonenSchublade({
                     <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
                       {blatt.wechsel_im_halbjahr && blatt.wechsel_hinweis && (
                         <div>
-                          <strong>Wechsel im Halbjahr:</strong> {mitKomma(blatt.wechsel_hinweis)}
+                          <strong>Wechsel im Halbjahr:</strong> {ersetzeIsoDatenDe(mitKomma(blatt.wechsel_hinweis))}
                         </div>
                       )}
                       {blatt.person.befristet_bis && (
                         <div>
-                          <strong>Befristung:</strong> bis {blatt.person.befristet_bis}
+                          <strong>Befristung:</strong> bis {formatiereDatumDe(blatt.person.befristet_bis)}
                         </div>
                       )}
                       {blatt.person.abgang_voraussichtlich && (
                         <div>
-                          <strong>Abgang:</strong> {blatt.person.abgang_voraussichtlich} (
+                          <strong>Abgang:</strong> {formatiereDatumDe(blatt.person.abgang_voraussichtlich)} (
                           {blatt.person.abgang_sicherheit ?? "ohne Sicherheit"}
                           {blatt.person.abgang_art ? `, ${blatt.person.abgang_art}` : ""})
                         </div>
@@ -257,7 +257,7 @@ export function PersonenSchublade({
                           )}
                           {!u.wirksam_zum_beginn && (
                             <span className="ml-1.5 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-900">
-                              ab {u.gilt_ab}
+                              ab {formatiereDatumDe(u.gilt_ab)}
                             </span>
                           )}
                         </div>

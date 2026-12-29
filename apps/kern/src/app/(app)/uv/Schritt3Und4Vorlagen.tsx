@@ -5,7 +5,7 @@ import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { ExcelRuecklaufPruefung, UvLerngruppeZeile, UvWorkspaceDaten } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
-import { FACHSTATUS, lerngruppeMitJahrgang } from "@/lib/anzeige";
+import { FACHSTATUS, formatiereDatumDe, lerngruppeMitJahrgang } from "@/lib/anzeige";
 import { KEINE_VERBINDUNG } from "@/lib/api-client";
 import { Fachleiste, Knopf, lehrkraefteNachKuerzel, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 
@@ -79,7 +79,7 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
                     {FACHSTATUS[f.status] ?? f.status}
                   </span>
                   {f.eingereicht_am && (
-                    <span className="ml-1.5 text-[10px] text-slate-500">{f.eingereicht_am}</span>
+                    <span className="ml-1.5 text-[10px] text-slate-500">{formatiereDatumDe(f.eingereicht_am)}</span>
                   )}
                 </td>
                 <td className="px-3 py-2 text-right font-mono">{f.lerngruppen_anzahl}</td>

@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { PortalRueckImportErgebnis, PortalStatusAnsicht } from "@fachwerk/fach";
 import { Meldung, Tabelle } from "@/components/ui";
 import { Knopf, Marke, TextBereich, TextFeld } from "@/components/ui-formular";
+import { formatiereDatumDe, formatiereZeitpunktDe } from "@/lib/anzeige";
 import { useAktion } from "@/lib/formular";
 
 type Schluessel = PortalStatusAnsicht["kern_public_keys"];
@@ -264,7 +265,7 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
           wert={`Hin #${status.letzte_hin_nr} · Rück #${status.letzte_rueck_nr}`}
           text={
             status.letzter_export_am
-              ? `Export ${status.letzter_export_am.slice(0, 16).replace("T", " ")}`
+              ? `Export ${formatiereZeitpunktDe(status.letzter_export_am)}`
               : "Noch kein Export"
           }
         />
@@ -528,8 +529,8 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
             </div>
             <div className="font-mono text-lg font-bold tracking-wider text-slate-900">{erzeugterCode.code}</div>
             <div className="text-slate-700">
-              Gültig bis {erzeugterCode.gueltig_bis}. Nach dem Erzeugen bitte ein neues Hin-Paket ans Portal übertragen,
-              damit das Portal den Hash des Codes kennt.
+              Gültig bis {formatiereDatumDe(erzeugterCode.gueltig_bis)}. Nach dem Erzeugen bitte ein neues Hin-Paket ans
+              Portal übertragen, damit das Portal den Hash des Codes kennt.
             </div>
           </div>
         )}
@@ -556,7 +557,9 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
                   )}
                 </td>
                 <td className="px-3 py-1.5 text-slate-600">
-                  {p.offene_codes > 0 ? `${p.offene_codes} (bis ${p.naechster_code_gueltig_bis})` : "–"}
+                  {p.offene_codes > 0
+                    ? `${p.offene_codes} (bis ${formatiereDatumDe(p.naechster_code_gueltig_bis)})`
+                    : "–"}
                 </td>
                 <td className="px-3 py-1.5 text-right space-x-2">
                   <Knopf
@@ -600,7 +603,9 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
           >
             {status.paket_log.map((l) => (
               <tr key={l.eintrag_id}>
-                <td className="px-2 py-1.5 font-mono text-slate-700">{l.zeitpunkt.slice(0, 19).replace("T", " ")}</td>
+                <td className="px-2 py-1.5 font-mono text-slate-700">
+                  {formatiereZeitpunktDe(l.zeitpunkt, true)}
+                </td>
                 <td className="px-2 py-1.5">
                   <Marke farbe={l.richtung === "hin" ? "blau" : "gruen"}>
                     {l.richtung === "hin" ? "Kern → Portal" : "Portal → Kern"}

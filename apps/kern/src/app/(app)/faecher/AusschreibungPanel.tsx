@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { formatHours } from "@fachwerk/schema/client";
 import type { AusschreibungsGrundlagenDaten } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
+import { formatiereDatumDe } from "@/lib/anzeige";
 import { Knopf, Marke, rechts } from "../uv/uv-bausteine";
 
 function Kennzahl({
@@ -98,7 +99,8 @@ export function AusschreibungPanel({
                 <div>
                   <div className="font-semibold text-slate-900">{a.bezeichnung}</div>
                   <div className="mt-0.5 text-slate-600">
-                    Bisher: {personKnopf(a)} (Abgang {a.abgang_voraussichtlich}, {a.abgang_sicherheit}) · Rolle:{" "}
+                    Bisher: {personKnopf(a)} (Abgang {formatiereDatumDe(a.abgang_voraussichtlich)},{" "}
+                    {a.abgang_sicherheit}) · Rolle:{" "}
                     {a.rolle}
                     {a.anrechnung_ch > 0 && ` · ${formatHours(a.anrechnung_ch)} Std. Anrechnung`}
                   </div>
@@ -130,7 +132,8 @@ export function AusschreibungPanel({
                     {a.bezeichnung} <span className="text-slate-500">({a.rolle})</span>
                   </td>
                   <td className="px-2.5 py-2">
-                    {personKnopf(a)} <span className="text-slate-500">{a.abgang_voraussichtlich}</span>
+                    {personKnopf(a)}{" "}
+                    <span className="text-slate-500">{formatiereDatumDe(a.abgang_voraussichtlich)}</span>
                   </td>
                   <td className="px-2.5 py-2 text-slate-700">{a.weitere_traeger.join(", ") || "–"}</td>
                   <td className="px-2.5 py-2 text-slate-700">

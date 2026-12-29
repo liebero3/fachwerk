@@ -10,6 +10,7 @@ import {
 } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
 import { Kontexthinweis } from "@/components/AppShell";
+import { ersetzeIsoDatenDe, formatiereDatumDe } from "@/lib/anzeige";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -233,7 +234,7 @@ export default async function LagebildPage({
                   · aktive Variante <strong>„{ctx.variante.bezeichnung}“</strong>
                 </>
               ) : null}
-              {" · "}Stand {heute}
+              {" · "}Stand {formatiereDatumDe(heute)}
             </>
           ) : (
             "Noch kein Planstand vorhanden – die Einrichtungs-Checkliste führt durch die ersten Schritte."
@@ -338,9 +339,9 @@ export default async function LagebildPage({
                     marke={KATEGORIE_TEXT[f.kategorie]}
                     farbe={DRINGLICHKEIT_FARBE[f.dringlichkeit]}
                     titel={f.titel}
-                    rechts={f.datum}
+                    rechts={formatiereDatumDe(f.datum)}
                   >
-                    {f.detail}
+                    {ersetzeIsoDatenDe(f.detail)}
                   </Eintrag>
                 ))}
               </Liste>
