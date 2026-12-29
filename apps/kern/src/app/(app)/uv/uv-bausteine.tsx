@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useState, type ComponentProps, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type { UvFachStatusZeile, UvLehrkraftZeile, UvWorkspaceDaten } from "@fachwerk/fach";
 import type { Spalte, Statusmeldung } from "@/components/ui";
@@ -24,23 +24,26 @@ export type Melde = (msg: Statusmeldung & { umkehrbar?: boolean }) => void;
 export function useAktion(melde: Melde) {
   const router = useRouter();
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const meldeFehler = (text: string) => melde({ type: "err", text });
+  const meldeFehler = useCallback((text: string) => melde({ type: "err", text }), [melde]);
 
-  async function sende<T = unknown>(url: string, body: unknown, opts: AktionsOptionen<T> = {}): Promise<T | null> {
-    setBusyKey(opts.key ?? "aktion");
-    const r = await sendeJson<T>(url, body, { fallback: opts.fehler });
-    setBusyKey(null);
-    if (!r.ok) {
-      meldeFehler(r.error);
-      return null;
-    }
-    if (opts.erfolg) {
-      const text = typeof opts.erfolg === "string" ? opts.erfolg : opts.erfolg(r.data);
-      melde({ type: "ok", text, umkehrbar: opts.umkehrbar });
-      router.refresh();
-    }
-    return r.data;
-  }
+  const sende = useCallback(
+    async <T = unknown,>(url: string, body: unknown, opts: AktionsOptionen<T> = {}): Promise<T | null> => {
+      setBusyKey(opts.key ?? "aktion");
+      const r = await sendeJson<T>(url, body, { fallback: opts.fehler });
+      setBusyKey(null);
+      if (!r.ok) {
+        meldeFehler(r.error);
+        return null;
+      }
+      if (opts.erfolg) {
+        const text = typeof opts.erfolg === "string" ? opts.erfolg : opts.erfolg(r.data);
+        melde({ type: "ok", text, umkehrbar: opts.umkehrbar });
+        router.refresh();
+      }
+      return r.data;
+    },
+    [melde, meldeFehler, router],
+  );
 
   return { busy: busyKey !== null, busyKey, meldeFehler, sende };
 }

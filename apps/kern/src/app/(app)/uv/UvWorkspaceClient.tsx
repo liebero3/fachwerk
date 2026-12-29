@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { UvWorkspaceDaten } from "@fachwerk/fach";
@@ -154,14 +154,23 @@ export function UvWorkspaceClient({
 
   const kannSchreiben = ws.ist_planung && !ws.ist_variante;
   const planId = ws.plan.plan_id;
+  const hatRueckgaengig = ws.hat_rueckgaengig;
 
-  async function handleUndo() {
-    if (!kannSchreiben || !ws.hat_rueckgaengig || busyGlobal) return;
+  const handleUndo = useCallback(async () => {
+    if (!kannSchreiben || !hatRueckgaengig || busyGlobal) return;
     await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
       fehler: "Rückgängig fehlgeschlagen.",
       erfolg: "Letzte Änderung zurückgenommen.",
     });
-  }
+  }, [kannSchreiben, hatRueckgaengig, busyGlobal, sende, planId]);
+
+  const rueckmeldung = useMemo(
+    () =>
+      msg
+        ? { ...msg, rueckgaengig: msg.umkehrbar && kannSchreiben && hatRueckgaengig ? handleUndo : undefined }
+        : null,
+    [msg, kannSchreiben, hatRueckgaengig, handleUndo],
+  );
 
   // Globales Strg+Z für die letzte UV-Handlung (nur außerhalb von Textfeldern)
   useEffect(() => {
@@ -169,7 +178,7 @@ export function UvWorkspaceClient({
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
-        if (kannSchreiben && ws.hat_rueckgaengig) {
+        if (kannSchreiben && hatRueckgaengig) {
           e.preventDefault();
           void handleUndo();
         }
@@ -177,7 +186,7 @@ export function UvWorkspaceClient({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [kannSchreiben, hatRueckgaengig, handleUndo]);
 
   /** Aktionen der drei Kurzformulare; `true` leert die Eingabe und klappt das Formular zu. */
   const anlegen = {
@@ -330,10 +339,7 @@ export function UvWorkspaceClient({
         />
       ))}
 
-      <Rueckmeldung
-        msg={msg && { ...msg, rueckgaengig: msg.umkehrbar && ws.hat_rueckgaengig ? handleUndo : undefined }}
-        onSchliessen={schliesseMeldung}
-      />
+      <Rueckmeldung msg={rueckmeldung} onSchliessen={schliesseMeldung} />
 
       {/* 6-Schritte-Stepper (jederzeit frei anspringbar!) */}
       <nav aria-label="Unterrichtsverteilung 6 Schritte" className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
