@@ -5,7 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { hasSqliteMagicBytes, hasZipMagicBytes, type DiagnoseBericht, type ImportPaketV1 } from "@fachwerk/schema";
 import type { SqliteReadonlyAdapter } from "../adapter.ts";
-import { erstelleDiagnoseBericht, extrahiereImportPaket } from "../extractor.ts";
+import { erstelleDiagnoseBericht, extrahiereImportPaket, type ExtraktionOptionen } from "../extractor.ts";
 import { extractSqliteFromZipSafe } from "../zip-safe.ts";
 
 export async function nodeSha256(text: string): Promise<string> {
@@ -102,7 +102,7 @@ export function openNodeSqliteReadonly(inputPath: string): SqliteReadonlyAdapter
 
 export async function extrahiereAusDateiNode(
   inputPath: string,
-  optionen?: { abschnittId?: number; erzeugtAm?: string },
+  optionen?: ExtraktionOptionen,
 ): Promise<ImportPaketV1> {
   const adapter = openNodeSqliteReadonly(inputPath);
   try {

@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +17,12 @@ import {
 import { diagnoseAusDateiNode, extrahiereAusDateiNode } from "./adapters/node-sqlite.ts";
 import { extrahiereAusBytesWasm } from "./adapters/wasm-sqlite.ts";
 import { stufenAusLehramt } from "./asd.ts";
+import {
+  berechneSaltFingerabdruck,
+  berechneTeilgruppenBloomFilter,
+  hmacSha256Bytes,
+  sha256Bytes,
+} from "./bloom-hmac.ts";
 import { extractSqliteFromZipSafe } from "./zip-safe.ts";
 
 function buildSyntheticSvwsSqlite(dbPath: string): void {
@@ -430,6 +438,259 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       } finally {
         connR8.sqlite.close();
       }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Z3 Parität: Pure-JS sha256Bytes & hmacSha256Bytes stimmen bit-genau mit node:crypto und RFC 4231 überein", () => {
+    const toHex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+    const fromHex = (h: string) => new Uint8Array(Buffer.from(h, "hex"));
+    const utf8 = (s: string) => new Uint8Array(Buffer.from(s, "utf-8"));
+
+    // SHA-256 Standard- und Blockgrenzen-Fälle (0, 3, 55, 56, 63, 64, 65, 119, 120, 128, 500 Bytes, UTF-8)
+    const shaFaelle: Uint8Array[] = [
+      new Uint8Array(0),
+      utf8("abc"),
+      utf8("a".repeat(55)),
+      utf8("a".repeat(56)),
+      utf8("a".repeat(63)),
+      utf8("a".repeat(64)),
+      utf8("a".repeat(65)),
+      utf8("a".repeat(119)),
+      utf8("a".repeat(120)),
+      utf8("a".repeat(128)),
+      utf8("Fachwerk-Prüfung äöüß € – " + "x".repeat(500)),
+    ];
+    for (const input of shaFaelle) {
+      const erwartet = crypto.createHash("sha256").update(input).digest("hex");
+      expect(toHex(sha256Bytes(input))).toBe(erwartet);
+    }
+
+    // Offizielle RFC-4231-Testvektoren (Cases 1–7, inkl. 131-Byte-Schlüssel > 64 Bytes)
+    const rfc4231: Array<{ name: string; key: Uint8Array; data: Uint8Array; mac: string }> = [
+      {
+        name: "Case 1",
+        key: fromHex("0b".repeat(20)),
+        data: utf8("Hi There"),
+        mac: "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+      },
+      {
+        name: "Case 2",
+        key: utf8("Jefe"),
+        data: utf8("what do ya want for nothing?"),
+        mac: "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+      },
+      {
+        name: "Case 3",
+        key: fromHex("aa".repeat(20)),
+        data: fromHex("dd".repeat(50)),
+        mac: "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe",
+      },
+      {
+        name: "Case 4",
+        key: fromHex("0102030405060708090a0b0c0d0e0f10111213141516171819"),
+        data: fromHex("cd".repeat(50)),
+        mac: "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
+      },
+      {
+        name: "Case 5 (full SHA-256)",
+        key: fromHex("0c".repeat(20)),
+        data: utf8("Test With Truncation"),
+        mac: "a3b6167473100ee06e0c796c2955552b" + crypto.createHmac("sha256", fromHex("0c".repeat(20))).update("Test With Truncation").digest("hex").slice(32),
+      },
+      {
+        name: "Case 6 (key > 64 bytes: 131 bytes)",
+        key: fromHex("aa".repeat(131)),
+        data: utf8("Test Using Larger Than Block-Size Key - Hash Key First"),
+        mac: "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+      },
+      {
+        name: "Case 7 (key 131 bytes, data > 64 bytes)",
+        key: fromHex("aa".repeat(131)),
+        data: utf8("This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm."),
+        mac: "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+      },
+    ];
+    for (const v of rfc4231) {
+      const got = toHex(hmacSha256Bytes(v.key, v.data));
+      expect(got, v.name).toBe(v.mac);
+      expect(got, `${v.name} vs node:crypto`).toBe(crypto.createHmac("sha256", v.key).update(v.data).digest("hex"));
+    }
+
+    // Randfälle: leerer Schlüssel, genau 64 Bytes, 65 Bytes, 200 Bytes, leere Nachricht
+    for (const keyLen of [0, 1, 32, 64, 65, 200]) {
+      const key = new Uint8Array(keyLen).map((_, i) => (i * 37 + 13) & 0xff);
+      for (const msg of [new Uint8Array(0), utf8("fachwerk-tg-v1|301|3|42"), utf8("Ü".repeat(90))]) {
+        expect(toHex(hmacSha256Bytes(key, msg))).toBe(
+          crypto.createHmac("sha256", key).update(msg).digest("hex"),
+        );
+      }
+    }
+
+    // Fingerabdruck-Parität
+    const salt = "  SchulSalt-2026-Geheim!  ";
+    const erwartetFp = crypto
+      .createHash("sha256")
+      .update(`fachwerk-bf-salt-fp-v1:${salt.trim()}`, "utf-8")
+      .digest("hex")
+      .slice(0, 16);
+    expect(berechneSaltFingerabdruck(salt)).toBe(erwartetFp);
+  });
+
+  it("Z3 Extraktor & CLI: HMAC-Salt erzeugt deterministische Filter, schützt Klartext-Salt und weist zu kurze Salts ab", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-svws-salt-"));
+    try {
+      const sqlitePath = path.join(tmpDir, "svws-tg.sqlite");
+      buildSyntheticSvwsSqlite(sqlitePath);
+      const db = new DatabaseSync(sqlitePath);
+      db.exec(`
+        UPDATE SchuelerLeistungsdaten SET Fachlehrer_ID = 101 WHERE ID = 505;
+        INSERT INTO SchuelerLeistungsdaten VALUES (506, 402, 3, 'PUK', NULL, 102, 4.0, NULL, '-', NULL, NULL, NULL);
+        INSERT INTO SchuelerLeistungsdaten VALUES (507, 404, 3, 'PUK', NULL, 102, 4.0, NULL, '-', NULL, NULL, NULL);
+      `);
+      db.close();
+
+      const fixZeit = "2026-10-15T10:00:00.000Z";
+      const saltA = "GeheimerSchulSalt-Alpha-2026!";
+      const saltB = "AndererSchulSalt-Bravo-2026!!";
+      const rawBytes = new Uint8Array(fs.readFileSync(sqlitePath));
+
+      // Zu kurzer Salt (< 16 Zeichen) wird abgewiesen, ohne den Klartext-Salt in der Fehlermeldung zu nennen
+      expect(() => berechneTeilgruppenBloomFilter(301, 3, [1, 2], "zu-kurz-15zeich")).toThrow(/mindestens 16 Zeichen/);
+      await expect(extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit, teilgruppenSalt: "kurz1234567890" })).rejects.toThrow(
+        /mindestens 16 Zeichen/,
+      );
+      await expect(
+        extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit, teilgruppenSalt: "   123456789012345   " }),
+      ).rejects.toThrow(/mindestens 16 Zeichen/);
+
+      // Ohne Salt -> v0 + Empfehlungshinweis in paket.warnungen
+      const pktV0 = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit });
+      expect(pktV0.teilgruppen_bf_version).toBe("v0");
+      expect(pktV0.teilgruppen_bf_salt_fingerprint).toBeUndefined();
+      expect(pktV0.warnungen.some((w) => w.code === "TEILGRUPPEN_BF_OHNE_SALT" && w.kategorie === "zur_kenntnis")).toBe(
+        true,
+      );
+
+      // Mit Salt A (Node & WASM) -> bit-identisches hmac-v1 Paket, deterministisch, ohne Klartext-Salt
+      const pktNodeA1 = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit, teilgruppenSalt: saltA });
+      const pktNodeA2 = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit, teilgruppenSalt: `  ${saltA}  ` });
+      const pktWasmA = await extrahiereAusBytesWasm(rawBytes, { erzeugtAm: fixZeit, teilgruppenSalt: saltA });
+
+      expect(pktNodeA1.teilgruppen_bf_version).toBe("hmac-v1");
+      expect(pktNodeA1.teilgruppen_bf_salt_fingerprint).toBe(berechneSaltFingerabdruck(saltA));
+      expect(pktNodeA1.teilgruppen_bf_salt_fingerprint).toMatch(/^[0-9a-f]{16}$/);
+      expect(pktNodeA2.paket_sha256).toBe(pktNodeA1.paket_sha256);
+      expect(pktWasmA.paket_sha256).toBe(pktNodeA1.paket_sha256);
+      expect(pktNodeA1.warnungen.some((w) => w.code === "TEILGRUPPEN_BF_OHNE_SALT")).toBe(false);
+
+      const tgA = pktNodeA1.lerngruppen.filter((l) => l.teilgruppen_bf).map((l) => l.teilgruppen_bf!);
+      expect(tgA).toHaveLength(2);
+      const serializedA = JSON.stringify(pktNodeA1);
+      expect(serializedA).not.toContain(saltA);
+
+      // Mit anderem Salt B -> anderer Fingerabdruck & komplett andere Bloom-Filter
+      const pktNodeB = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit, teilgruppenSalt: saltB });
+      expect(pktNodeB.teilgruppen_bf_version).toBe("hmac-v1");
+      expect(pktNodeB.teilgruppen_bf_salt_fingerprint).not.toBe(pktNodeA1.teilgruppen_bf_salt_fingerprint);
+      const tgB = pktNodeB.lerngruppen.filter((l) => l.teilgruppen_bf).map((l) => l.teilgruppen_bf!);
+      expect(tgB).not.toEqual(tgA);
+      expect(JSON.stringify(pktNodeB)).not.toContain(saltB);
+
+      // CLI-Prüfung: Priorität (--salt > --salt-file > FACHWERK_BF_SALT), Konflikt-Fehler, kein Salt auf stdout/stderr
+      const cliPath = path.resolve(import.meta.dirname, "../../../apps/extraktor/src/cli.ts");
+      const saltFilePath = path.join(tmpDir, "salt.txt");
+      fs.writeFileSync(saltFilePath, `${saltB}\n`, "utf-8");
+
+      // 1. --salt-file gewinnt vor FACHWERK_BF_SALT; Klartext-Salt niemals in stdout/stderr
+      const outFile1 = path.join(tmpDir, "out-file.json");
+      const runFile = spawnSync(
+        process.execPath,
+        ["--experimental-strip-types", cliPath, "extract", sqlitePath, "-o", outFile1, "--salt-file", saltFilePath],
+        {
+          encoding: "utf-8",
+          env: { ...process.env, FACHWERK_BF_SALT: saltA },
+        },
+      );
+      expect(runFile.status).toBe(0);
+      expect(runFile.stdout).not.toContain(saltB);
+      expect(runFile.stderr).not.toContain(saltB);
+      expect(runFile.stderr).not.toContain(saltA);
+      expect(runFile.stderr).toContain("hmac-v1");
+      expect(runFile.stderr).toContain(berechneSaltFingerabdruck(saltB));
+      const cliPkt1 = JSON.parse(fs.readFileSync(outFile1, "utf-8"));
+      expect(cliPkt1.teilgruppen_bf_salt_fingerprint).toBe(berechneSaltFingerabdruck(saltB));
+
+      // 2. --salt gewinnt vor FACHWERK_BF_SALT
+      const outFile2 = path.join(tmpDir, "out-arg.json");
+      const runArg = spawnSync(
+        process.execPath,
+        ["--experimental-strip-types", cliPath, "extract", sqlitePath, "-o", outFile2, "--salt", saltA],
+        {
+          encoding: "utf-8",
+          env: { ...process.env, FACHWERK_BF_SALT: saltB },
+        },
+      );
+      expect(runArg.status).toBe(0);
+      expect(runArg.stderr).not.toContain(saltA);
+      expect(runArg.stderr).toContain(berechneSaltFingerabdruck(saltA));
+      const cliPkt2 = JSON.parse(fs.readFileSync(outFile2, "utf-8"));
+      expect(cliPkt2.teilgruppen_bf_salt_fingerprint).toBe(berechneSaltFingerabdruck(saltA));
+
+      // 3. FACHWERK_BF_SALT greift ohne CLI-Option
+      const outFile3 = path.join(tmpDir, "out-env.json");
+      const runEnv = spawnSync(
+        process.execPath,
+        ["--experimental-strip-types", cliPath, "extract", sqlitePath, "-o", outFile3],
+        {
+          encoding: "utf-8",
+          env: { ...process.env, FACHWERK_BF_SALT: saltA },
+        },
+      );
+      expect(runEnv.status).toBe(0);
+      expect(runEnv.stderr).not.toContain(saltA);
+      expect(JSON.parse(fs.readFileSync(outFile3, "utf-8")).teilgruppen_bf_salt_fingerprint).toBe(
+        berechneSaltFingerabdruck(saltA),
+      );
+
+      // 4. --salt und --salt-file gleichzeitig -> Fehler
+      const runBoth = spawnSync(
+        process.execPath,
+        [
+          "--experimental-strip-types",
+          cliPath,
+          "extract",
+          sqlitePath,
+          "-o",
+          path.join(tmpDir, "out-err.json"),
+          "--salt",
+          saltA,
+          "--salt-file",
+          saltFilePath,
+        ],
+        { encoding: "utf-8" },
+      );
+      expect(runBoth.status).not.toBe(0);
+      expect(runBoth.stderr).toContain("nicht gleichzeitig");
+      expect(runBoth.stderr).not.toContain(saltA);
+      expect(runBoth.stderr).not.toContain(saltB);
+
+      // 5. Fehlende --salt-file -> Fehler
+      const runMissing = spawnSync(
+        process.execPath,
+        [
+          "--experimental-strip-types",
+          cliPath,
+          "extract",
+          sqlitePath,
+          "--salt-file",
+          path.join(tmpDir, "existiert-nicht.txt"),
+        ],
+        { encoding: "utf-8" },
+      );
+      expect(runMissing.status).not.toBe(0);
+      expect(runMissing.stderr).toContain("nicht lesbar");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

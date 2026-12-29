@@ -51,16 +51,68 @@ import { addiere, anhaengen, aufnehmen, EBENE_ENTSCHEIDUNG, felder, legeVorabBac
 import { Fachfehler } from "./validierung.ts";
 import type { PlanAbzug } from "./types.ts";
 
+interface BloomFilterMeta {
+  version: "v0" | "hmac-v1";
+  saltFingerprint: string | null;
+}
+
+interface ParsedBloomFilter extends BloomFilterMeta {
+  hex: string;
+}
+
+interface TeilgruppenSaltWechsel {
+  basis: string;
+  altVersion: "v0" | "hmac-v1";
+  altFingerprint: string | null;
+}
+
 /** R8: Extrahiert Basis-Schlüssel vor `_TG_` für Teilgruppen einer Klasse/Fach/Kursart. */
 function extrahiereTeilgruppenBasis(svwsKey: string): string | null {
   const m = /^(KV_\d+_\d+_[^_|]+)_TG_/.exec(svwsKey);
   return m ? m[1]! : null;
 }
 
-function extrahiereBloomFilter(svwsLgId: string | null | undefined): string | null {
+/** Z3: Parst sowohl `|BF:<hex>` (v0) als auch `|BF1:<fp>:<hex>` (hmac-v1). */
+function extrahiereBloomFilter(svwsLgId: string | null | undefined): ParsedBloomFilter | null {
   if (!svwsLgId) return null;
-  const m = /\|BF:([0-9a-f]{32})$/.exec(svwsLgId);
-  return m ? m[1]! : null;
+  const mV1 = /\|BF1:([0-9a-f]{16}):([0-9a-f]{32})$/.exec(svwsLgId);
+  if (mV1) {
+    return { version: "hmac-v1", saltFingerprint: mV1[1]!, hex: mV1[2]! };
+  }
+  const mV0 = /\|BF:([0-9a-f]{32})$/.exec(svwsLgId);
+  if (mV0) {
+    return { version: "v0", saltFingerprint: null, hex: mV0[1]! };
+  }
+  return null;
+}
+
+function ermittlePaketBfMeta(paket: ImportPaketV1): BloomFilterMeta {
+  if (paket.teilgruppen_bf_version === "hmac-v1" && paket.teilgruppen_bf_salt_fingerprint) {
+    return { version: "hmac-v1", saltFingerprint: paket.teilgruppen_bf_salt_fingerprint };
+  }
+  return { version: "v0", saltFingerprint: null };
+}
+
+function sindBloomFilterKompatibel(a: BloomFilterMeta, b: BloomFilterMeta): boolean {
+  if (a.version !== b.version) return false;
+  if (a.version === "hmac-v1") {
+    return a.saltFingerprint !== null && a.saltFingerprint === b.saltFingerprint;
+  }
+  return true;
+}
+
+function formatiereSvwsLerngruppeId(svwsKey: string, bf: string | undefined, bfMeta: BloomFilterMeta): string {
+  if (!bf) return svwsKey;
+  if (bfMeta.version === "hmac-v1" && bfMeta.saltFingerprint) {
+    return `${svwsKey}|BF1:${bfMeta.saltFingerprint}:${bf}`;
+  }
+  return `${svwsKey}|BF:${bf}`;
+}
+
+function formatiereBfVersionLabel(version: "v0" | "hmac-v1", saltFingerprint: string | null): string {
+  return version === "hmac-v1" && saltFingerprint
+    ? `hmac-v1 (Fingerabdruck ${saltFingerprint})`
+    : "v0 (ohne Salt)";
 }
 
 function bloomJaccard(hexA: string, hexB: string): number {
@@ -96,18 +148,25 @@ function ladeSvwsPersonen(db: FachwerkDb): Map<number, string> {
 }
 
 /**
- * R8 & P2-15: Ordnet eingehende Teilgruppen derselben Klasse/Fach/Kursart über die größte
+ * R8 & P2-15 & Z3: Ordnet eingehende Teilgruppen derselben Klasse/Fach/Kursart über die größte
  * Schnittmenge (128-Bit-Bloom-Filter, ohne Schüler-IDs) stabil an bestehende Lerngruppen-IDs.
- * Bei Gleichstand entscheidet die bisherige Lehrkraft; bleibt ein echter Gleichstand, wird er gemeldet.
+ * Bloom-Filter werden nur verglichen, wenn Version und (bei hmac-v1) Salt-Fingerabdruck exakt
+ * übereinstimmen; ansonsten erfolgt ein sauberer Rückfall auf das Lehrkraft-Matching samt Hinweis.
  */
 function loeseTeilgruppenZuordnung(
   db: FachwerkDb,
   planId: string,
   eingehend: ImportPaketV1["lerngruppen"],
   svwsPersonZuPid: Map<number, string>,
-): { lgIdBySvwsKey: Map<string, string>; unklareBasen: string[] } {
+  paketBfMeta: BloomFilterMeta,
+): {
+  lgIdBySvwsKey: Map<string, string>;
+  unklareBasen: string[];
+  saltWechsel: TeilgruppenSaltWechsel[];
+} {
   const lgIdBySvwsKey = new Map<string, string>();
   const unklareBasen: string[] = [];
+  const saltWechsel: TeilgruppenSaltWechsel[] = [];
 
   // Bisherige Hauptlehrkräfte aus importierten Zuteilungen (ohne Doppelbesetzung)
   const hauptPersonIds = new Map<string, Set<string>>();
@@ -128,7 +187,7 @@ function loeseTeilgruppenZuordnung(
   // Bestehende Teilgruppen nach Basis-Präfix gruppieren
   const altByBasis = new Map<
     string,
-    Array<{ lerngruppe_id: string; bf: string | null; hauptPersonIds: Set<string> }>
+    Array<{ lerngruppe_id: string; bf: ParsedBloomFilter | null; hauptPersonIds: Set<string> }>
   >();
   const prefix = `LG_${planId}_`;
   for (const b of db.select().from(lerngruppe).where(eq(lerngruppe.plan_id, planId)).all()) {
@@ -163,11 +222,29 @@ function loeseTeilgruppenZuordnung(
       continue;
     }
 
-    // Score-Matrix (Jaccard + Lehrkraft-Tie-Breaker bei Gleichstand)
+    // Z3: Kompatibilitätsprüfung von Version und Salt-Fingerabdruck vor jeder Jaccard-Berechnung
+    const inkompatibleAlt = altMitBf.filter((a) => !sindBloomFilterKompatibel(paketBfMeta, a.bf!));
+    const alleAltKompatibel = inkompatibleAlt.length === 0;
+    if (!alleAltKompatibel) {
+      const gesehen = new Set<string>();
+      for (const alt of inkompatibleAlt) {
+        const key = `${alt.bf!.version}:${alt.bf!.saltFingerprint ?? ""}`;
+        if (gesehen.has(key)) continue;
+        gesehen.add(key);
+        saltWechsel.push({
+          basis,
+          altVersion: alt.bf!.version,
+          altFingerprint: alt.bf!.saltFingerprint,
+        });
+      }
+    }
+
+    // Score-Matrix (Jaccard nur bei kompatiblen Filtern + Lehrkraft-Matching)
     const pairs: Array<{
       neuIdx: number;
       altIdx: number;
       jaccard: number;
+      bfKompatibel: boolean;
       lehrerMatch: number;
     }> = [];
     for (let ni = 0; ni < neuList.length; ni++) {
@@ -180,16 +257,18 @@ function loeseTeilgruppenZuordnung(
       );
       for (let ai = 0; ai < altMitBf.length; ai++) {
         const alt = altMitBf[ai]!;
-        const jaccard = bloomJaccard(neu.teilgruppen_bf!, alt.bf!);
+        const bfKompatibel = sindBloomFilterKompatibel(paketBfMeta, alt.bf!);
+        const jaccard = bfKompatibel ? bloomJaccard(neu.teilgruppen_bf!, alt.bf!.hex) : 0;
         const lehrerMatch = [...neuHauptPids].some((pid) => alt.hauptPersonIds.has(pid)) ? 1 : 0;
-        pairs.push({ neuIdx: ni, altIdx: ai, jaccard, lehrerMatch });
+        pairs.push({ neuIdx: ni, altIdx: ai, jaccard, bfKompatibel, lehrerMatch });
       }
     }
 
-    // Z2: Rauschfestes Matching — ein Bloom-Signal gilt nur als eindeutig stark, wenn
-    // die Überlappung >= 0.35 liegt und der Vorsprung vor der zweitbesten Alternative >= 0.10 beträgt.
-    // Bei starker Fluktuation/Rauschen (schwache oder knappe Schnittmenge) entscheidet zuerst die
-    // bisherige Lehrkraft; ohne eindeutige Lehrkraft-Übereinstimmung wird TEILGRUPPEN_ZUORDNUNG_UNKLAR gemeldet.
+    // Z2: Rauschfestes Matching — ein Bloom-Signal gilt nur als eindeutig stark, wenn alle
+    // Altfilter dieser Gruppe kompatibel sind, die Überlappung >= 0.35 liegt und der Vorsprung
+    // vor der zweitbesten Alternative >= 0.10 beträgt.
+    // Bei inkompatiblem Salt/Verfahren oder Rauschen entscheidet zuerst die bisherige Lehrkraft;
+    // ohne eindeutige Lehrkraft-Übereinstimmung wird TEILGRUPPEN_ZUORDNUNG_UNKLAR gemeldet.
     const MIN_BF_JACCARD_STARK = 0.35;
     const MIN_BF_ABSTAND = 0.10;
     const starkerBfPaar = new Set<string>();
@@ -198,10 +277,12 @@ function loeseTeilgruppenZuordnung(
       const cands = pairs
         .filter((p) => p.neuIdx === ni)
         .sort((a, b) => b.jaccard - a.jaccard || b.lehrerMatch - a.lehrerMatch);
-      const best = cands[0];
-      const second = cands[1];
+      const best = alleAltKompatibel ? cands[0] : undefined;
+      const second = alleAltKompatibel ? cands[1] : undefined;
       const abstand = best ? best.jaccard - (second?.jaccard ?? 0) : 0;
-      const istStark = Boolean(best && best.jaccard >= MIN_BF_JACCARD_STARK && (!second || abstand >= MIN_BF_ABSTAND));
+      const istStark = Boolean(
+        alleAltKompatibel && best && best.jaccard >= MIN_BF_JACCARD_STARK && (!second || abstand >= MIN_BF_ABSTAND),
+      );
       if (istStark && best) {
         starkerBfPaar.add(`${best.neuIdx}:${best.altIdx}`);
       } else {
@@ -214,7 +295,7 @@ function loeseTeilgruppenZuordnung(
 
     // Gieriges Maximum-Weight-Matching:
     // 1. Eindeutig starke Bloom-Überlappungen (schlagen auch Lehrkraftwechsel)
-    // 2. Bei schwachem/knappem Bloom-Signal gewinnt lehrerMatch VOR verrauschtem Jaccard
+    // 2. Bei schwachem/knappem/inkompatiblem Bloom-Signal gewinnt lehrerMatch VOR Jaccard
     // 3. Deterministischer Tie-Breaker über bestehende Lerngruppen-ID
     pairs.sort((a, b) => {
       const aStark = starkerBfPaar.has(`${a.neuIdx}:${a.altIdx}`) ? 1 : 0;
@@ -261,7 +342,7 @@ function loeseTeilgruppenZuordnung(
     }
   }
 
-  return { lgIdBySvwsKey, unklareBasen };
+  return { lgIdBySvwsKey, unklareBasen, saltWechsel };
 }
 
 /** Bildet Fremdsprachen-Statistikkürzel (z. B. F6, L6, S0, S8, E5) auf das Lehrbefähigungs-Basiskürzel ab. */
@@ -458,12 +539,24 @@ export function erstelleImportPruefliste(
     .all()
     .filter((z) => bestehendePlanLgIds.has(z.lg));
 
-  const { lgIdBySvwsKey: previewLgMap, unklareBasen } = loeseTeilgruppenZuordnung(
+  const paketBfMeta = ermittlePaketBfMeta(paket);
+  const { lgIdBySvwsKey: previewLgMap, unklareBasen, saltWechsel } = loeseTeilgruppenZuordnung(
     db,
     targetPlanId,
     paket.lerngruppen,
     ladeSvwsPersonen(db),
+    paketBfMeta,
   );
+  if (saltWechsel.length > 0) {
+    const altLabels = [...new Set(saltWechsel.map((s) => formatiereBfVersionLabel(s.altVersion, s.altFingerprint)))];
+    const neuLabel = formatiereBfVersionLabel(paketBfMeta.version, paketBfMeta.saltFingerprint);
+    const betroffeneBasen = new Set(saltWechsel.map((s) => s.basis)).size;
+    zurKenntnis.push({
+      kategorie: "zur_kenntnis",
+      code: "TEILGRUPPEN_SALT_GEWECHSELT",
+      text: `Teilgruppen-Bloom-Filter nutzen ein anderes Verfahren oder einen anderen Salt als der bestehende Stand (bisher: ${altLabels.join(", ")}, neu: ${neuLabel}; ${betroffeneBasen} Teilgruppen-Gruppe(n)). Das Schülermengen-Matching wurde ausgesetzt und auf Lehrkraft-Matching zurückgefallen – bitte prüfen, ob beim Export der gewohnte schulspezifische Salt verwendet wurde.`,
+    });
+  }
   if (unklareBasen.length > 0) {
     zuEntscheiden.push({
       kategorie: "zu_entscheiden",
@@ -957,7 +1050,14 @@ export function uebernehmeImportPaketInTransaktion(
     const istGeplanteLerngruppe = geplantPruefung("lerngruppe", "lerngruppe_id");
     const zuteilungsSchluessel = ["lerngruppe_id", "person_id", "ebene", "gilt_ab"];
     const istGeplanteZuteilung = geplantPruefung("zuteilung", ...zuteilungsSchluessel);
-    const { lgIdBySvwsKey } = loeseTeilgruppenZuordnung(conn.db, planId, paket.lerngruppen, personIdBySvws);
+    const paketBfMeta = ermittlePaketBfMeta(paket);
+    const { lgIdBySvwsKey } = loeseTeilgruppenZuordnung(
+      conn.db,
+      planId,
+      paket.lerngruppen,
+      personIdBySvws,
+      paketBfMeta,
+    );
 
     const activeLgIds = new Set<string>();
     const activeZutKeys = new Set<string>();
@@ -1000,7 +1100,7 @@ export function uebernehmeImportPaketInTransaktion(
       if (!istGeplanteLerngruppe(lgId)) {
         const werte = {
           ...felder(lg, "bezeichnung", "kursart", "wochenstunden_ch", "schuelerzahl", "gilt_in"),
-          svws_lerngruppe_id: lg.teilgruppen_bf ? `${lg.svws_key}|BF:${lg.teilgruppen_bf}` : lg.svws_key,
+          svws_lerngruppe_id: formatiereSvwsLerngruppeId(lg.svws_key, lg.teilgruppen_bf, paketBfMeta),
           stand,
         };
         conn.db
