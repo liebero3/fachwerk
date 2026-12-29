@@ -1122,7 +1122,9 @@ export function AufgabenGvpWorkspace({
                                         { aktion: "entferne_einsatz", einsatz_id: t.einsatz_id },
                                         `${t.kuerzel} als ${t.rolle} entfernt.`,
                                         selectedAufgabe.aufgabe_id,
-                                        () => einsatzAuftrag(selectedAufgabe.aufgabe_id, t),
+                                        selectedAufgabe.aktiv
+                                          ? () => einsatzAuftrag(selectedAufgabe.aufgabe_id, t)
+                                          : undefined,
                                       )
                                     }
                                     className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-800 hover:bg-red-50"

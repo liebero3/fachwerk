@@ -255,7 +255,10 @@ export function Schritt4Ruecklaeufe() {
         erfolg: (r) => `Excel-Rücklauf übernommen: ${uebernahmeText(r)}.`,
       },
     );
-    if (ok) setGelesen(null);
+    if (ok) {
+      setzeEntwuerfe("raster", Object.fromEntries(excelPruefung.zeilen.map((z) => [z.lerngruppe_id, null])));
+      setGelesen(null);
+    }
   }
 
   return (

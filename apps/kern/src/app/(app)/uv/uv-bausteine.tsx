@@ -15,7 +15,7 @@ interface AktionsOptionen<T> {
   /** Kennung der laufenden Aktion, wenn nur eine Zeile gesperrt werden soll. */
   key?: string;
   /** Die Erfolgsmeldung bietet „Rückgängig“ an. */
-  umkehrbar?: boolean;
+  umkehrbar?: boolean | ((daten: T) => boolean);
 }
 
 export type Melde = (msg: Statusmeldung & { umkehrbar?: boolean }) => void;
@@ -37,7 +37,8 @@ export function useAktion(melde: Melde) {
       }
       if (opts.erfolg) {
         const text = typeof opts.erfolg === "string" ? opts.erfolg : opts.erfolg(r.data);
-        melde({ type: "ok", text, umkehrbar: opts.umkehrbar });
+        const umkehrbar = typeof opts.umkehrbar === "function" ? opts.umkehrbar(r.data) : opts.umkehrbar;
+        melde({ type: "ok", text, umkehrbar });
         router.refresh();
       }
       return r.data;

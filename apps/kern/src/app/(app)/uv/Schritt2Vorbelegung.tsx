@@ -79,7 +79,7 @@ export function Schritt2Vorbelegung() {
           `📌 ${d.vorbelegt ?? 0} Lerngruppen mit bisheriger Lehrkraft vorbelegt${
             d.uebersprungen ? ` (${d.uebersprungen} übersprungen)` : ""
           }.`,
-        umkehrbar: true,
+        umkehrbar: (d) => (d.vorbelegt ?? 0) > 0,
       },
     );
     if (ok) setSelectedIds([]);
