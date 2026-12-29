@@ -137,6 +137,7 @@ async function main() {
         "/varianten/ausfall?person=P_001",
         "/system/stundentafel",
         "/system/szenarien",
+        "/system/datenschutz-druck",
       ]) {
         const r = await fetch(`${base}${p}`, { redirect: "manual" });
         assert(r.status === 307 && r.headers.get("location")?.includes("/login"), `Unauth ${p} -> 307`);
@@ -164,6 +165,8 @@ async function main() {
         ["POST", "/api/varianten"],
         ["POST", "/api/ausfall"],
         ["POST", "/api/szenarien"],
+        ["GET", "/api/datenschutz"],
+        ["DELETE", "/api/backup"],
       ]) {
         const r = await fetch(`${base}${p}`, {
           method: m,
@@ -201,6 +204,7 @@ async function main() {
         ["POST", "/api/ausfall"],
         ["POST", "/api/szenarien"],
         ["PATCH", "/api/personen/P_002"],
+        ["DELETE", "/api/backup"],
       ]) {
         const rCsrf = await fetch(`${base}${p}`, {
           method: m,
@@ -273,6 +277,7 @@ async function main() {
         ["/varianten/ausfall?plan=2027/28-1&person=P_001", "Kein Vertretungsplan."],
         ["/system/stundentafel?plan=2026/27-1", "Stundentafel aus dem Ist ableiten"],
         ["/system/szenarien", "Dauerhaft fünfzügig"],
+        ["/system/datenschutz-druck", "Datenschutz- &amp; Freigabe-Statusbericht (D1 / D2)"],
       ];
       for (const [p, needle] of pages) {
         const r = await fetch(`${base}${p}`, { headers: { Cookie: cookies }, redirect: "manual" });
@@ -285,6 +290,41 @@ async function main() {
         }
       }
       console.log(`  OK: Keines der ${geburtsdaten.length} Geburtsdaten taucht auf den ${pages.length} Seiten auf`);
+
+      // H2-Betrieb & D1/D2-Datenschutz: GET/DELETE /api/backup & GET /api/datenschutz
+      const bGet = await fetch(`${base}/api/backup`, { headers: { Cookie: cookies } });
+      const bJson = await bGet.json();
+      assert(
+        bGet.status === 200 &&
+          Array.isArray(bJson.backups) &&
+          bJson.aufbewahrung &&
+          bJson.aufbewahrung.aufbewahrungTage === 30 &&
+          bJson.aufbewahrung.mindestBehalten === 3,
+        "H2: GET /api/backup liefert backups + aufbewahrung",
+      );
+      const bBadDel = await fetch(`${base}/api/backup`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({ modus: "einzeln", name: "../fachwerk.sqlite" }),
+      });
+      assert(bBadDel.status === 400, "H2: DELETE /api/backup weist Path-Traversal ab (400)");
+      if (bJson.aufbewahrung.geschuetzteNamen.length > 0) {
+        const bProtDel = await fetch(`${base}/api/backup`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+          body: JSON.stringify({ modus: "einzeln", name: bJson.aufbewahrung.geschuetzteNamen[0] }),
+        });
+        assert(bProtDel.status === 409, "H2: DELETE /api/backup schützt neueste Sicherung (409)");
+      }
+      const dsGet = await fetch(`${base}/api/datenschutz`, { headers: { Cookie: cookies } });
+      const dsText = await dsGet.text();
+      assert(
+        dsGet.status === 200 &&
+          dsText.includes('"aktive_personen":84') &&
+          !dsText.includes("Hoffmann") &&
+          !dsText.includes("sl@e2e.test"),
+        "D1/D2: GET /api/datenschutz liefert klartextfreie Aggregate (200)",
+      );
 
       // P0-2: Stundentafel-Bedarfs-Update auf gültig -> 400
       const badSt = await fetch(`${base}/api/stundentafel`, {
@@ -563,6 +603,7 @@ async function main() {
         "/import",
         "/system/stundentafel",
         "/system/szenarien",
+        "/system/datenschutz-druck",
       ]) {
         const rHtml = await fetch(`${base}${slPage}`, { headers: { Cookie: sekCookies }, redirect: "manual" });
         assert(
@@ -598,11 +639,13 @@ async function main() {
         ["POST", "/api/benutzer"],
         ["GET", "/api/backup"],
         ["POST", "/api/backup"],
+        ["DELETE", "/api/backup"],
+        ["GET", "/api/datenschutz"],
       ]) {
         const r = await fetch(`${base}${p}`, {
           method: m,
           headers: { "Content-Type": "application/json", Cookie: sekCookies, Origin: base },
-          body: m === "POST" ? "{}" : undefined,
+          body: m === "POST" || m === "DELETE" ? "{}" : undefined,
         });
         assert(r.status === 403, `RBAC Sekretariat ${m} ${p} -> 403`);
       }
@@ -1145,6 +1188,22 @@ async function main() {
         r2faAusfallSeite.status === 307 && r2faAusfallSeite.headers.get("location")?.includes("/system?setup2fa=1"),
         "/varianten/ausfall ohne 2FA (SL) -> 307 /system?setup2fa=1",
       );
+      const r2faDsSeite = await fetch(`${srv.base}/system/datenschutz-druck`, {
+        headers: { Cookie: cookies },
+        redirect: "manual",
+      });
+      assert(
+        r2faDsSeite.status === 307 && r2faDsSeite.headers.get("location")?.includes("/system?setup2fa=1"),
+        "/system/datenschutz-druck ohne 2FA (SL) -> 307 /system?setup2fa=1",
+      );
+      const r2faDsApi = await fetch(`${srv.base}/api/datenschutz`, { headers: { Cookie: cookies } });
+      assert(r2faDsApi.status === 403, "GET /api/datenschutz ohne 2FA (SL) -> 403");
+      const r2faDelBackup = await fetch(`${srv.base}/api/backup`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: srv.base },
+        body: "{}",
+      });
+      assert(r2faDelBackup.status === 403, "DELETE /api/backup ohne 2FA (SL) -> 403");
 
       // Auch Sekretariat ohne 2FA wird umgeleitet und bekommt 403 auf /api/sekretariat + keine SL-Karten auf /system
       const r2faSekPage = await fetch(`${srv.base}/sekretariat`, {
@@ -1162,8 +1221,9 @@ async function main() {
       assert(
         r2faSekSystem.status === 200 &&
           !sekSysHtml.includes("Sicherungspunkte der Datenbank") &&
-          !sekSysHtml.includes("Benutzerkonten (Schulleitung"),
-        "2FA-Pflicht: /system zeigt Sekretariat keine Backups & keine Kontoverwaltung",
+          !sekSysHtml.includes("Benutzerkonten (Schulleitung") &&
+          !sekSysHtml.includes("Datenschutz &amp; Mitbestimmung"),
+        "2FA-Pflicht: /system zeigt Sekretariat keine Backups, keinen D1/D2-Bericht & keine Kontoverwaltung",
       );
     } finally {
       await stopServer(srv.proc);
