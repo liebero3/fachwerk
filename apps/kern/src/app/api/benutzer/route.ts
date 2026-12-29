@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { BENUTZER_ROLLEN } from "@fachwerk/schema";
 import {
   createAccountAsSchulleitung,
   entferneBenutzerKontoAsSchulleitung,
@@ -17,7 +18,7 @@ const createUserSchema = z.object({
   name: z.string().min(1).max(120),
   email: z.string().email().max(200),
   password: z.string().min(10).max(128),
-  role: z.enum(["sekretariat", "schulleitung"]),
+  role: z.enum(BENUTZER_ROLLEN),
 });
 
 const resetPasswordSchema = z.object({

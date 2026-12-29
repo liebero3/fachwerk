@@ -3,7 +3,11 @@ import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3"
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { protokolliereRegelverstoesse, setzeIntegritaetsTrigger } from "./integritaet.ts";
+import {
+  entferneIntegritaetsTrigger,
+  protokolliereRegelverstoesse,
+  setzeIntegritaetsTrigger,
+} from "./integritaet.ts";
 import * as schema from "./schema.ts";
 
 export type FachwerkDb = BetterSQLite3Database<typeof schema>;
@@ -880,28 +884,40 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
         CREATE INDEX IF NOT EXISTS "ix_lerngruppe_vorgaenger" ON "lerngruppe" ("vorgaenger_id");
         CREATE INDEX IF NOT EXISTS "ix_wunsch_lerngruppe" ON "wunsch" ("lerngruppe_id");
       `);
-      // Bestandszeilen bleiben unverändert; Abweichungen werden im Änderungsprotokoll festgehalten.
-      protokolliereRegelverstoesse(sqlite, "Migration 007");
-      setzeIntegritaetsTrigger(sqlite);
+      // Bestandsprüfung und Prüf-Trigger laufen zentral am Ende von runMigrations, nachdem alle anstehenden
+      // Migrationen (einschließlich späterer v8+-Datenmigrationen) abgeschlossen sind.
     },
   },
 ];
 
 export const CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1]!.version;
 
+export interface RunMigrationsOptions {
+  /** Optionale Migrationsliste (Standard: SCHEMA_MIGRATIONS; z. B. für Simulationstests). */
+  migrations?: readonly SchemaMigration[];
+  /** Optionales Drizzle-Schema für Bestandsprüfung und Prüf-Trigger (Standard: aktuelles Schema). */
+  schema?: Record<string, unknown>;
+}
+
 export function getSchemaVersion(sqlite: Database.Database): number {
   return Number(sqlite.pragma("user_version", { simple: true }) ?? 0);
 }
 
 /** Führt ausstehende, versionierte SQL-Migrationen atomar & race-frei (BEGIN IMMEDIATE) aus. */
-export function runMigrations(sqlite: Database.Database): number {
+export function runMigrations(sqlite: Database.Database, options?: RunMigrationsOptions): number {
+  const migrations = options?.migrations ?? SCHEMA_MIGRATIONS;
+  const targetSchema = options?.schema;
+  if (migrations.length === 0) {
+    return getSchemaVersion(sqlite);
+  }
+  const targetVersion = migrations[migrations.length - 1]!.version;
   let current = getSchemaVersion(sqlite);
-  if (current > CURRENT_SCHEMA_VERSION) {
+  if (current > targetVersion) {
     throw new Error(
-      `Datenbank-Schemaversion (${current}) ist neuer als diese Programmversion (${CURRENT_SCHEMA_VERSION}).`,
+      `Datenbank-Schemaversion (${current}) ist neuer als diese Programmversion (${targetVersion}).`,
     );
   }
-  if (current === CURRENT_SCHEMA_VERSION) {
+  if (current === targetVersion) {
     return current;
   }
   withImmediateTransaction(sqlite, () => {
@@ -912,19 +928,33 @@ export function runMigrations(sqlite: Database.Database): number {
         "applied_at" TEXT NOT NULL
       );
     `);
-    let live = getSchemaVersion(sqlite);
-    for (const mig of SCHEMA_MIGRATIONS) {
-      if (mig.version <= live) continue;
-      if (mig.run) {
-        mig.run(sqlite);
-      } else if (mig.sql) {
-        sqlite.exec(mig.sql);
+    const startVersion = getSchemaVersion(sqlite);
+    let live = startVersion;
+    if (startVersion < targetVersion) {
+      // Vorhandene Prüf-Trigger vor den Migrationen entfernen, damit Datenmigrationen (z. B. geänderte
+      // Wertelisten ab v8) nicht an Triggern einer älteren Schema-Version scheitern.
+      entferneIntegritaetsTrigger(sqlite);
+      for (const mig of migrations) {
+        if (mig.version <= live) continue;
+        if (mig.run) {
+          mig.run(sqlite);
+        } else if (mig.sql) {
+          sqlite.exec(mig.sql);
+        }
+        sqlite
+          .prepare(`INSERT OR REPLACE INTO "schema_migrations" ("version", "name", "applied_at") VALUES (?, ?, ?)`)
+          .run(mig.version, mig.name, new Date().toISOString());
+        sqlite.pragma(`user_version = ${mig.version}`);
+        live = mig.version;
       }
-      sqlite
-        .prepare(`INSERT OR REPLACE INTO "schema_migrations" ("version", "name", "applied_at") VALUES (?, ?, ?)`)
-        .run(mig.version, mig.name, new Date().toISOString());
-      sqlite.pragma(`user_version = ${mig.version}`);
-      live = mig.version;
+      if (live >= 7) {
+        // Bestandszeilen bleiben unverändert; beim erstmaligen Anheben einer Bestandsdatenbank auf >= v7
+        // werden verbleibende Abweichungen erst nach Abschluss aller anstehenden Migrationen protokolliert.
+        if (startVersion > 0 && startVersion < 7) {
+          protokolliereRegelverstoesse(sqlite, "Migration 007", targetSchema);
+        }
+        setzeIntegritaetsTrigger(sqlite, targetSchema);
+      }
     }
     const fkErrs = sqlite.pragma("foreign_key_check") as unknown[];
     if (fkErrs.length > 0) {
