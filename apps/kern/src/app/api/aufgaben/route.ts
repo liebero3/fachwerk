@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { BESETZUNGSVORGANG_STATUS_WERTE } from "@fachwerk/schema";
 import {
   aktualisiereGvpFassungNachweise,
   aktualisierePlanAnrechnungstoepfe,
@@ -27,6 +28,14 @@ export const dynamic = "force-dynamic";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 
+const optionalLeerZuNull = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .transform((v) => v.trim() || null)
+    .nullable()
+    .default(null);
+
 const actionSchema = z.discriminatedUnion("aktion", [
   z.object({
     aktion: z.literal("speichere_aufgabe"),
@@ -35,20 +44,25 @@ const actionSchema = z.discriminatedUnion("aktion", [
     erwartete_version: z.number().int().min(1).optional(),
     bezeichnung: z.string().min(1).max(200),
     art: z.string().min(1).max(80),
-    funktionsart: z.string().max(100).nullable().default(null),
-    gvp_bereich: z.string().max(100).nullable().default(null),
+    funktionsart: optionalLeerZuNull(100),
+    gvp_bereich: optionalLeerZuNull(100),
     gvp_sortierung: z.number().int().min(0).max(99999).nullable().default(null),
-    aufgabenbeschreibung: z.string().max(2000).nullable().default(null),
-    uebergeordnete_aufgabe_id: z.string().max(80).nullable().default(null),
-    ziel_id: z.string().max(80).nullable().default(null),
-    fundstelle: z.string().max(250).nullable().default(null),
-    besetzung_durch: z.string().max(80).nullable().default("Schulleitung"),
+    aufgabenbeschreibung: optionalLeerZuNull(2000),
+    uebergeordnete_aufgabe_id: optionalLeerZuNull(80),
+    ziel_id: optionalLeerZuNull(80),
+    fundstelle: optionalLeerZuNull(250),
+    besetzung_durch: z
+      .string()
+      .max(80)
+      .transform((v) => v.trim() || null)
+      .nullable()
+      .default("Schulleitung"),
     aktiv: z.boolean().default(true),
     herkunft: z.string().min(1).max(60),
     soll_personen: z.number().int().min(0).max(200).nullable().default(1),
     soll_vertretung: z.number().int().min(0).max(50).nullable().default(0),
     anrechnung_vorgesehen_std: z.number().min(0).max(40).default(0),
-    anrechnung_aus: z.string().max(80).nullable().default(null),
+    anrechnung_aus: optionalLeerZuNull(80),
     voraussetzung_ids: z.array(z.string().max(80)).max(20).optional(),
   }),
   z.object({
@@ -73,9 +87,9 @@ const actionSchema = z.discriminatedUnion("aktion", [
     rolle: z.string().min(1).max(80),
     detail: z.string().max(80).optional(),
     anrechnungsstunden_std: z.number().min(0).max(40).default(0),
-    anrechnung_aus: z.string().max(80).nullable().default(null),
-    beginnt_am: z.string().max(20).nullable().default(null),
-    endet_am: z.string().max(20).nullable().default(null),
+    anrechnung_aus: optionalLeerZuNull(80),
+    beginnt_am: optionalLeerZuNull(20),
+    endet_am: optionalLeerZuNull(20),
   }),
   z.object({
     aktion: z.literal("entferne_einsatz"),
@@ -91,18 +105,18 @@ const actionSchema = z.discriminatedUnion("aktion", [
     aktion: z.literal("speichere_besetzungsvorgang"),
     aufgabe_id: z.string().min(1).max(80),
     plan_id: z.string().min(1).max(60),
-    status: z.enum(["in_ausschreibung", "uebergabe_laeuft", "entfernen"]),
-    ausschreibung_am: z.string().max(20).nullable().default(null),
-    besetzt_ab: z.string().max(20).nullable().default(null),
-    uebergabe_bis: z.string().max(20).nullable().default(null),
-    notiz: z.string().max(400).nullable().default(null),
+    status: z.enum([...BESETZUNGSVORGANG_STATUS_WERTE, "entfernen"]),
+    ausschreibung_am: optionalLeerZuNull(20),
+    besetzt_ab: optionalLeerZuNull(20),
+    uebergabe_bis: optionalLeerZuNull(20),
+    notiz: optionalLeerZuNull(400),
   }),
   z.object({
     aktion: z.literal("speichere_schulprogrammziel"),
     ziel_id: z.string().max(80).nullable().optional(),
     bezeichnung: z.string().min(1).max(200),
-    beschlossen_am: z.string().max(20).nullable().default(null),
-    gueltig_bis: z.string().max(20).nullable().default(null),
+    beschlossen_am: optionalLeerZuNull(20),
+    gueltig_bis: optionalLeerZuNull(20),
   }),
   z.object({
     aktion: z.literal("aktualisiere_toepfe"),
@@ -133,11 +147,11 @@ const actionSchema = z.discriminatedUnion("aktion", [
   z.object({
     aktion: z.literal("aktualisiere_gvp_fassung"),
     fassung_id: z.string().min(1).max(80),
-    geprueft_am: z.string().max(20).nullable().default(null),
-    benehmen_am: z.string().max(20).nullable().default(null),
-    genehmigung_am: z.string().max(20).nullable().default(null),
-    aktenzeichen: z.string().max(120).nullable().default(null),
-    bemerkung: z.string().max(500).nullable().default(null),
+    geprueft_am: optionalLeerZuNull(20),
+    benehmen_am: optionalLeerZuNull(20),
+    genehmigung_am: optionalLeerZuNull(20),
+    aktenzeichen: optionalLeerZuNull(120),
+    bemerkung: optionalLeerZuNull(500),
   }),
 ]);
 

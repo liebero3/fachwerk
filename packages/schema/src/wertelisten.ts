@@ -6,7 +6,8 @@
  * `funktionsart`, `rolle`, `kursart`, `personalgruppe`, `person.status`) bleiben bewusst offen, ebenso `sichtbar_fuer`:
  * Dort liest die Fachlogik ältere Schreibweisen mit und behandelt unbekannte Werte als nicht freigegeben.
  *
- * Wird eine Liste geändert, braucht es eine neue Migration, die `setzeIntegritaetsTrigger` erneut aufruft.
+ * Wird eine Liste geändert, braucht es eine neue Migration (höhere Schema-Version), damit `runMigrations`
+ * die Prüf-Trigger auf bestehenden Datenbanken zentral neu anlegt und Bestandsdaten ggf. migriert.
  */
 
 export const PLANSTAND_ARTEN = ["gültig", "Planung", "Variante", "abgeschlossen"] as const;

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createVerifiedBackup } from "@fachwerk/schema";
+import { createVerifiedBackup, FACHSCHAFTSSTATUS_WERTE, UV_KONFLIKT_STATUS_WERTE } from "@fachwerk/schema";
 import {
   berechneUmbesetzungsVorschau,
   berechneUvFassungsDiff,
@@ -31,6 +31,11 @@ import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
+
+type SetzbarerFachschaftsstatus = Exclude<(typeof FACHSCHAFTSSTATUS_WERTE)[number], "vorschlag_eingereicht">;
+const SETZBARE_FACHSCHAFTSSTATUS = FACHSCHAFTSSTATUS_WERTE.filter(
+  (s): s is SetzbarerFachschaftsstatus => s !== "vorschlag_eingereicht",
+) as [SetzbarerFachschaftsstatus, ...SetzbarerFachschaftsstatus[]];
 
 const isoDate = z
   .string()
@@ -90,7 +95,7 @@ const uvActionSchema = z.discriminatedUnion("aktion", [
     aktion: z.literal("fachschaftsstatus_setzen"),
     plan_id: z.string().min(1).max(60),
     fach_id: z.string().min(1).max(60),
-    status: z.enum(["offen", "vorlage_ausgegeben", "eingelesen", "entschieden"]),
+    status: z.enum(SETZBARE_FACHSCHAFTSSTATUS),
     quelle_formular: z.string().trim().max(120).nullable().optional(),
   }),
   z.object({
@@ -140,7 +145,7 @@ const uvActionSchema = z.discriminatedUnion("aktion", [
     plan_id: z.string().min(1).max(60),
     konflikt_key: z.string().min(1).max(180),
     lerngruppe_id: z.string().min(1).max(80).nullable().optional(),
-    status: z.enum(["offen", "in_klaerung", "geklaert_bleibt_so"]),
+    status: z.enum(UV_KONFLIKT_STATUS_WERTE),
     notiz: z.string().trim().max(240).nullable().optional(),
   }),
   z.object({

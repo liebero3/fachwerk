@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { RUECKMELDUNG_STATUS_WERTE } from "@fachwerk/schema";
 import { beantworteRueckmeldung, listeRueckmeldungen } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
@@ -7,9 +8,14 @@ import { requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
+type AntwortRueckmeldungStatus = Exclude<(typeof RUECKMELDUNG_STATUS_WERTE)[number], "offen">;
+const ANTWORT_RUECKMELDUNG_STATUS = RUECKMELDUNG_STATUS_WERTE.filter(
+  (s): s is AntwortRueckmeldungStatus => s !== "offen",
+) as [AntwortRueckmeldungStatus, ...AntwortRueckmeldungStatus[]];
+
 const answerSchema = z.object({
   rueckmeldung_id: z.string().min(1).max(120),
-  status: z.enum(["im_svws_berichtigen", "im_werkzeug_berichtigt", "bestaetigt"]),
+  status: z.enum(ANTWORT_RUECKMELDUNG_STATUS),
   antwort_text: z.string().min(1).max(600),
   plan_id: z.string().min(1).max(80).nullable().optional(),
 });

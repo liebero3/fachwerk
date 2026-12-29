@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { STUNDENTAFEL_HALBJAHRE } from "@fachwerk/schema";
 import { istGueltigesIsoDatum, speichereStundentafelUndBedarf } from "@fachwerk/fach";
 import { getKernConnection } from "@/lib/db";
 import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
@@ -19,7 +20,7 @@ const stundentafelSchema = z.object({
         aufgabe_id: z.string().min(1).max(80),
         jahrgang: z.string().min(1).max(16),
         wochenstunden_ch: z.number().int().min(0).max(2000),
-        halbjahre: z.enum(["beide", "nur das erste", "nur das zweite"]),
+        halbjahre: z.enum(STUNDENTAFEL_HALBJAHRE),
       }),
     )
     .min(1)

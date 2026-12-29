@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { is } from "drizzle-orm";
 import { getTableConfig, SQLiteTable } from "drizzle-orm/sqlite-core";
 import * as schema from "./schema.ts";
+import { newId } from "./units.ts";
 
 /**
  * Prüfregeln der Datenbank als Trigger (BEFORE INSERT/UPDATE mit RAISE).
@@ -32,9 +33,9 @@ interface Pruefregel {
 const q = (name: string) => `"${name}"`;
 const literal = (wert: string) => `'${wert.replace(/'/g, "''")}'`;
 
-function pruefregeln(): Pruefregel[] {
+function pruefregeln(schemaObj: Record<string, unknown> = schema): Pruefregel[] {
   const regeln: Pruefregel[] = [];
-  for (const tabelle of Object.values(schema)) {
+  for (const tabelle of Object.values(schemaObj)) {
     if (!is(tabelle, SQLiteTable)) continue;
     const { name, columns } = getTableConfig(tabelle);
     for (const spalte of columns) {
@@ -60,10 +61,13 @@ function pruefregeln(): Pruefregel[] {
 }
 
 /** Nur Regeln, deren Tabelle und Spalten in dieser Datenbank (schon) vorhanden sind. */
-function anwendbareRegeln(sqlite: Database.Database): Map<string, Pruefregel[]> {
+function anwendbareRegeln(
+  sqlite: Database.Database,
+  schemaObj: Record<string, unknown> = schema,
+): Map<string, Pruefregel[]> {
   const jeTabelle = new Map<string, Pruefregel[]>();
   const spaltenJeTabelle = new Map<string, Set<string>>();
-  for (const regel of pruefregeln()) {
+  for (const regel of pruefregeln(schemaObj)) {
     let vorhanden = spaltenJeTabelle.get(regel.tabelle);
     if (!vorhanden) {
       const info = sqlite.prepare(`PRAGMA table_info(${q(regel.tabelle)})`).all() as Array<{ name: string }>;
@@ -76,18 +80,28 @@ function anwendbareRegeln(sqlite: Database.Database): Map<string, Pruefregel[]> 
   return jeTabelle;
 }
 
-/**
- * Legt die Prüf-Trigger nach dem aktuellen Stand der Wertelisten neu an. Jede Migration, die eine Werteliste
- * oder eine Tabelle mit Werteliste ändert, ruft diese Funktion am Ende erneut auf.
- */
-export function setzeIntegritaetsTrigger(sqlite: Database.Database): void {
+/** Entfernt alle Prüf-Trigger (`trg_pruefe_*`), z. B. vor ausstehenden Schema-Migrationen. */
+export function entferneIntegritaetsTrigger(sqlite: Database.Database): void {
   const alte = sqlite
     .prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'trg_pruefe_*'`)
     .pluck()
     .all() as string[];
   for (const name of alte) sqlite.exec(`DROP TRIGGER ${q(name)}`);
+}
 
-  for (const [tabelle, regeln] of anwendbareRegeln(sqlite)) {
+/**
+ * Legt die Prüf-Trigger nach dem aktuellen Stand der Wertelisten neu an.
+ * `runMigrations` entfernt bestehende Prüf-Trigger vor ausstehenden Migrationen und ruft diese Funktion
+ * nach Abschluss aller Migrationen (ab Schema-Version 7) zentral auf. Ändert sich eine Werteliste, braucht
+ * es daher eine neue Migration (höhere Schema-Version), damit bestehende Datenbanken ihre Trigger erneuern.
+ */
+export function setzeIntegritaetsTrigger(
+  sqlite: Database.Database,
+  schemaObj: Record<string, unknown> = schema,
+): void {
+  entferneIntegritaetsTrigger(sqlite);
+
+  for (const [tabelle, regeln] of anwendbareRegeln(sqlite, schemaObj)) {
     const spalten = [...new Set(regeln.flatMap((r) => r.spalten))].map(q).join(", ");
     const einfuegen = regeln.map(
       (r) => `SELECT RAISE(ABORT, ${literal(r.meldung)}) WHERE ${r.verstoss("NEW.")};`,
@@ -118,9 +132,12 @@ export interface Regelverstoss {
 }
 
 /** Sucht Bestandszeilen, die den Prüfregeln widersprechen (rein lesend). */
-export function findeRegelverstoesse(sqlite: Database.Database): Regelverstoss[] {
+export function findeRegelverstoesse(
+  sqlite: Database.Database,
+  schemaObj: Record<string, unknown> = schema,
+): Regelverstoss[] {
   const verstoesse: Regelverstoss[] = [];
-  for (const [tabelle, regeln] of anwendbareRegeln(sqlite)) {
+  for (const [tabelle, regeln] of anwendbareRegeln(sqlite, schemaObj)) {
     for (const regel of regeln) {
       const spalten = regel.spalten.map(q).join(", ");
       const gruppen = sqlite
@@ -142,22 +159,26 @@ export function findeRegelverstoesse(sqlite: Database.Database): Regelverstoss[]
 }
 
 /** Hält Abweichungen im Bestand je Regel einmal im Änderungsprotokoll fest, ohne die Zeilen anzufassen. */
-export function protokolliereRegelverstoesse(sqlite: Database.Database, anlass: string): Regelverstoss[] {
-  const verstoesse = findeRegelverstoesse(sqlite);
+export function protokolliereRegelverstoesse(
+  sqlite: Database.Database,
+  anlass: string,
+  schemaObj: Record<string, unknown> = schema,
+): Regelverstoss[] {
+  const verstoesse = findeRegelverstoesse(sqlite, schemaObj);
   const eintragen = sqlite.prepare(
     `INSERT INTO "aenderungsprotokoll"
        ("log_id", "zeitpunkt", "benutzer_kennung", "tabelle", "datensatz_id", "aktion", "alt_wert_json", "neu_wert_json")
      VALUES (?, ?, 'System', ?, ?, 'bestandspruefung_abweichung', NULL, ?)`,
   );
   const zeitpunkt = new Date().toISOString();
-  verstoesse.forEach((v, i) => {
+  for (const v of verstoesse) {
     eintragen.run(
-      `LOG_${anlass.replace(/\W+/g, "_")}_${String(i + 1).padStart(2, "0")}`,
+      newId("LOG"),
       zeitpunkt,
       v.tabelle,
       anlass,
-      JSON.stringify({ regel: v.regel, anzahl: v.anzahl, werte: v.werte }),
+      JSON.stringify({ anlass, regel: v.regel, anzahl: v.anzahl, werte: v.werte }),
     );
-  });
+  }
   return verstoesse;
 }

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { BERICHTIGUNG_STATUS_WERTE } from "@fachwerk/schema";
 import {
   aktualisiereExternenVertrag,
   berechneSekretariatWorkspace,
@@ -42,7 +43,7 @@ const actionSchema = z.discriminatedUnion("aktion", [
   z.object({
     aktion: z.literal("berichtigung_status"),
     berichtigung_id: z.string().min(1).max(80),
-    status: z.enum(["offen", "erledigt"]),
+    status: z.enum(BERICHTIGUNG_STATUS_WERTE),
     notiz: z.string().max(300).nullable().optional(),
   }),
 ]);

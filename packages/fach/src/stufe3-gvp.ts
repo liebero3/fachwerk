@@ -2,6 +2,7 @@ import path from "node:path";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import {
   aenderungsprotokoll,
+  ANRECHNUNG_TOPF_WERTE,
   aufgabe,
   bedarf,
   besetzungsvorgang,
@@ -72,11 +73,7 @@ export const HERKUNFT_ARTEN = [
   "Gremium",
 ] as const;
 
-export const ANRECHNUNG_TOEPFE = [
-  "Anrechnungsstunden der Schule",
-  "Leitungszeit",
-  "zweckgebunden",
-] as const;
+export const ANRECHNUNG_TOEPFE = ANRECHNUNG_TOPF_WERTE;
 
 export interface RechtlichePrueflisteEintrag {
   schluessel: string;
@@ -2569,14 +2566,19 @@ export function erzeugeGvpCsv(ausgabe: GvpAusgabeDaten): string {
 // Schreibende Mutationen (alle mit BEGIN IMMEDIATE, Validierung & Protokoll)
 // ---------------------------------------------------------------------------
 
-const ERLAUBTE_ANRECHNUNG_TOEPFE = new Set<string>(ANRECHNUNG_TOEPFE);
+const ERLAUBTE_ANRECHNUNG_TOEPFE = new Set<string>(ANRECHNUNG_TOPF_WERTE);
+
+function normalisiereOptionalText(wert: string | null | undefined): string | null {
+  const trimmed = (wert ?? "").trim();
+  return trimmed || null;
+}
 
 function pruefeKatalogWert(
   wert: string | null | undefined,
   erlaubt: readonly string[] | Set<string>,
   feldname: string,
 ) {
-  if (wert === null || wert === undefined || wert === "") return;
+  if (wert === null || wert === undefined) return;
   const ok = erlaubt instanceof Set ? erlaubt.has(wert) : erlaubt.includes(wert);
   if (!ok) {
     throw new Fachfehler(`Ungültiger Wert für ${feldname}: „${wert}“.`, 400, "KATALOGWERT_UNGUELTIG");
@@ -2649,14 +2651,24 @@ export function speichereAufgabe(
   if (!bezeichnung || bezeichnung.length > 200) {
     throw new Fachfehler("Bezeichnung der Aufgabe muss zwischen 1 und 200 Zeichen lang sein.", 400);
   }
-  if (input.art === "Unterricht") {
+  const art = input.art.trim();
+  if (art === "Unterricht") {
     throw new Fachfehler("Unterrichtsaufgaben entstehen über den Fächerkatalog und nicht hier.", 400);
   }
+  const funktionsart = normalisiereOptionalText(input.funktionsart);
+  const gvpBereich = normalisiereOptionalText(input.gvp_bereich);
+  const anrechnungAus = normalisiereOptionalText(input.anrechnung_aus);
+  const uebergeordneteAufgabeId = normalisiereOptionalText(input.uebergeordnete_aufgabe_id);
+  const zielId = normalisiereOptionalText(input.ziel_id);
+  const fundstelle = normalisiereOptionalText(input.fundstelle);
+  const aufgabenbeschreibung = normalisiereOptionalText(input.aufgabenbeschreibung);
+  const besetzungDurch = normalisiereOptionalText(input.besetzung_durch);
+
   // P2-8: Katalogwerte prüfen
-  pruefeKatalogWert(input.art, AUFGABE_ARTEN, "Aufgabenart");
-  pruefeKatalogWert(input.funktionsart, FUNKTIONSARTEN, "Funktionsart");
-  pruefeKatalogWert(input.gvp_bereich, GVP_BEREICHE, "GVP-Bereich");
-  pruefeKatalogWert(input.anrechnung_aus, ERLAUBTE_ANRECHNUNG_TOEPFE, "Anrechnungstopf");
+  pruefeKatalogWert(art, AUFGABE_ARTEN, "Aufgabenart");
+  pruefeKatalogWert(funktionsart, FUNKTIONSARTEN, "Funktionsart");
+  pruefeKatalogWert(gvpBereich, GVP_BEREICHE, "GVP-Bereich");
+  pruefeKatalogWert(anrechnungAus, ERLAUBTE_ANRECHNUNG_TOEPFE, "Anrechnungstopf");
 
   const herkunft = input.herkunft.trim();
   if (!herkunft) {
@@ -2664,10 +2676,10 @@ export function speichereAufgabe(
   }
   pruefeKatalogWert(herkunft, HERKUNFT_ARTEN, "Herkunft");
 
-  if (herkunft === "Rechtspflicht" && !(input.fundstelle ?? "").trim()) {
+  if (herkunft === "Rechtspflicht" && !fundstelle) {
     throw new Fachfehler("Bei Herkunft „Rechtspflicht“ muss eine Fundstelle angegeben werden.", 400, "FUNDSTELLE_FEHLT");
   }
-  if (herkunft === "Schulprogramm" && !input.ziel_id) {
+  if (herkunft === "Schulprogramm" && !zielId) {
     throw new Fachfehler("Bei Herkunft „Schulprogramm“ muss ein Schulprogrammziel gewählt werden.", 400, "ZIEL_FEHLT");
   }
   if (
@@ -2687,6 +2699,7 @@ export function speichereAufgabe(
   const jetzt = new Date().toISOString();
   const stand = lokalesDatumDe();
   const anrCh = toCentihours(input.anrechnung_vorgesehen_std);
+  const zielAnrechnungAus = anrCh > 0 ? (anrechnungAus ?? "Anrechnungsstunden der Schule") : anrechnungAus;
 
   return withImmediateTransaction(conn.sqlite, () => {
     const plan = conn.db.select().from(planstand).where(eq(planstand.plan_id, input.plan_id)).all()[0];
@@ -2695,13 +2708,13 @@ export function speichereAufgabe(
     }
     assertPlanNichtAbgeschlossen(plan.art, "Aufgabe speichern");
 
-    if (input.ziel_id) {
+    if (zielId) {
       const z = conn.db
         .select({ id: schulprogrammziel.ziel_id })
         .from(schulprogrammziel)
-        .where(eq(schulprogrammziel.ziel_id, input.ziel_id))
+        .where(eq(schulprogrammziel.ziel_id, zielId))
         .all()[0];
-      if (!z) throw new Fachfehler(`Schulprogrammziel nicht gefunden: ${input.ziel_id}`, 404);
+      if (!z) throw new Fachfehler(`Schulprogrammziel nicht gefunden: ${zielId}`, 404);
     }
 
     // P2-13: Voraussetzungen vorab auf Existenz prüfen (404 statt 500)
@@ -2747,7 +2760,7 @@ export function speichereAufgabe(
         const hatGueltigenPlan =
           plan.art === "gültig" ||
           conn.sqlite.prepare(`SELECT 1 FROM planstand WHERE art = 'gültig' LIMIT 1`).get() !== undefined;
-        if (hatGueltigenPlan && (bezeichnung !== alt.bezeichnung || input.art !== alt.art || (alt.aktiv && !input.aktiv))) {
+        if (hatGueltigenPlan && (bezeichnung !== alt.bezeichnung || art !== alt.art || (alt.aktiv && !input.aktiv))) {
           throw new Fachfehler(
             `„${alt.bezeichnung}“ wird im SVWS geführt (gültiger Planstand aktiv). Bezeichnung, Art und Aktiv-Status können nur im SVWS geändert werden.`,
             409,
@@ -2756,22 +2769,22 @@ export function speichereAufgabe(
         }
       }
 
-      pruefeKeinAufgabenZyklus(conn, aufgabeId, input.uebergeordnete_aufgabe_id);
+      pruefeKeinAufgabenZyklus(conn, aufgabeId, uebergeordneteAufgabeId);
       nextVersion = alt.version + 1;
 
       conn.db
         .update(aufgabe)
         .set({
           bezeichnung,
-          art: input.art,
-          funktionsart: input.funktionsart,
-          gvp_bereich: input.gvp_bereich,
+          art,
+          funktionsart,
+          gvp_bereich: gvpBereich,
           gvp_sortierung: input.gvp_sortierung,
-          aufgabenbeschreibung: input.aufgabenbeschreibung?.trim() || null,
-          uebergeordnete_aufgabe_id: input.uebergeordnete_aufgabe_id,
-          ziel_id: input.ziel_id,
-          fundstelle: input.fundstelle?.trim() || null,
-          besetzung_durch: input.besetzung_durch,
+          aufgabenbeschreibung,
+          uebergeordnete_aufgabe_id: uebergeordneteAufgabeId,
+          ziel_id: zielId,
+          fundstelle,
+          besetzung_durch: besetzungDurch,
           aktiv: input.aktiv,
           version: nextVersion,
           stand,
@@ -2796,7 +2809,7 @@ export function speichereAufgabe(
           }),
           neu_wert_json: JSON.stringify({
             bezeichnung,
-            gvp_bereich: input.gvp_bereich,
+            gvp_bereich: gvpBereich,
             aktiv: input.aktiv,
             version: nextVersion,
           }),
@@ -2804,14 +2817,14 @@ export function speichereAufgabe(
         .run();
     } else {
       aufgabeId = newId("A_GVP");
-      pruefeKeinAufgabenZyklus(conn, aufgabeId, input.uebergeordnete_aufgabe_id);
+      pruefeKeinAufgabenZyklus(conn, aufgabeId, uebergeordneteAufgabeId);
 
       // Sortierung automatisch ans Ende des Bereichs legen, falls nicht angegeben
       let sortierung = input.gvp_sortierung;
-      if (sortierung === null && input.gvp_bereich) {
+      if (sortierung === null && gvpBereich) {
         const maxRow = conn.sqlite
           .prepare(`SELECT MAX(gvp_sortierung) AS m FROM aufgabe WHERE gvp_bereich = ?`)
-          .get(input.gvp_bereich) as { m: number | null };
+          .get(gvpBereich) as { m: number | null };
         sortierung = (maxRow?.m ?? 0) + 10;
       }
 
@@ -2820,17 +2833,17 @@ export function speichereAufgabe(
         .values({
           aufgabe_id: aufgabeId,
           bezeichnung,
-          art: input.art,
-          funktionsart: input.funktionsart,
-          gvp_bereich: input.gvp_bereich,
+          art,
+          funktionsart,
+          gvp_bereich: gvpBereich,
           gvp_sortierung: sortierung,
-          aufgabenbeschreibung: input.aufgabenbeschreibung?.trim() || null,
-          uebergeordnete_aufgabe_id: input.uebergeordnete_aufgabe_id,
+          aufgabenbeschreibung,
+          uebergeordnete_aufgabe_id: uebergeordneteAufgabeId,
           fach_id: null,
           stufe: null,
-          ziel_id: input.ziel_id,
-          fundstelle: input.fundstelle?.trim() || null,
-          besetzung_durch: input.besetzung_durch ?? "Schulleitung",
+          ziel_id: zielId,
+          fundstelle,
+          besetzung_durch: besetzungDurch ?? "Schulleitung",
           fuehrende_quelle: "Werkzeug",
           aktiv: input.aktiv,
           version: 1,
@@ -2849,13 +2862,12 @@ export function speichereAufgabe(
           datensatz_id: aufgabeId,
           aktion: "aufgabe_erstellt",
           alt_wert_json: null,
-          neu_wert_json: JSON.stringify({ bezeichnung, art: input.art, gvp_bereich: input.gvp_bereich, herkunft }),
+          neu_wert_json: JSON.stringify({ bezeichnung, art, gvp_bereich: gvpBereich, herkunft }),
         })
         .run();
     }
 
     // Bedarf im gewählten Planstand anlegen/aktualisieren
-    const anrechnungAusNorm = input.anrechnung_aus?.trim() || null;
     const altBedarf = conn.db
       .select()
       .from(bedarf)
@@ -2868,7 +2880,7 @@ export function speichereAufgabe(
           soll_personen: input.soll_personen,
           soll_vertretung: input.soll_vertretung,
           anrechnung_vorgesehen_ch: anrCh,
-          anrechnung_aus: anrCh > 0 ? (anrechnungAusNorm ?? "Anrechnungsstunden der Schule") : anrechnungAusNorm,
+          anrechnung_aus: zielAnrechnungAus,
           herkunft,
           version: altBedarf.version + 1,
           stand,
@@ -2885,7 +2897,7 @@ export function speichereAufgabe(
           soll_personen: input.soll_personen,
           soll_vertretung: input.soll_vertretung,
           anrechnung_vorgesehen_ch: anrCh,
-          anrechnung_aus: anrCh > 0 ? (anrechnungAusNorm ?? "Anrechnungsstunden der Schule") : anrechnungAusNorm,
+          anrechnung_aus: zielAnrechnungAus,
           herkunft,
           sicherheit: "feststehend",
           zeilenart: "geplant",
@@ -3071,24 +3083,28 @@ export function speichereAufgabeEinsatz(
     benutzer_kennung: string;
   },
 ): { einsatz_id: string } {
-  if (params.beginnt_am && !istGueltigesIsoDatum(params.beginnt_am)) {
-    throw new Fachfehler(`Ungültiges Beginn-Datum: „${params.beginnt_am}“.`, 400);
+  const anrechnungAus = normalisiereOptionalText(params.anrechnung_aus);
+  const beginntAm = normalisiereOptionalText(params.beginnt_am);
+  const endetAm = normalisiereOptionalText(params.endet_am);
+
+  if (beginntAm && !istGueltigesIsoDatum(beginntAm)) {
+    throw new Fachfehler(`Ungültiges Beginn-Datum: „${beginntAm}“.`, 400);
   }
-  if (params.endet_am && !istGueltigesIsoDatum(params.endet_am)) {
-    throw new Fachfehler(`Ungültiges End-Datum: „${params.endet_am}“.`, 400);
+  if (endetAm && !istGueltigesIsoDatum(endetAm)) {
+    throw new Fachfehler(`Ungültiges End-Datum: „${endetAm}“.`, 400);
   }
-  if (params.beginnt_am && params.endet_am && params.beginnt_am > params.endet_am) {
+  if (beginntAm && endetAm && beginntAm > endetAm) {
     throw new Fachfehler("Beginn-Datum darf nicht nach dem End-Datum liegen.", 400);
   }
   if (!Number.isFinite(params.anrechnungsstunden_std) || params.anrechnungsstunden_std < 0 || params.anrechnungsstunden_std > 40) {
     throw new Fachfehler("Anrechnungsstunden müssen zwischen 0 und 40 liegen.", 400);
   }
-  pruefeKatalogWert(params.anrechnung_aus, ERLAUBTE_ANRECHNUNG_TOEPFE, "Anrechnungstopf");
+  pruefeKatalogWert(anrechnungAus, ERLAUBTE_ANRECHNUNG_TOEPFE, "Anrechnungstopf");
 
   const rolle = params.rolle.trim() || "Leitung";
   const detail = (params.detail ?? "").trim();
-  const anrechnungAusNorm = params.anrechnung_aus?.trim() || null;
   const anrCh = toCentihours(params.anrechnungsstunden_std);
+  const zielAnrechnungAus = anrCh > 0 ? (anrechnungAus ?? "Anrechnungsstunden der Schule") : null;
   const jetzt = new Date().toISOString();
   const stand = lokalesDatumDe();
 
@@ -3164,9 +3180,9 @@ export function speichereAufgabeEinsatz(
           rolle,
           detail,
           anrechnungsstunden_ch: anrCh,
-          anrechnung_aus: anrCh > 0 ? (anrechnungAusNorm ?? "Anrechnungsstunden der Schule") : null,
-          beginnt_am: params.beginnt_am,
-          endet_am: params.endet_am,
+          anrechnung_aus: zielAnrechnungAus,
+          beginnt_am: beginntAm,
+          endet_am: endetAm,
           stand,
         })
         .where(eq(einsatz.einsatz_id, eid))
@@ -3236,11 +3252,11 @@ export function speichereAufgabeEinsatz(
         unterrichtsstunden_ch: 0,
         doppelbesetzung_ch: 0,
         anrechnungsstunden_ch: anrCh,
-        anrechnung_aus: anrCh > 0 ? (anrechnungAusNorm ?? "Anrechnungsstunden der Schule") : null,
+        anrechnung_aus: zielAnrechnungAus,
         rolle,
         detail,
-        beginnt_am: params.beginnt_am,
-        endet_am: params.endet_am,
+        beginnt_am: beginntAm,
+        endet_am: endetAm,
         zeilenart: "geplant",
         erfasst_quelle: "Schulleitung",
         stand,
@@ -3586,10 +3602,13 @@ export function speichereBesetzungsvorgang(
     benutzer_kennung: string;
   },
 ): { ok: boolean; vorgang_id?: string } {
+  const ausschreibungAm = normalisiereOptionalText(params.ausschreibung_am);
+  const besetztAb = normalisiereOptionalText(params.besetzt_ab);
+  const uebergabeBis = normalisiereOptionalText(params.uebergabe_bis);
   for (const [label, d] of [
-    ["Ausschreibungsdatum", params.ausschreibung_am],
-    ["Besetzt-ab-Datum", params.besetzt_ab],
-    ["Übergabe-bis-Datum", params.uebergabe_bis],
+    ["Ausschreibungsdatum", ausschreibungAm],
+    ["Besetzt-ab-Datum", besetztAb],
+    ["Übergabe-bis-Datum", uebergabeBis],
   ] as const) {
     if (d && !istGueltigesIsoDatum(d)) {
       throw new Fachfehler(`Ungültiges ${label}: „${d}“.`, 400);
@@ -3640,9 +3659,9 @@ export function speichereBesetzungsvorgang(
         .update(besetzungsvorgang)
         .set({
           status: params.status,
-          ausschreibung_am: params.ausschreibung_am,
-          besetzt_ab: params.besetzt_ab,
-          uebergabe_bis: params.uebergabe_bis,
+          ausschreibung_am: ausschreibungAm,
+          besetzt_ab: besetztAb,
+          uebergabe_bis: uebergabeBis,
           notiz: params.notiz?.trim() || null,
           stand,
         })
@@ -3656,9 +3675,9 @@ export function speichereBesetzungsvorgang(
           aufgabe_id: params.aufgabe_id,
           plan_id: params.plan_id,
           status: params.status,
-          ausschreibung_am: params.ausschreibung_am,
-          besetzt_ab: params.besetzt_ab,
-          uebergabe_bis: params.uebergabe_bis,
+          ausschreibung_am: ausschreibungAm,
+          besetzt_ab: besetztAb,
+          uebergabe_bis: uebergabeBis,
           notiz: params.notiz?.trim() || null,
           erfasst_quelle: "Schulleitung",
           stand,
@@ -3696,16 +3715,18 @@ export function speichereSchulprogrammziel(
   },
 ): { ziel_id: string } {
   const bezeichnung = params.bezeichnung.trim();
+  const beschlossenAm = normalisiereOptionalText(params.beschlossen_am);
+  const gueltigBis = normalisiereOptionalText(params.gueltig_bis);
   if (!bezeichnung || bezeichnung.length > 200) {
     throw new Fachfehler("Bezeichnung des Schulprogrammziels muss zwischen 1 und 200 Zeichen lang sein.", 400);
   }
-  if (params.beschlossen_am && !istGueltigesIsoDatum(params.beschlossen_am)) {
-    throw new Fachfehler(`Ungültiges Beschlussdatum: „${params.beschlossen_am}“.`, 400);
+  if (beschlossenAm && !istGueltigesIsoDatum(beschlossenAm)) {
+    throw new Fachfehler(`Ungültiges Beschlussdatum: „${beschlossenAm}“.`, 400);
   }
-  if (params.gueltig_bis && !istGueltigesIsoDatum(params.gueltig_bis)) {
-    throw new Fachfehler(`Ungültiges Laufzeitende: „${params.gueltig_bis}“.`, 400);
+  if (gueltigBis && !istGueltigesIsoDatum(gueltigBis)) {
+    throw new Fachfehler(`Ungültiges Laufzeitende: „${gueltigBis}“.`, 400);
   }
-  if (params.beschlossen_am && params.gueltig_bis && params.beschlossen_am > params.gueltig_bis) {
+  if (beschlossenAm && gueltigBis && beschlossenAm > gueltigBis) {
     throw new Fachfehler("Beschlussdatum darf nicht nach dem Laufzeitende liegen.", 400);
   }
 
@@ -3718,7 +3739,7 @@ export function speichereSchulprogrammziel(
     if (alt) {
       conn.db
         .update(schulprogrammziel)
-        .set({ bezeichnung, beschlossen_am: params.beschlossen_am, gueltig_bis: params.gueltig_bis, stand })
+        .set({ bezeichnung, beschlossen_am: beschlossenAm, gueltig_bis: gueltigBis, stand })
         .where(eq(schulprogrammziel.ziel_id, zid))
         .run();
     } else {
@@ -3727,8 +3748,8 @@ export function speichereSchulprogrammziel(
         .values({
           ziel_id: zid,
           bezeichnung,
-          beschlossen_am: params.beschlossen_am,
-          gueltig_bis: params.gueltig_bis,
+          beschlossen_am: beschlossenAm,
+          gueltig_bis: gueltigBis,
           erfasst_quelle: "Schulkonferenz",
           stand,
         })
@@ -3744,7 +3765,7 @@ export function speichereSchulprogrammziel(
         datensatz_id: zid,
         aktion: alt ? "schulprogrammziel_aktualisiert" : "schulprogrammziel_erstellt",
         alt_wert_json: alt ? JSON.stringify({ bezeichnung: alt.bezeichnung }) : null,
-        neu_wert_json: JSON.stringify({ bezeichnung, gueltig_bis: params.gueltig_bis }),
+        neu_wert_json: JSON.stringify({ bezeichnung, gueltig_bis: gueltigBis }),
       })
       .run();
     return { ziel_id: zid };
@@ -4275,10 +4296,13 @@ export function aktualisiereGvpFassungNachweise(
     benutzer_kennung: string;
   },
 ): { ok: boolean } {
+  const geprueftAm = normalisiereOptionalText(params.geprueft_am);
+  const benehmenAm = normalisiereOptionalText(params.benehmen_am);
+  const genehmigungAm = normalisiereOptionalText(params.genehmigung_am);
   for (const [label, d] of [
-    ["Prüfdatum", params.geprueft_am],
-    ["Benehmensdatum", params.benehmen_am],
-    ["Genehmigungsdatum", params.genehmigung_am],
+    ["Prüfdatum", geprueftAm],
+    ["Benehmensdatum", benehmenAm],
+    ["Genehmigungsdatum", genehmigungAm],
   ] as const) {
     if (d && !istGueltigesIsoDatum(d)) {
       throw new Fachfehler(`Ungültiges ${label}: „${d}“.`, 400);
@@ -4306,9 +4330,9 @@ export function aktualisiereGvpFassungNachweise(
     conn.db
       .update(gvp_fassung)
       .set({
-        geprueft_am: params.geprueft_am,
-        benehmen_am: params.benehmen_am,
-        genehmigung_am: params.genehmigung_am,
+        geprueft_am: geprueftAm,
+        benehmen_am: benehmenAm,
+        genehmigung_am: genehmigungAm,
         aktenzeichen: neuAktenzeichen,
         bemerkung: neuBemerkung,
       })
@@ -4332,9 +4356,9 @@ export function aktualisiereGvpFassungNachweise(
           bemerkung: alt.bemerkung,
         }),
         neu_wert_json: JSON.stringify({
-          geprueft_am: params.geprueft_am,
-          benehmen_am: params.benehmen_am,
-          genehmigung_am: params.genehmigung_am,
+          geprueft_am: geprueftAm,
+          benehmen_am: benehmenAm,
+          genehmigung_am: genehmigungAm,
           aktenzeichen: neuAktenzeichen,
           bemerkung: neuBemerkung,
         }),

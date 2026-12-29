@@ -2,16 +2,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createVerifiedBackup,
+  entferneIntegritaetsTrigger,
   findeRegelverstoesse,
   getSchemaVersion,
   openFachwerkDb,
+  protokolliereRegelverstoesse,
   restoreVerifiedBackup,
   runMigrations,
   SCHEMA_MIGRATIONS,
+  type SchemaMigration,
 } from "./index.ts";
+import * as schema from "./schema.ts";
 
 const LG = `INSERT INTO lerngruppe (lerngruppe_id, plan_id, aufgabe_id, jahrgang, bezeichnung, kursart, wochenstunden_ch, gilt_in, vorgaenger_id, erfasst_quelle, stand)`;
 const ZUT = `INSERT INTO zuteilung (lerngruppe_id, person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, erfasst_quelle, stand)`;
@@ -83,35 +88,48 @@ describe("Migration v7: Indizes und Integritätsregeln", () => {
       expect(objekte(sqlite)).toEqual(objekte(frisch));
 
       const eintraege = sqlite
-        .prepare(`SELECT tabelle, neu_wert_json FROM aenderungsprotokoll WHERE aktion = 'bestandspruefung_abweichung' ORDER BY log_id`)
-        .all() as Array<{ tabelle: string; neu_wert_json: string }>;
+        .prepare(
+          `SELECT log_id, datensatz_id, tabelle, neu_wert_json
+           FROM aenderungsprotokoll
+           WHERE aktion = 'bestandspruefung_abweichung'
+           ORDER BY rowid`,
+        )
+        .all() as Array<{ log_id: string; datensatz_id: string; tabelle: string; neu_wert_json: string }>;
+      expect(eintraege.every((e) => e.log_id.startsWith("LOG_"))).toBe(true);
+      expect(new Set(eintraege.map((e) => e.log_id)).size).toBe(eintraege.length);
+      expect(eintraege.every((e) => e.datensatz_id === "Migration 007")).toBe(true);
       expect(eintraege.map((e) => ({ tabelle: e.tabelle, ...(JSON.parse(e.neu_wert_json) as object) }))).toEqual([
         {
           tabelle: "planstand",
+          anlass: "Migration 007",
           regel: "Unzulässiger Wert in planstand.art",
           anzahl: 1,
           werte: [{ art: "archiviert", anzahl: 1 }],
         },
         {
           tabelle: "planstand",
+          anlass: "Migration 007",
           regel: "planstand.gilt_ab liegt nach gilt_bis",
           anzahl: 1,
           werte: [{ gilt_ab: "2021-01-31", gilt_bis: "2020-08-01", anzahl: 1 }],
         },
         {
           tabelle: "lerngruppe",
+          anlass: "Migration 007",
           regel: "Unzulässiger Wert in lerngruppe.gilt_in",
           anzahl: 1,
           werte: [{ gilt_in: "ganzjährig", anzahl: 1 }],
         },
         {
           tabelle: "zuteilung",
+          anlass: "Migration 007",
           regel: "Unzulässiger Wert in zuteilung.ebene",
           anzahl: 2,
           werte: [{ ebene: "Vorschlag", anzahl: 2 }],
         },
         {
           tabelle: "zuteilung",
+          anlass: "Migration 007",
           regel: "zuteilung.gilt_ab liegt nach gilt_bis",
           anzahl: 1,
           werte: [{ gilt_ab: "2027-01-31", gilt_bis: "2026-08-01", anzahl: 1 }],
@@ -197,6 +215,142 @@ describe("Migration v7: Indizes und Integritätsregeln", () => {
       expect(plan(`UPDATE wunsch SET lerngruppe_id = NULL WHERE lerngruppe_id = 'LG_1'`)).toContain("ix_wunsch_lerngruppe");
     } finally {
       sqlite.close();
+    }
+  });
+
+  it("erlaubt wiederholte Aufrufe von protokolliereRegelverstoesse ohne Primärschlüssel-Kollision", () => {
+    const db = erzeugeV6(path.join(ordner, "v6-repeat.sqlite"));
+    try {
+      runMigrations(db);
+      const lauf1 = protokolliereRegelverstoesse(db, "Testlauf");
+      const lauf2 = protokolliereRegelverstoesse(db, "Testlauf");
+      const laufUmlaut1 = protokolliereRegelverstoesse(db, "Prüfung");
+      const laufUmlaut2 = protokolliereRegelverstoesse(db, "Präfung");
+      expect(lauf1.length).toBeGreaterThan(0);
+      expect(lauf2.length).toBe(lauf1.length);
+      expect(laufUmlaut1.length).toBe(lauf1.length);
+      expect(laufUmlaut2.length).toBe(lauf1.length);
+
+      const zeilen = db
+        .prepare(
+          `SELECT log_id, datensatz_id, neu_wert_json
+           FROM aenderungsprotokoll
+           WHERE aktion = 'bestandspruefung_abweichung' AND datensatz_id = 'Testlauf'
+           ORDER BY rowid`,
+        )
+        .all() as Array<{ log_id: string; datensatz_id: string; neu_wert_json: string }>;
+      expect(zeilen).toHaveLength(lauf1.length * 2);
+      expect(new Set(zeilen.map((z) => z.log_id)).size).toBe(zeilen.length);
+      expect(zeilen.every((z) => (JSON.parse(z.neu_wert_json) as { anlass?: string }).anlass === "Testlauf")).toBe(
+        true,
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it("ermöglicht künftige v7->v8- und v6->v7->v8-Migrationen mit geänderter Werteliste und DML-UPDATE", () => {
+    const planstandV8 = sqliteTable("planstand", {
+      plan_id: text("plan_id").primaryKey(),
+      gilt_ab: text("gilt_ab").notNull(),
+      gilt_bis: text("gilt_bis").notNull(),
+      art: text("art", { enum: ["gültig", "Entwurf", "Variante", "abgeschlossen"] }).notNull(),
+    });
+    const v8Schema: Record<string, unknown> = { ...schema, planstand: planstandV8 };
+    const mig8: SchemaMigration = {
+      version: 8,
+      name: "008_planstand_art_entwurf",
+      run: (sqlite) => {
+        sqlite.exec(`UPDATE "planstand" SET "art" = 'Entwurf' WHERE "art" = 'Planung';`);
+      },
+    };
+    const mig8Fehler: SchemaMigration = {
+      version: 8,
+      name: "008_planstand_art_entwurf_fehler",
+      run: (sqlite) => {
+        sqlite.exec(`UPDATE "planstand" SET "art" = 'Entwurf' WHERE "art" = 'Planung';`);
+        throw new Error("Simulierter Migrationsfehler");
+      },
+    };
+
+    const migrationsBis7 = SCHEMA_MIGRATIONS.filter((m) => m.version <= 7);
+
+    // Fall 1: v7 -> v8 (mit bereits aktiven v7-Triggern)
+    const dbV7 = erzeugeV6(path.join(ordner, "v7-zu-v8.sqlite"));
+    try {
+      dbV7.exec(`
+        INSERT INTO planstand (plan_id, halbjahr, gilt_ab, gilt_bis, art, bezeichnung, erfasst_quelle, stand)
+        VALUES ('2027/28-1', '2027/28-1', '2027-08-01', '2028-01-31', 'Planung', 'Plan', 'Test', '2026-08-01');
+      `);
+      expect(runMigrations(dbV7, { migrations: migrationsBis7 })).toBe(7);
+
+      // Auf Stand v7 blockiert der v7-Trigger den künftigen Wert 'Entwurf'.
+      expect(() => dbV7.exec(`UPDATE planstand SET art = 'Entwurf' WHERE plan_id = '2027/28-1'`)).toThrow(
+        "Unzulässiger Wert in planstand.art",
+      );
+
+      // Bei Abbruch in v8 bleiben Daten und v7-Trigger atomar erhalten.
+      expect(() =>
+        runMigrations(dbV7, { migrations: [...migrationsBis7, mig8Fehler], schema: v8Schema }),
+      ).toThrow("Simulierter Migrationsfehler");
+      expect(getSchemaVersion(dbV7)).toBe(7);
+      expect(
+        dbV7.prepare(`SELECT art FROM planstand WHERE plan_id = '2027/28-1'`).pluck().get(),
+      ).toBe("Planung");
+      expect(() => dbV7.exec(`UPDATE planstand SET art = 'Entwurf' WHERE plan_id = '2027/28-1'`)).toThrow(
+        "Unzulässiger Wert in planstand.art",
+      );
+
+      // Erfolgreiche v7 -> v8 Migration entfernt alte Trigger vorab, führt DML-UPDATE aus und legt v8-Trigger an.
+      expect(runMigrations(dbV7, { migrations: [...migrationsBis7, mig8], schema: v8Schema })).toBe(8);
+      expect(
+        dbV7.prepare(`SELECT art FROM planstand WHERE plan_id = '2027/28-1'`).pluck().get(),
+      ).toBe("Entwurf");
+      expect(() => dbV7.exec(`UPDATE planstand SET art = 'Planung' WHERE plan_id = '2027/28-1'`)).toThrow(
+        "Unzulässiger Wert in planstand.art",
+      );
+      dbV7.exec(`UPDATE planstand SET art = 'Entwurf' WHERE plan_id = '2027/28-1'`);
+
+      // entferneIntegritaetsTrigger löscht alle trg_pruefe_*-Trigger sauber.
+      entferneIntegritaetsTrigger(dbV7);
+      const restTrigger = dbV7
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'trg_pruefe_*'`)
+        .all();
+      expect(restTrigger).toEqual([]);
+    } finally {
+      dbV7.close();
+    }
+
+    // Fall 2: v6 -> v7 -> v8 in einem Sprung (keine Fehl-Protokollierung gültiger v6-Zeilen!)
+    const dbSprung = erzeugeV6(path.join(ordner, "v6-zu-v8.sqlite"));
+    try {
+      dbSprung.exec(`
+        INSERT INTO planstand (plan_id, halbjahr, gilt_ab, gilt_bis, art, bezeichnung, erfasst_quelle, stand)
+        VALUES ('2027/28-1', '2027/28-1', '2027-08-01', '2028-01-31', 'Planung', 'Plan', 'Test', '2026-08-01');
+      `);
+      expect(runMigrations(dbSprung, { migrations: [...migrationsBis7, mig8], schema: v8Schema })).toBe(8);
+      expect(
+        dbSprung.prepare(`SELECT art FROM planstand WHERE plan_id = '2027/28-1'`).pluck().get(),
+      ).toBe("Entwurf");
+
+      const planstandAbweichungen = dbSprung
+        .prepare(
+          `SELECT neu_wert_json FROM aenderungsprotokoll
+           WHERE aktion = 'bestandspruefung_abweichung' AND tabelle = 'planstand'
+           ORDER BY rowid`,
+        )
+        .pluck()
+        .all() as string[];
+      const geparst = planstandAbweichungen.map((j) => JSON.parse(j) as { regel: string; werte: unknown[] });
+      const artVerstoss = geparst.find((g) => g.regel === "Unzulässiger Wert in planstand.art");
+      expect(artVerstoss?.werte).toEqual([{ art: "archiviert", anzahl: 1 }]);
+
+      // v8-Trigger sind aktiv.
+      expect(() => dbSprung.exec(`UPDATE planstand SET art = 'Planung' WHERE plan_id = '2027/28-1'`)).toThrow(
+        "Unzulässiger Wert in planstand.art",
+      );
+    } finally {
+      dbSprung.close();
     }
   });
 });

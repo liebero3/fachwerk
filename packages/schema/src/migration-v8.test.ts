@@ -6,11 +6,13 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createVerifiedBackup,
+  findeRegelverstoesse,
   getSchemaVersion,
   openFachwerkDb,
   restoreVerifiedBackup,
   runMigrations,
   SCHEMA_MIGRATIONS,
+  setzeIntegritaetsTrigger,
 } from "./index.ts";
 
 let ordner: string;
@@ -36,8 +38,9 @@ function erzeugeV7(dbPath: string): Database.Database {
     if (m.run) m.run(db);
     else db.exec(m.sql!);
   }
-  // Echte v7-Trigger für `bedarf` und `einsatz` nachbilden (in v7 war 'zweckgebundene Zuweisung' noch erlaubt),
-  // damit der Test auch beweist, dass Migration v8 die bestehenden Trigger tatsächlich erneuert.
+  // Echte v7-Trigger inkl. der v7-Altschreibweise 'zweckgebundene Zuweisung' nachbilden,
+  // damit der Test beweist, dass runMigrations bestehende v7-Trigger sauber entfernt und neu anlegt.
+  setzeIntegritaetsTrigger(db);
   db.exec(`
     DROP TRIGGER IF EXISTS "trg_pruefe_bedarf_insert";
     DROP TRIGGER IF EXISTS "trg_pruefe_bedarf_update";
@@ -48,10 +51,22 @@ function erzeugeV7(dbPath: string): Database.Database {
       SELECT RAISE(ABORT, 'Unzulässiger Wert in bedarf.anrechnung_aus')
       WHERE NEW."anrechnung_aus" NOT IN ('Anrechnungsstunden der Schule', 'Leitungszeit', 'zweckgebundene Zuweisung', 'zweckgebunden');
     END;
+    CREATE TRIGGER "trg_pruefe_bedarf_update" BEFORE UPDATE OF "anrechnung_aus" ON "bedarf"
+    BEGIN
+      SELECT RAISE(ABORT, 'Unzulässiger Wert in bedarf.anrechnung_aus')
+      WHERE (NEW."anrechnung_aus" IS NOT OLD."anrechnung_aus")
+        AND NEW."anrechnung_aus" NOT IN ('Anrechnungsstunden der Schule', 'Leitungszeit', 'zweckgebundene Zuweisung', 'zweckgebunden');
+    END;
     CREATE TRIGGER "trg_pruefe_einsatz_insert" BEFORE INSERT ON "einsatz"
     BEGIN
       SELECT RAISE(ABORT, 'Unzulässiger Wert in einsatz.anrechnung_aus')
       WHERE NEW."anrechnung_aus" NOT IN ('Anrechnungsstunden der Schule', 'Leitungszeit', 'zweckgebundene Zuweisung', 'zweckgebunden');
+    END;
+    CREATE TRIGGER "trg_pruefe_einsatz_update" BEFORE UPDATE OF "anrechnung_aus" ON "einsatz"
+    BEGIN
+      SELECT RAISE(ABORT, 'Unzulässiger Wert in einsatz.anrechnung_aus')
+      WHERE (NEW."anrechnung_aus" IS NOT OLD."anrechnung_aus")
+        AND NEW."anrechnung_aus" NOT IN ('Anrechnungsstunden der Schule', 'Leitungszeit', 'zweckgebundene Zuweisung', 'zweckgebunden');
     END;
   `);
   db.pragma("user_version = 7");
@@ -270,6 +285,96 @@ describe("Migration v8: Eindeutige person_extern-Kennungen und einheitlicher Top
       }
     } finally {
       db.close();
+    }
+  });
+
+  it("migriert direkt von v6 auf v8 mit 'zweckgebundene Zuweisung' ohne bestandspruefung_abweichung für normalisierte Spalten", () => {
+    const dbPath = path.join(ordner, "v6-direkt-zu-v8.sqlite");
+    const dbV6 = new Database(dbPath);
+    try {
+      dbV6.pragma("foreign_keys = ON");
+      for (const m of SCHEMA_MIGRATIONS.filter((x) => x.version <= 6)) {
+        if (m.run) m.run(dbV6);
+        else dbV6.exec(m.sql!);
+      }
+      dbV6.pragma("user_version = 6");
+      dbV6.exec(`
+        INSERT INTO planstand (plan_id, halbjahr, gilt_ab, gilt_bis, art, bezeichnung, erfasst_quelle, stand) VALUES
+          ('2026/27-1', '2026/27-1', '2026-08-01', '2027-01-31', 'gültig', 'Ist', 'Test', '2026-08-01'),
+          ('ALT', '2020/21-1', '2020-08-01', '2021-01-31', 'archiviert', 'Altbestand', 'Test', '2020-08-01');
+        INSERT INTO person (person_id, kuerzel, name, erfasst_quelle, stand) VALUES
+          ('P_1', 'AAA', 'Alpha', 'Test', '2026-08-01'),
+          ('P_2', 'BBB', 'Beta', 'Test', '2026-08-01');
+        INSERT INTO aufgabe (aufgabe_id, bezeichnung, art, erfasst_quelle, stand) VALUES
+          ('A_ABB', 'Ausbildungsbeauftragte', 'Beauftragung mit Rechtspflicht', 'Test', '2026-08-01'),
+          ('A_SCHULE', 'Beratung', 'Sonderaufgabe', 'Test', '2026-08-01');
+        INSERT INTO bedarf (aufgabe_id, plan_id, soll_stunden_ch, anrechnung_vorgesehen_ch, anrechnung_aus, herkunft, sicherheit, zeilenart, erfasst_quelle, stand) VALUES
+          ('A_ABB', '2026/27-1', 0, 200, 'zweckgebundene Zuweisung', 'Rechtspflicht', 'feststehend', 'importiert', 'Test', '2026-08-01'),
+          ('A_SCHULE', '2026/27-1', 0, 100, 'Anrechnungsstunden der Schule', 'Organisation', 'feststehend', 'geplant', 'Test', '2026-08-01');
+        INSERT INTO einsatz (einsatz_id, person_id, aufgabe_id, plan_id, anrechnungsstunden_ch, anrechnung_aus, rolle, detail, zeilenart, erfasst_quelle, stand) VALUES
+          ('E_1', 'P_1', 'A_ABB', '2026/27-1', 200, 'zweckgebundene Zuweisung', 'Leitung', '', 'importiert', 'Test', '2026-08-01'),
+          ('E_2', 'P_2', 'A_SCHULE', '2026/27-1', 100, 'Anrechnungsstunden der Schule', 'Leitung', '', 'geplant', 'Test', '2026-08-01');
+        INSERT INTO person_extern (person_id, quelle, extern_id, gu_id, oidc_sub) VALUES
+          ('P_1', 'SVWS', '201', NULL, NULL),
+          ('P_2', 'SVWS', '201', NULL, NULL);
+      `);
+    } finally {
+      dbV6.close();
+    }
+
+    const { sqlite } = openFachwerkDb(dbPath);
+    const frisch = openFachwerkDb(":memory:").sqlite;
+    try {
+      expect(getSchemaVersion(sqlite)).toBeGreaterThanOrEqual(8);
+      expect(sqlite.pragma("integrity_check", { simple: true })).toBe("ok");
+      expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+      expect(objekte(sqlite)).toEqual(objekte(frisch));
+
+      // Altschreibweise in bedarf & einsatz wurde vor der Bestandsprüfung normalisiert
+      expect(
+        sqlite.prepare(`SELECT anrechnung_aus FROM bedarf WHERE aufgabe_id = 'A_ABB'`).pluck().get(),
+      ).toBe("zweckgebunden");
+      expect(
+        sqlite.prepare(`SELECT anrechnung_aus FROM einsatz WHERE einsatz_id = 'E_1'`).pluck().get(),
+      ).toBe("zweckgebunden");
+
+      // Bestandsprüfung ist gelaufen (meldet echte Alt-Abweichung in planstand.art),
+      // erzeugt aber 0 Abweichungen für die in v8 normalisierte Spalte anrechnung_aus.
+      const abweichungen = sqlite
+        .prepare(
+          `SELECT tabelle, datensatz_id, neu_wert_json
+           FROM aenderungsprotokoll
+           WHERE aktion = 'bestandspruefung_abweichung'
+           ORDER BY rowid`,
+        )
+        .all() as Array<{ tabelle: string; datensatz_id: string; neu_wert_json: string }>;
+      expect(abweichungen).toHaveLength(1);
+      expect(abweichungen[0]).toMatchObject({
+        tabelle: "planstand",
+        datensatz_id: "Migration 007",
+      });
+      expect(JSON.parse(abweichungen[0]!.neu_wert_json)).toMatchObject({
+        anlass: "Migration 007",
+        regel: "Unzulässiger Wert in planstand.art",
+        anzahl: 1,
+      });
+      expect(
+        abweichungen.filter((a) => a.tabelle === "bedarf" || a.tabelle === "einsatz"),
+      ).toEqual([]);
+      expect(
+        findeRegelverstoesse(sqlite).filter((v) => v.tabelle === "bedarf" || v.tabelle === "einsatz"),
+      ).toEqual([]);
+
+      // v8-Trigger sind aktiv und weisen neue Altschreibweisen ab
+      expect(() =>
+        sqlite.exec(`UPDATE bedarf SET anrechnung_aus = 'zweckgebundene Zuweisung' WHERE aufgabe_id = 'A_ABB'`),
+      ).toThrow("Unzulässiger Wert in bedarf.anrechnung_aus");
+      expect(() =>
+        sqlite.exec(`UPDATE einsatz SET anrechnung_aus = 'zweckgebundene Zuweisung' WHERE einsatz_id = 'E_1'`),
+      ).toThrow("Unzulässiger Wert in einsatz.anrechnung_aus");
+    } finally {
+      frisch.close();
+      sqlite.close();
     }
   });
 });
