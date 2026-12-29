@@ -1,0 +1,1108 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { fach_extern, openFachwerkDb } from "@fachwerk/schema";
+import {
+  EBENE_ENTSCHEIDUNG,
+  EBENE_VORBELEGUNG,
+  EBENE_VORSCHLAG,
+  erzeugeUntisGpu002Export,
+  Fachfehler,
+  importiereMusterschuleJson,
+  ladePlanAbzugAusDb,
+  UNTIS_GPU002_SPALTEN,
+  type PlanAbzug,
+} from "./index.ts";
+
+const musterschuleRaw = JSON.parse(
+  fs.readFileSync(path.resolve(import.meta.dirname, "../../../musterschule/musterschule.json"), "utf-8"),
+) as Record<string, unknown>;
+
+/**
+ * Strenger RFC-4180-Semikolon-CSV-Parser als Gegenprobe für `GPU002.txt`.
+ * Prüft Anführungszeichen-Escaping (`""`), ungeschlossene Strings und liefert zeilenweise Zellen.
+ */
+function parseSemicolonCsv(csv: string): string[][] {
+  if (csv === "") return [];
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  let i = 0;
+
+  while (i < csv.length) {
+    const ch = csv[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (csv[i + 1] === '"') {
+          field += '"';
+          i += 2;
+        } else {
+          inQuotes = false;
+          i += 1;
+        }
+      } else {
+        field += ch;
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '"' && field === "") {
+      inQuotes = true;
+      i += 1;
+    } else if (ch === ";") {
+      row.push(field);
+      field = "";
+      i += 1;
+    } else if (ch === "\r" || ch === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+      if (ch === "\r" && csv[i + 1] === "\n") i += 2;
+      else i += 1;
+    } else {
+      field += ch;
+      i += 1;
+    }
+  }
+  if (inQuotes) {
+    throw new Error("Ungeschlossenes Anführungszeichen in CSV.");
+  }
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+/** Baut einen minimalen, vollständigen PlanAbzug für gezielte Einheitstests. */
+function basisAbzug(overrides: Partial<PlanAbzug> = {}): PlanAbzug {
+  return {
+    planstaende: [
+      {
+        plan_id: "2027/28-1",
+        halbjahr: "2027/28-1",
+        gilt_ab: "2027-08-01",
+        gilt_bis: "2028-01-31",
+        art: "Planung",
+        bezeichnung: "Planung 2027/28 1. HJ",
+        basis_plan_id: null,
+        partner_plan_id: "2027/28-2",
+        anrechnungskontingent_ch: 0,
+        leitungszeit_ch: 0,
+      },
+      {
+        plan_id: "2027/28-2",
+        halbjahr: "2027/28-2",
+        gilt_ab: "2028-02-01",
+        gilt_bis: "2028-07-31",
+        art: "Planung",
+        bezeichnung: "Planung 2027/28 2. HJ",
+        basis_plan_id: null,
+        partner_plan_id: "2027/28-1",
+        anrechnungskontingent_ch: 0,
+        leitungszeit_ch: 0,
+      },
+    ],
+    faecher: [
+      { fach_id: "F_D", kuerzel: "D", bezeichnung: "Deutsch", faechergruppe: "Deutsch", aktiv: true },
+      { fach_id: "F_F", kuerzel: "F", bezeichnung: "Französisch", faechergruppe: "Fremdsprachen", aktiv: true },
+      { fach_id: "F_PH", kuerzel: "PH", bezeichnung: "Physik", faechergruppe: "MINT", aktiv: true },
+      { fach_id: "F_CH", kuerzel: "CH", bezeichnung: "Chemie", faechergruppe: "MINT", aktiv: true },
+    ],
+    fach_extern: [
+      { quelle: "SVWS", svws_fach_krz: "DE", fach_id: "F_D", statistik_krz: "D" },
+      { quelle: "SVWS", svws_fach_krz: "F6", fach_id: "F_F", statistik_krz: "F" },
+    ],
+    personen: [
+      {
+        person_id: "P_1",
+        kuerzel: "HOF",
+        name: "Hoffmann",
+        vorname: "Alex",
+        personalgruppe: "Lehrkraft",
+        dienstherr: "Land",
+        status: "Lebenszeit",
+        amt: "StR",
+        befristet_bis: null,
+        abgang_voraussichtlich: "2030-07-31",
+        abgang_art: "Ruhestand",
+        abgang_sicherheit: "angekündigt",
+        ist_platzhalter: false,
+      },
+      {
+        person_id: "P_2",
+        kuerzel: "KLE",
+        name: "Klein",
+        vorname: "Berta",
+        personalgruppe: "Lehrkraft",
+        dienstherr: "Land",
+        status: "Lebenszeit",
+        amt: "OStR",
+        befristet_bis: null,
+        abgang_voraussichtlich: null,
+        abgang_art: null,
+        abgang_sicherheit: null,
+        ist_platzhalter: false,
+      },
+      {
+        person_id: "P_NN",
+        kuerzel: "NN-CH",
+        name: "N. N. (Planstelle Chemie)",
+        vorname: "",
+        personalgruppe: "Lehrkraft",
+        dienstherr: "Land",
+        status: null,
+        amt: null,
+        befristet_bis: null,
+        abgang_voraussichtlich: null,
+        abgang_art: null,
+        abgang_sicherheit: null,
+        ist_platzhalter: true,
+      },
+    ],
+    kapazitaeten: [],
+    qualifikationen: [],
+    person_qualifikationen: [],
+    aufgaben: [
+      {
+        aufgabe_id: "A_D_S1",
+        bezeichnung: "Unterricht D Sek I",
+        art: "Unterricht",
+        funktionsart: null,
+        gvp_bereich: null,
+        gvp_sortierung: null,
+        fach_id: "F_D",
+        stufe: "Sek I",
+        ziel_id: null,
+        besetzung_durch: null,
+        fuehrende_quelle: "SVWS",
+      },
+      {
+        aufgabe_id: "A_D_S2",
+        bezeichnung: "Unterricht D Sek II",
+        art: "Unterricht",
+        funktionsart: null,
+        gvp_bereich: null,
+        gvp_sortierung: null,
+        fach_id: "F_D",
+        stufe: "Sek II",
+        ziel_id: null,
+        besetzung_durch: null,
+        fuehrende_quelle: "SVWS",
+      },
+      {
+        aufgabe_id: "A_F_S1",
+        bezeichnung: "Unterricht F Sek I",
+        art: "Unterricht",
+        funktionsart: null,
+        gvp_bereich: null,
+        gvp_sortierung: null,
+        fach_id: "F_F",
+        stufe: "Sek I",
+        ziel_id: null,
+        besetzung_durch: null,
+        fuehrende_quelle: "SVWS",
+      },
+      {
+        aufgabe_id: "A_PH_S1",
+        bezeichnung: "Unterricht PH Sek I",
+        art: "Unterricht",
+        funktionsart: null,
+        gvp_bereich: null,
+        gvp_sortierung: null,
+        fach_id: "F_PH",
+        stufe: "Sek I",
+        ziel_id: null,
+        besetzung_durch: null,
+        fuehrende_quelle: "SVWS",
+      },
+      {
+        aufgabe_id: "A_CH_S1",
+        bezeichnung: "Unterricht CH Sek I",
+        art: "Unterricht",
+        funktionsart: null,
+        gvp_bereich: null,
+        gvp_sortierung: null,
+        fach_id: "F_CH",
+        stufe: "Sek I",
+        ziel_id: null,
+        besetzung_durch: null,
+        fuehrende_quelle: "SVWS",
+      },
+    ],
+    voraussetzungen: [],
+    bedarfe: [],
+    stundentafeln: [],
+    jahrgangsgerueste: [],
+    einsaetze: [],
+    lerngruppen: [],
+    zuteilungen: [],
+    wuensche: [],
+    variante_aenderungen: [],
+    ...overrides,
+  };
+}
+
+describe("@fachwerk/fach – Stufe 2b (Weg 2: Untis GPU002.txt)", () => {
+  it("erzeugt exakt 46 Spalten nach UntisGPU002.java ohne Kopfzeile, nutzt svws_fach_krz im Klassenverband und svws_kurzbez bei Kursen", () => {
+    expect(UNTIS_GPU002_SPALTEN).toHaveLength(46);
+
+    const abzug = basisAbzug({
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_KV",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          klassen_kuerzel: "05A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 28,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_KV_FALLBACK",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_PH_S1",
+          jahrgang: "6",
+          bezeichnung: "6b",
+          klassen_kuerzel: null,
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 26,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_KURS",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S2",
+          jahrgang: "Q1",
+          bezeichnung: "Q1 Deutsch LK 1",
+          svws_kurzbez: "D-LK1",
+          kursart: "Leistungskurs",
+          wochenstunden_ch: 500,
+          schuelerzahl: 21,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: "Q1-B1",
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_KURS_FALLBACK",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S2",
+          jahrgang: "Q2",
+          bezeichnung: "Q2 GK2",
+          svws_kurzbez: null,
+          kursart: "Grundkurs",
+          wochenstunden_ch: 300,
+          schuelerzahl: null,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: "Q2-B3",
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_KV",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_KV_FALLBACK",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_KURS",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 500,
+          deputat_stunden_ch: 500,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_KURS_FALLBACK",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 300,
+          deputat_stunden_ch: 300,
+          doppelbesetzung: false,
+        },
+      ],
+    });
+
+    const res = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+    expect(res.zeilenAnzahl).toBe(4);
+    expect(res.lerngruppenAnzahl).toBe(4);
+    expect(res.dateiname).toBe("GPU002-2027-28-1.txt");
+
+    // Keine Kopfzeile, jede Zeile exakt 46 Spalten
+    const rows = parseSemicolonCsv(res.csvText);
+    expect(rows).toHaveLength(4);
+    for (const r of rows) {
+      expect(r).toHaveLength(46);
+    }
+
+    // 1. Klassenverband mit fach_extern (`DE`) und klassen_kuerzel (`05A`)
+    expect(rows[0]![0]).toBe("1");
+    expect(rows[0]![1]).toBe("4");
+    expect(rows[0]![2]).toBe("4");
+    expect(rows[0]![3]).toBe("4");
+    expect(rows[0]![4]).toBe("05A");
+    expect(rows[0]![5]).toBe("HOF");
+    expect(rows[0]![6]).toBe("DE");
+    expect(rows[0]![9]).toBe("28");
+    expect(rows[0]![14]).toBe("20270801");
+    expect(rows[0]![15]).toBe("20280731");
+    expect(rows[0]![17]).toBe("Klassenverband");
+    expect(rows[0]![20]).toBe("");
+
+    // 2. Klassenverband ohne fach_extern -> Fallback auf fach.kuerzel (`PH`) + Warnung
+    expect(rows[1]![0]).toBe("2");
+    expect(rows[1]![4]).toBe("6b");
+    expect(rows[1]![6]).toBe("PH");
+    expect(
+      res.warnungen.some((w) => w.typ === "fach_kuerzel_fallback" && w.lerngruppe_id === "LG_KV_FALLBACK"),
+    ).toBe(true);
+    expect(res.warnungen.some((w) => w.lerngruppe_id === "LG_KV")).toBe(false);
+
+    // 3. Kurs mit svws_kurzbez (`D-LK1`) und Jahrgang (`Q1`)
+    expect(rows[2]![0]).toBe("3");
+    expect(rows[2]![1]).toBe("5");
+    expect(rows[2]![4]).toBe("Q1");
+    expect(rows[2]![5]).toBe("HOF");
+    expect(rows[2]![6]).toBe("D-LK1");
+    expect(rows[2]![9]).toBe("21");
+    expect(rows[2]![17]).toBe("Leistungskurs");
+    expect(rows[2]![20]).toBe("Q1-B1");
+    expect(res.warnungen.some((w) => w.lerngruppe_id === "LG_KURS")).toBe(false);
+
+    // 4. Kurs ohne svws_kurzbez -> Fallback auf bezeichnung (`Q2 GK2`) + Warnung
+    expect(rows[3]![0]).toBe("4");
+    expect(rows[3]![4]).toBe("Q2");
+    expect(rows[3]![6]).toBe("Q2 GK2");
+    expect(rows[3]![9]).toBe("");
+    expect(rows[3]![20]).toBe("Q2-B3");
+    expect(
+      res.warnungen.some((w) => w.typ === "kurs_kurzbez_fallback" && w.lerngruppe_id === "LG_KURS_FALLBACK"),
+    ).toBe(true);
+  });
+
+  it("bildet Epochen (1./2. HJ), unterjährige Wechsel und Ebenen-Überlagerung exakt als JJJJMMTT ab", () => {
+    const abzug = basisAbzug({
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_EP1",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_PH_S1",
+          jahrgang: "8",
+          bezeichnung: "8a",
+          klassen_kuerzel: "08A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 25,
+          gilt_in: "nur 1. HJ",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_EP2",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_PH_S1",
+          jahrgang: "8",
+          bezeichnung: "8b",
+          klassen_kuerzel: "08B",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 24,
+          gilt_in: "nur 2. HJ",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_WECHSEL",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "7",
+          bezeichnung: "7a",
+          klassen_kuerzel: "07A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 27,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_EP1",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_EP2",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2028-02-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+        // Vorschlag ganzjährig P_1, aber Entscheidung überschreibt ab 01.11. mit P_2
+        {
+          lerngruppe_id: "LG_WECHSEL",
+          person_id: "P_1",
+          ebene: EBENE_VORSCHLAG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_WECHSEL",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-11-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+      ],
+    });
+
+    const res = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+    const rows = parseSemicolonCsv(res.csvText);
+    expect(rows).toHaveLength(4);
+    expect(res.lerngruppenAnzahl).toBe(3);
+
+    // 07A: zwei Zeitscheiben (Aug–Okt HOF, Nov–Jul KLE)
+    const wechselZeilen = rows.filter((r) => r[4] === "07A");
+    expect(wechselZeilen).toHaveLength(2);
+    expect(wechselZeilen[0]![5]).toBe("HOF");
+    expect(wechselZeilen[0]![14]).toBe("20270801");
+    expect(wechselZeilen[0]![15]).toBe("20271031");
+    expect(wechselZeilen[1]![5]).toBe("KLE");
+    expect(wechselZeilen[1]![14]).toBe("20271101");
+    expect(wechselZeilen[1]![15]).toBe("20280731");
+    expect(wechselZeilen[0]![0]).not.toBe(wechselZeilen[1]![0]);
+
+    // 08A (nur 1. HJ): 20270801–20280131
+    const ep1 = rows.find((r) => r[4] === "08A")!;
+    expect(ep1[14]).toBe("20270801");
+    expect(ep1[15]).toBe("20280131");
+
+    // 08B (nur 2. HJ): 20280201–20280731
+    const ep2 = rows.find((r) => r[4] === "08B")!;
+    expect(ep2[14]).toBe("20280201");
+    expect(ep2[15]).toBe("20280731");
+  });
+
+  it("vergibt bei Doppelbesetzungen dieselbe idUnterricht mit wochenstundenKlasse = 0 auf der Folgezeile", () => {
+    const abzug = basisAbzug({
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_DOP",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          klassen_kuerzel: "05A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 28,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_SOLO",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5b",
+          klassen_kuerzel: "05B",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 26,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_DOP",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_DOP",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: true,
+        },
+        {
+          lerngruppe_id: "LG_SOLO",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+      ],
+    });
+
+    const res = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+    const rows = parseSemicolonCsv(res.csvText);
+    expect(rows).toHaveLength(3);
+    expect(res.lerngruppenAnzahl).toBe(2);
+
+    // 05A Hauptbesetzung + Zusatzkraft teilen idUnterricht = 1
+    expect(rows[0]![0]).toBe("1");
+    expect(rows[0]![1]).toBe("4");
+    expect(rows[0]![2]).toBe("4"); // wochenstundenKlasse = wochenstunden
+    expect(rows[0]![3]).toBe("4");
+    expect(rows[0]![5]).toBe("HOF");
+    expect(rows[0]![9]).toBe("28");
+
+    expect(rows[1]![0]).toBe("1");
+    expect(rows[1]![1]).toBe("2");
+    expect(rows[1]![2]).toBe("0"); // wochenstundenKlasse = 0 auf Zusatzkraft!
+    expect(rows[1]![3]).toBe("2");
+    expect(rows[1]![5]).toBe("KLE");
+    expect(rows[1]![9]).toBe("");
+
+    // Nächste Lerngruppe erhält fortlaufend idUnterricht = 2
+    expect(rows[2]![0]).toBe("2");
+    expect(rows[2]![4]).toBe("05B");
+    expect(rows[2]![2]).toBe("4");
+  });
+
+  it("ordnet zeitlich verkürzte Doppelbesetzungen dem passenden Unterricht zu und erkennt unterjährige unbesetzte Lücken", () => {
+    const abzug = basisAbzug({
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_TEIL_DOP",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          klassen_kuerzel: "05A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 27,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_LUECKE",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_PH_S1",
+          jahrgang: "6",
+          bezeichnung: "6a",
+          klassen_kuerzel: "06A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 25,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_TEIL_DOP",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_TEIL_DOP",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: true,
+        },
+        // 06A nur im 1. HJ besetzt -> 2. HJ ist unbesetzte Lücke
+        {
+          lerngruppe_id: "LG_LUECKE",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+      ],
+    });
+
+    const res = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+    const rows = parseSemicolonCsv(res.csvText);
+    expect(rows).toHaveLength(4);
+
+    // 05A: Haupt ganzjährig + Doppel nur 1. HJ teilen idUnterricht = 1
+    expect(rows[0]![0]).toBe("1");
+    expect(rows[0]![14]).toBe("20270801");
+    expect(rows[0]![15]).toBe("20280731");
+    expect(rows[1]![0]).toBe("1");
+    expect(rows[1]![2]).toBe("0");
+    expect(rows[1]![14]).toBe("20270801");
+    expect(rows[1]![15]).toBe("20280131");
+
+    // 06A: 1. HJ HOF, 2. HJ unbesetzt + Warnung
+    expect(rows[2]![4]).toBe("06A");
+    expect(rows[2]![5]).toBe("HOF");
+    expect(rows[2]![14]).toBe("20270801");
+    expect(rows[2]![15]).toBe("20280131");
+    expect(rows[3]![4]).toBe("06A");
+    expect(rows[3]![5]).toBe("");
+    expect(rows[3]![14]).toBe("20280201");
+    expect(rows[3]![15]).toBe("20280731");
+    expect(res.warnungen.some((w) => w.typ === "unbesetzt" && w.lerngruppe_id === "LG_LUECKE")).toBe(true);
+
+    // Mit nurBesetzte = true fällt die 2.-HJ-Lücke weg, die besetzte 1.-HJ-Scheibe bleibt
+    const resBesetzt = erzeugeUntisGpu002Export(abzug, "2027/28-1", { nurBesetzte: true });
+    expect(resBesetzt.zeilenAnzahl).toBe(3);
+    expect(resBesetzt.ausgelassenUnbesetzt).toBe(1);
+  });
+
+  it("rundet gebrochene Wochen- und Deputatsstunden ganzzahlig und erzeugt explizite gebrochene_stunden-Warnung mit Verweis auf Weg 1", () => {
+    const abzug = basisAbzug({
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_HALB",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5a Förder",
+          klassen_kuerzel: "05A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 150, // 1,5 Std.
+          schuelerzahl: 14,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_DEP_HALB",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_F_S1",
+          jahrgang: "7",
+          bezeichnung: "7 F1",
+          svws_kurzbez: "F6-K1",
+          kursart: "Wahlpflichtkurs",
+          wochenstunden_ch: 200,
+          schuelerzahl: 18,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: "FS2-7",
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_HALB",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 150,
+          deputat_stunden_ch: 150,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_DEP_HALB",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 50, // 0,5 Std. Deputat
+          doppelbesetzung: false,
+        },
+      ],
+    });
+
+    const res = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+    const rows = parseSemicolonCsv(res.csvText);
+    expect(rows).toHaveLength(2);
+
+    // 1,5 -> 2 (ganzzahlig!)
+    expect(rows[0]![1]).toBe("2");
+    expect(rows[0]![2]).toBe("2");
+    expect(rows[0]![3]).toBe("2");
+
+    // 2,0 Wochenstunden, 0,5 Deputat -> 2 / 2 / 1 (ganzzahlig!)
+    expect(rows[1]![1]).toBe("2");
+    expect(rows[1]![2]).toBe("2");
+    expect(rows[1]![3]).toBe("1");
+
+    const bruchWarnungen = res.warnungen.filter((w) => w.typ === "gebrochene_stunden");
+    expect(bruchWarnungen).toHaveLength(2);
+    for (const w of bruchWarnungen) {
+      expect(w.hinweis).toContain("gerundet");
+      expect(w.hinweis).toContain("Weg 1");
+    }
+    expect(bruchWarnungen.find((w) => w.lerngruppe_id === "LG_DEP_HALB")!.hinweis).toContain("0,5 Std.");
+  });
+
+  it("behandelt Platzhalter, unbesetzte Lerngruppen und Filteroptionen (nurBesetzte, ohnePlatzhalter) sauber", () => {
+    const abzug = basisAbzug({
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_OK",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          klassen_kuerzel: "05A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 27,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_PLATZ",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_CH_S1",
+          jahrgang: "7",
+          bezeichnung: "7a",
+          klassen_kuerzel: "07A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 26,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_UNBES",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_PH_S1",
+          jahrgang: "8",
+          bezeichnung: "8a",
+          klassen_kuerzel: "08A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 25,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_OK",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_PLATZ",
+          person_id: "P_NN",
+          ebene: EBENE_VORBELEGUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+      ],
+    });
+
+    // Standard: alle 3 exportiert, unbesetzt mit leerem Lehrer + Warnung, Platzhalter mit Kürzel + Warnung
+    const standard = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+    const stdRows = parseSemicolonCsv(standard.csvText);
+    expect(stdRows).toHaveLength(3);
+    expect(stdRows.find((r) => r[4] === "08A")![5]).toBe("");
+    expect(stdRows.find((r) => r[4] === "07A")![5]).toBe("NN-CH");
+    expect(standard.warnungen.some((w) => w.typ === "unbesetzt" && w.lerngruppe_id === "LG_UNBES")).toBe(true);
+    expect(standard.warnungen.some((w) => w.typ === "platzhalter" && w.lerngruppe_id === "LG_PLATZ")).toBe(true);
+
+    // nurBesetzte = true: unbesetzt ausgelassen, Platzhalter bleibt
+    const nurBesetzt = erzeugeUntisGpu002Export(abzug, "2027/28-1", { nurBesetzte: true });
+    expect(nurBesetzt.zeilenAnzahl).toBe(2);
+    expect(nurBesetzt.ausgelassenUnbesetzt).toBe(1);
+    expect(nurBesetzt.warnungen.some((w) => w.typ === "unbesetzt")).toBe(false);
+    expect(nurBesetzt.warnungen.some((w) => w.typ === "platzhalter")).toBe(true);
+
+    // ohnePlatzhalter = true: Platzhalter ausgelassen (nicht als unbesetzt umgedeutet), unbesetzt bleibt
+    const ohnePlatz = erzeugeUntisGpu002Export(abzug, "2027/28-1", { ohnePlatzhalter: true });
+    expect(ohnePlatz.zeilenAnzahl).toBe(2);
+    expect(ohnePlatz.ausgelassenPlatzhalter).toBe(1);
+    expect(ohnePlatz.csvText).not.toContain("NN-CH");
+    expect(ohnePlatz.warnungen.some((w) => w.typ === "platzhalter")).toBe(false);
+    expect(ohnePlatz.warnungen.some((w) => w.typ === "unbesetzt")).toBe(true);
+
+    // Beide Schalter aktiv: nur 1 regulär besetzte Zeile
+    const beide = erzeugeUntisGpu002Export(abzug, "2027/28-1", { nurBesetzte: true, ohnePlatzhalter: true });
+    expect(beide.zeilenAnzahl).toBe(1);
+    expect(beide.lerngruppenAnzahl).toBe(1);
+    expect(parseSemicolonCsv(beide.csvText)[0]![5]).toBe("HOF");
+  });
+
+  it("schützt text/beschreibung vor CSV-Formelinjektion und Zeilenumbrüchen ohne Fach-/Klassenkürzel zu verstümmeln", () => {
+    const abzug = basisAbzug({
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_SEC",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S2",
+          jahrgang: "+EF",
+          bezeichnung: "EF Kurs",
+          svws_kurzbez: "-D-GK1",
+          kursart: '=CMD|" /C calc"!A0\nZeile2',
+          wochenstunden_ch: 300,
+          schuelerzahl: 20,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: ' +Schiene; "A"\r\nB',
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_SEC",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 300,
+          deputat_stunden_ch: 300,
+          doppelbesetzung: false,
+          bemerkung: "VERTRAULICHE_INTERNE_BEMERKUNG_12345",
+        },
+      ],
+    });
+
+    const res = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+    // Exakt eine physische Zeile (keine eingebetteten Zeilenumbrüche)
+    const rawLines = res.csvText.trimEnd().split("\r\n");
+    expect(rawLines).toHaveLength(1);
+
+    const rows = parseSemicolonCsv(res.csvText);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveLength(46);
+
+    // Echte Kennungsfelder werden NICHT mit ' verstümmelt
+    expect(rows[0]![4]).toBe("+EF");
+    expect(rows[0]![6]).toBe("-D-GK1");
+
+    // Freie Beschreibungsfelder text (Sp. 18) & beschreibung (Sp. 21) sind gegen Formelinjektion entschärft
+    expect(rows[0]![17]).toBe('\'=CMD|" /C calc"!A0 Zeile2');
+    expect(rows[0]![20]).toBe('\'+Schiene; "A" B');
+
+    // Interne Zuteilungs-Bemerkungen erscheinen niemals im Export
+    expect(res.csvText).not.toContain("VERTRAULICHE_INTERNE_BEMERKUNG_12345");
+  });
+
+  it("wirft 404-Fachfehler für unbekannten Planstand oder eine Variante als planId", () => {
+    const abzug = basisAbzug({
+      planstaende: [
+        ...basisAbzug().planstaende,
+        {
+          plan_id: "2027/28-1-V1",
+          halbjahr: "2027/28-1",
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          art: "Variante",
+          bezeichnung: "Variante A",
+          basis_plan_id: "2027/28-1",
+          partner_plan_id: null,
+          anrechnungskontingent_ch: 0,
+          leitungszeit_ch: 0,
+        },
+      ],
+    });
+
+    expect(() => erzeugeUntisGpu002Export(abzug, "UNBEKANNT")).toThrow(Fachfehler);
+    try {
+      erzeugeUntisGpu002Export(abzug, "2027/28-1-V1");
+    } catch (err) {
+      expect(err).toBeInstanceOf(Fachfehler);
+      expect((err as Fachfehler).status).toBe(404);
+    }
+  });
+
+  it("exportiert die volle Musterschule (78 Lehrkräfte) deterministisch, 46-spaltig und streng Klasse 1 ohne Geburts-/Kl.2-/Kl.3-Daten", () => {
+    const conn = openFachwerkDb(":memory:");
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+
+      // Prüfe auch DB-Durchstich für fach_extern über ladePlanAbzugAusDb
+      conn.db
+        .insert(fach_extern)
+        .values({ quelle: "SVWS", svws_fach_krz: "DE_SVWS", fach_id: "F_D", statistik_krz: "D" })
+        .run();
+
+      const abzug = ladePlanAbzugAusDb(conn.db);
+      expect(abzug.personen.filter((p) => p.personalgruppe === "Lehrkraft" && !p.ist_platzhalter)).toHaveLength(78);
+
+      // 1. Gültiges Halbjahr 2026/27-1 (inkl. Doppelbesetzung LG_0053)
+      const resGueltig = erzeugeUntisGpu002Export(abzug, "2026/27-1");
+      const rowsGueltig = parseSemicolonCsv(resGueltig.csvText);
+      expect(rowsGueltig.length).toBeGreaterThan(480);
+      expect(rowsGueltig.length).toBe(resGueltig.zeilenAnzahl);
+
+      // Jede Zeile exakt 46 Spalten, gültige Ganzzahlen in Sp. 1..4, JJJJMMTT in Sp. 15..16
+      for (const r of rowsGueltig) {
+        expect(r).toHaveLength(46);
+        expect(Number.isInteger(Number(r[0])) && Number(r[0]) >= 1).toBe(true);
+        expect(/^\d+$/.test(r[1]!)).toBe(true);
+        expect(/^\d+$/.test(r[2]!)).toBe(true);
+        expect(/^\d+$/.test(r[3]!)).toBe(true);
+        expect(/^\d{8}$/.test(r[14]!)).toBe(true);
+        expect(/^\d{8}$/.test(r[15]!)).toBe(true);
+      }
+
+      // fach_extern aus DB greift im Klassenverband für Deutsch
+      expect(rowsGueltig.some((r) => r[4] === "5a" && r[6] === "DE_SVWS")).toBe(true);
+
+      // Doppelbesetzung LG_0053 in 2026/27-1 teilt idUnterricht mit wochenstundenKlasse = 0 auf Folgezeile
+      const doppelRows = resGueltig.zeilen.filter((z) => z.lerngruppe_id === "LG_0053");
+      expect(doppelRows).toHaveLength(2);
+      expect(doppelRows[0]!.idUnterricht).toBe(doppelRows[1]!.idUnterricht);
+      expect(doppelRows[0]!.wochenstundenKlasse).toBe(4);
+      expect(doppelRows[1]!.wochenstundenKlasse).toBe(0);
+      expect(doppelRows[1]!.wochenstundenLehrer).toBe(2);
+
+      // Determinismus-Gegenprobe: umgekehrte Reihenfolge von lerngruppen & zuteilungen ergibt byte-identisches CSV
+      const abzugUmgedreht: PlanAbzug = {
+        ...abzug,
+        lerngruppen: [...abzug.lerngruppen].reverse(),
+        zuteilungen: [...abzug.zuteilungen].reverse(),
+      };
+      const resUmgedreht = erzeugeUntisGpu002Export(abzugUmgedreht, "2026/27-1");
+      expect(resUmgedreht.csvText).toBe(resGueltig.csvText);
+
+      // 2. Planungs-Jahrespaar 2027/28-1 (inkl. Epochen 1./2. HJ und Wechsel LG_0620)
+      const resPlanung = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+      const rowsPlanung = parseSemicolonCsv(resPlanung.csvText);
+      expect(rowsPlanung.length).toBeGreaterThan(500);
+      for (const r of rowsPlanung) {
+        expect(r).toHaveLength(46);
+      }
+
+      // Epochen 1. HJ und 2. HJ vorhanden
+      expect(rowsPlanung.some((r) => r[14] === "20270801" && r[15] === "20280131")).toBe(true);
+      expect(rowsPlanung.some((r) => r[14] === "20280201" && r[15] === "20280731")).toBe(true);
+      // Unterjähriger Wechsel LG_0620 (7e Chemie) bildet 2 Zeitscheiben
+      const lg0620 = resPlanung.zeilen.filter((z) => z.lerngruppe_id === "LG_0620");
+      expect(lg0620).toHaveLength(2);
+      expect(lg0620[0]!.datumVon).toBe("20270801");
+      expect(lg0620[0]!.datumBis).toBe("20280131");
+      expect(lg0620[1]!.datumVon).toBe("20280201");
+      expect(lg0620[1]!.datumBis).toBe("20280731");
+
+      // 3. Strenge Datenschutzprüfung (Klasse 1): 0 Geburtsdaten, 0 Abgangsdaten, 0 Kl. 2 Wünsche, 0 Kl. 3 Vereinbarungen
+      const pruefTexte = [
+        resGueltig.csvText,
+        JSON.stringify(resGueltig.warnungen),
+        resPlanung.csvText,
+        JSON.stringify(resPlanung.warnungen),
+      ].join("\n");
+
+      const personenRaw = musterschuleRaw.person as Array<Record<string, unknown>>;
+      const geburtsdaten = personenRaw
+        .map((p) => p.geburtsdatum)
+        .filter((g): g is string => typeof g === "string" && g.length >= 8);
+      expect(geburtsdaten.length).toBeGreaterThan(50);
+      for (const geb of geburtsdaten) {
+        expect(pruefTexte).not.toContain(geb);
+        expect(pruefTexte).not.toContain(geb.replace(/-/g, ""));
+      }
+
+      const wuenscheRaw = musterschuleRaw.wunsch as Array<Record<string, unknown>>;
+      const wunschTexte = wuenscheRaw
+        .map((w) => w.text)
+        .filter((t): t is string => typeof t === "string" && t.trim().length >= 6);
+      expect(wunschTexte.length).toBeGreaterThan(0);
+      for (const wt of wunschTexte) {
+        expect(pruefTexte).not.toContain(wt);
+      }
+
+      const vereinbarungenRaw = musterschuleRaw.vereinbarung as Array<Record<string, unknown>>;
+      const vbTexte = vereinbarungenRaw
+        .flatMap((v) => [v.ziel, v.unterstuetzung])
+        .filter((t): t is string => typeof t === "string" && t.trim().length >= 6);
+      expect(vbTexte.length).toBeGreaterThan(0);
+      for (const vt of vbTexte) {
+        expect(pruefTexte).not.toContain(vt);
+      }
+    } finally {
+      conn.sqlite.close();
+    }
+  });
+});

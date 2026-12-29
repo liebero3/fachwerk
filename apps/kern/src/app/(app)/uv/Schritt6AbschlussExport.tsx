@@ -7,6 +7,7 @@ import type { UvFassungAenderung } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
 import { FACHSTATUS, heuteDe, mitKomma } from "@/lib/anzeige";
 import { Auswahl, Knopf, Marke, rechts, useUv, useUvAktion } from "./uv-bausteine";
+import { UntisExportKarte } from "./UntisExportKarte";
 
 const fassungsVorschlag = (nummer: number) => `Fassung ${nummer} (${heuteDe()})`;
 
@@ -310,6 +311,9 @@ export function Schritt6AbschlussExport() {
           </div>
         </div>
       </div>
+
+      {/* 5. Weg 2: Untis GPU002.txt (nur Stundenplanung) */}
+      <UntisExportKarte />
     </div>
   );
 }

@@ -6,6 +6,7 @@ import type {
   eingangsprognose,
   einsatz,
   fach,
+  fach_extern,
   fachrahmen,
   fachschaftsstatus,
   gvp_fassung,
@@ -49,6 +50,7 @@ export type PlanstandRec = Entbehrlich<
 >;
 
 export type FachRec = Fachspalten<typeof fach.$inferSelect>;
+export type FachExternRec = typeof fach_extern.$inferSelect;
 
 /** Namensangaben, mit denen eine Person in Listen erscheint. */
 export interface PersonKurz {
@@ -152,6 +154,7 @@ export type RueckmeldungRec = typeof rueckmeldung.$inferSelect;
 export interface PlanAbzug {
   planstaende: PlanstandRec[];
   faecher: FachRec[];
+  fach_extern?: FachExternRec[];
   personen: PersonRec[];
   kapazitaeten: KapazitaetRec[];
   qualifikationen: QualifikationRec[];

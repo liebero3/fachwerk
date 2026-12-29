@@ -1,0 +1,674 @@
+/**
+ * Roadmap-Extra Stufe 2b (Weg 2): Untis-Export im 46-Spalten-Format `GPU002.txt`
+ * gemäß `svws-import-export.md` Abschnitt 6 und `UntisGPU002.java` (svws-core).
+ *
+ * Wichtige fachliche Abgrenzung:
+ * - Ausschließlich zur Übergabe der Unterrichtsverteilung an Untis für die Stundenplanung.
+ * - Ersetzt niemals Weg 1 (Übergabeliste + Rückkontroll-Import) für SVWS-Verwaltungsdaten.
+ * - Datenschutz streng Klasse 1: keine Geburtsdaten, keine Abgangsdaten, keine Wünsche (Kl. 2),
+ *   keine Vereinbarungen (Kl. 3) und keine internen Freitext-Bemerkungen.
+ */
+import type { Centihours } from "@fachwerk/schema";
+import {
+  berechneEffektiveZeitscheiben,
+  ermittleJahrespaar,
+  giltLerngruppeImPlan,
+  holeJahrespaarLerngruppen,
+  istKlassenverbandKursart,
+  standardZeitraumFuerLerngruppe,
+} from "./stufe2-uv.ts";
+import { anhaengen } from "./uv-helfer.ts";
+import { addDaysIso, Fachfehler, kanonischerJahrgang } from "./validierung.ts";
+import type { FachExternRec, LerngruppeRec, PlanAbzug, ZuteilungRec } from "./types.ts";
+
+/** Exakte 46 Spalten aus `UntisGPU002.java` (`CsvSchema` ohne Kopfzeile, Semikolon-getrennt). */
+export const UNTIS_GPU002_SPALTEN = [
+  "idUnterricht",
+  "wochenstunden",
+  "wochenstundenKlasse",
+  "wochenstundenLehrer",
+  "klasseKuerzel",
+  "lehrerKuerzel",
+  "fachKuerzel",
+  "raumKuerzel",
+  "statistik1Unt",
+  "studentenZahl",
+  "wochenwert",
+  "wochenTyp",
+  "zeilenText1",
+  "zeilenWert",
+  "datumVon",
+  "datumBis",
+  "jahreswert",
+  "text",
+  "teilungsnummer",
+  "stammraumKuerzel",
+  "beschreibung",
+  "farbeVordergrund",
+  "farbeHintergrund",
+  "kennzeichen",
+  "fachfolgeKlassen",
+  "fachfolgeLehrer",
+  "klassenKollKennz",
+  "doppelStdMin",
+  "doppelStdMax",
+  "blockgroesse",
+  "stundenImRaum",
+  "prioritaet",
+  "statistik1Lehrer",
+  "studentenMaennlich",
+  "studentenWeiblich",
+  "wert",
+  "block2",
+  "block3",
+  "zeilenText2",
+  "eigenwert",
+  "eigenwertHunderttausendstel",
+  "schuelergruppe",
+  "wochenstundenJahresperioden",
+  "jahresstunden",
+  "zeilenUnterrichtsgruppe",
+  "dummy",
+] as const;
+
+export type UntisGpu002WarnungTyp =
+  | "gebrochene_stunden"
+  | "unbesetzt"
+  | "platzhalter"
+  | "fach_kuerzel_fallback"
+  | "kurs_kurzbez_fallback";
+
+export interface UntisGpu002Warnung {
+  typ: UntisGpu002WarnungTyp;
+  lerngruppe_id: string;
+  bezeichnung: string;
+  hinweis: string;
+}
+
+export interface UntisGpu002Optionen {
+  /**
+   * Unbesetzte Lerngruppen bzw. unbesetzte Zeitabschnitte auslassen.
+   * Standard: `false` (unbesetzte Zeilen erscheinen mit leerem `lehrerKuerzel` und Warnung `unbesetzt`).
+   */
+  nurBesetzte?: boolean;
+  /**
+   * Zeilen mit Platzhalter-Lehrkräften (`person.ist_platzhalter === true`) auslassen.
+   * Standard: `false` (Platzhalter erscheinen mit ihrem Kürzel und Warnung `platzhalter`).
+   */
+  ohnePlatzhalter?: boolean;
+  /** Optionale Zuteilungs-Überlagerung (z. B. aus einer Delta-Variante). */
+  zuteilungenOverride?: ZuteilungRec[];
+}
+
+export interface UntisGpu002Zeile {
+  idUnterricht: number;
+  wochenstunden: number;
+  wochenstundenKlasse: number;
+  wochenstundenLehrer: number;
+  klasseKuerzel: string;
+  lehrerKuerzel: string;
+  fachKuerzel: string;
+  studentenZahl: number | null;
+  datumVon: string;
+  datumBis: string;
+  text: string;
+  beschreibung: string;
+  lerngruppe_id: string;
+  doppelbesetzung: boolean;
+}
+
+export interface UntisGpu002ExportErgebnis {
+  csvText: string;
+  zeilenAnzahl: number;
+  lerngruppenAnzahl: number;
+  warnungen: UntisGpu002Warnung[];
+  dateiname: string;
+  planId: string;
+  halbjahr: string;
+  schuljahr: string;
+  ausgelassenUnbesetzt: number;
+  ausgelassenPlatzhalter: number;
+  zeilen: UntisGpu002Zeile[];
+}
+
+function datumIsoZuUntis(iso: string): string {
+  return iso.replace(/-/g, "");
+}
+
+function formatStundenDe(ch: Centihours): string {
+  const dezimal = (ch / 100).toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  return dezimal.replace(".", ",");
+}
+
+function sortJahrgang(a: string, b: string): number {
+  const rang = (x: string): number => {
+    const k = kanonischerJahrgang(x);
+    if (k === "EF") return 11;
+    if (k === "Q1") return 12;
+    if (k === "Q2") return 13;
+    const n = Number.parseInt(k, 10);
+    return Number.isNaN(n) ? 99 : n;
+  };
+  return rang(a) - rang(b) || a.localeCompare(b, "de", { numeric: true });
+}
+
+function istSek2Jahrgang(jahrgang: string): boolean {
+  const k = kanonischerJahrgang(jahrgang);
+  return k === "EF" || k === "Q1" || k === "Q2";
+}
+
+function bereinigeEinzeilig(wert: string): string {
+  return wert.replace(/[\r\n\u2028\u2029]+/g, " ");
+}
+
+/** Zitiert Kennungsfelder (`klasseKuerzel`, `lehrerKuerzel`, `fachKuerzel`, Datum) ohne Kürzel-Verstümmelung. */
+function zitiereCsvKennung(wert: string): string {
+  const sauber = bereinigeEinzeilig(wert).replace(/\t+/g, " ").trim();
+  if (!sauber) return "";
+  return `"${sauber.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Zitiert freie Beschreibungsfelder (`text`, `beschreibung`) mit Schutz gegen CSV-/Excel-Formelinjektion
+ * (auch nach führenden Leerzeichen, NBSP, BOM oder Fullwidth-Zeichen).
+ */
+function zitiereCsvFreitext(wert: string): string {
+  const einzeilig = bereinigeEinzeilig(wert);
+  if (!einzeilig.trim()) return "";
+  const trimmedStart = einzeilig.replace(/^[\s\u00A0\uFEFF]+/, "");
+  let sauber = einzeilig.trim();
+  if (/^[=+\-@\t\uFF1D\uFF0B\uFF0D\uFF20]/.test(trimmedStart) || /^\t/.test(einzeilig)) {
+    sauber = `'${sauber}`;
+  }
+  return `"${sauber.replace(/"/g, '""')}"`;
+}
+
+function formatiereGpu002Zeile(z: UntisGpu002Zeile): string {
+  const spalten = new Array<string>(UNTIS_GPU002_SPALTEN.length).fill("");
+  spalten[0] = String(z.idUnterricht);
+  spalten[1] = String(z.wochenstunden);
+  spalten[2] = String(z.wochenstundenKlasse);
+  spalten[3] = String(z.wochenstundenLehrer);
+  spalten[4] = zitiereCsvKennung(z.klasseKuerzel);
+  spalten[5] = zitiereCsvKennung(z.lehrerKuerzel);
+  spalten[6] = zitiereCsvKennung(z.fachKuerzel);
+  // 8 (raumKuerzel), 9 (statistik1Unt) bleiben leer
+  spalten[9] = z.studentenZahl !== null ? String(z.studentenZahl) : "";
+  // 11..14 (wochenwert, wochenTyp, zeilenText1, zeilenWert) bleiben leer
+  spalten[14] = zitiereCsvKennung(z.datumVon);
+  spalten[15] = zitiereCsvKennung(z.datumBis);
+  // 17 (jahreswert) bleibt leer
+  spalten[17] = zitiereCsvFreitext(z.text);
+  // 19..20 (teilungsnummer, stammraumKuerzel) bleiben leer
+  spalten[20] = zitiereCsvFreitext(z.beschreibung);
+  // 22..46 (inkl. dummy als Spalte 46) bleiben leer
+  return spalten.join(";");
+}
+
+/** Ermittelt unbesetzte Teilzeiträume innerhalb von `[zeitAb, zeitBis]`, die keine Hauptbesetzung abdeckt. */
+function ermittleUnbesetzteLuecken(
+  scheiben: ReadonlyArray<Pick<ZuteilungRec, "gilt_ab" | "gilt_bis">>,
+  zeitAb: string,
+  zeitBis: string,
+): Array<{ gilt_ab: string; gilt_bis: string }> {
+  if (zeitAb > zeitBis) return [];
+  const sortiert = scheiben
+    .filter((s) => s.gilt_ab <= zeitBis && s.gilt_bis >= zeitAb)
+    .map((s) => ({
+      gilt_ab: s.gilt_ab < zeitAb ? zeitAb : s.gilt_ab,
+      gilt_bis: s.gilt_bis > zeitBis ? zeitBis : s.gilt_bis,
+    }))
+    .sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab) || a.gilt_bis.localeCompare(b.gilt_bis));
+
+  const luecken: Array<{ gilt_ab: string; gilt_bis: string }> = [];
+  let cursor = zeitAb;
+  for (const s of sortiert) {
+    if (s.gilt_ab > cursor) {
+      luecken.push({ gilt_ab: cursor, gilt_bis: addDaysIso(s.gilt_ab, -1) });
+    }
+    const naechster = addDaysIso(s.gilt_bis, 1);
+    if (naechster > cursor) cursor = naechster;
+    if (cursor > zeitBis) break;
+  }
+  if (cursor <= zeitBis) {
+    luecken.push({ gilt_ab: cursor, gilt_bis: zeitBis });
+  }
+  return luecken;
+}
+
+/** Löst je `fach_id` die zugeordneten SVWS-Fachkürzel aus `fach_extern` (bevorzugt Quelle „SVWS“) auf. */
+function baueFachExternMap(eintraege: readonly FachExternRec[] | undefined): Map<string, string[]> {
+  const svwsByFach = new Map<string, Set<string>>();
+  const sonstigeByFach = new Map<string, Set<string>>();
+  for (const e of eintraege ?? []) {
+    const krz = e.svws_fach_krz.trim();
+    if (!krz) continue;
+    const ziel = e.quelle.trim().toUpperCase() === "SVWS" ? svwsByFach : sonstigeByFach;
+    const menge = ziel.get(e.fach_id) ?? new Set<string>();
+    menge.add(krz);
+    ziel.set(e.fach_id, menge);
+  }
+  const res = new Map<string, string[]>();
+  const alleIds = new Set([...svwsByFach.keys(), ...sonstigeByFach.keys()]);
+  for (const fid of alleIds) {
+    const menge = svwsByFach.get(fid) ?? sonstigeByFach.get(fid)!;
+    res.set(
+      fid,
+      [...menge].sort((a, b) => a.localeCompare(b, "de")),
+    );
+  }
+  return res;
+}
+
+function loeseKlassenverbandFachKuerzel(
+  fachId: string,
+  fachKuerzelFallback: string,
+  fachExternByFachId: Map<string, string[]>,
+  lg: Pick<LerngruppeRec, "lerngruppe_id" | "bezeichnung">,
+): { kuerzel: string; warnung: UntisGpu002Warnung | null } {
+  const extListe = fachExternByFachId.get(fachId) ?? [];
+  if (extListe.length === 1) {
+    return { kuerzel: extListe[0]!, warnung: null };
+  }
+  if (extListe.length > 1) {
+    const exakt = extListe.find((k) => k.toUpperCase() === fachKuerzelFallback.trim().toUpperCase());
+    if (exakt) return { kuerzel: exakt, warnung: null };
+    const gewaehlt = extListe[0]!;
+    return {
+      kuerzel: gewaehlt,
+      warnung: {
+        typ: "fach_kuerzel_fallback",
+        lerngruppe_id: lg.lerngruppe_id,
+        bezeichnung: lg.bezeichnung,
+        hinweis: `Mehrere SVWS-Fachkürzel (${extListe.join(", ")}) für „${fachKuerzelFallback}“ hinterlegt – verwendet wird „${gewaehlt}“.`,
+      },
+    };
+  }
+  const fallback = fachKuerzelFallback.trim();
+  return {
+    kuerzel: fallback,
+    warnung: {
+      typ: "fach_kuerzel_fallback",
+      lerngruppe_id: lg.lerngruppe_id,
+      bezeichnung: lg.bezeichnung,
+      hinweis: `Kein SVWS-Fachkürzel in fach_extern hinterlegt – verwendet wird Fachwerk-Kürzel „${fallback}“.`,
+    },
+  };
+}
+
+/**
+ * Erzeugt den Untis-Export `GPU002.txt` (Weg 2, nur Stundenplanung) für einen Planstand.
+ *
+ * Zuordnung von `idUnterricht`:
+ * - Jede Lerngruppe erhält je wirksamem Zeitraum eine eigene, deterministisch vergebene positive Ganzzahl ab 1
+ *   (wie in `DataUntis.getGPU002ForBlockung` aus `svws-db-utils`; Kursschienen stehen zur Orientierung in `beschreibung`).
+ * - Doppelbesetzungen (und zeitgleiche Mehrfachbesetzungen) derselben Lerngruppe im selben Zeitraum teilen
+ *   dieselbe `idUnterricht`, wobei die Hauptbesetzung `wochenstundenKlasse = wochenstunden` und jede Zusatzkraft
+ *   `wochenstundenKlasse = 0` erhält (wie in `GPU002.txt` aus `svws-core`).
+ */
+export function erzeugeUntisGpu002Export(
+  abzug: PlanAbzug,
+  planId: string,
+  optionen?: UntisGpu002Optionen,
+): UntisGpu002ExportErgebnis {
+  const paar = ermittleJahrespaar(abzug, planId);
+  if (!paar) throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
+
+  const nurBesetzte = optionen?.nurBesetzte ?? false;
+  const ohnePlatzhalter = optionen?.ohnePlatzhalter ?? false;
+  const alleZuteilungen = optionen?.zuteilungenOverride ?? abzug.zuteilungen;
+
+  const koppelMitPartner =
+    paar.partner !== null && paar.plan.art === "Planung" && paar.partner.art === "Planung";
+
+  const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
+  const fachById = new Map(abzug.faecher.map((f) => [f.fach_id, f]));
+  const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
+  const fachExternByFachId = baueFachExternMap(abzug.fach_extern);
+
+  const zutsByLg = new Map<string, ZuteilungRec[]>();
+  for (const z of alleZuteilungen) {
+    if (z.gilt_ab <= paar.paar_bis && z.gilt_bis >= paar.paar_ab) {
+      anhaengen(zutsByLg, z.lerngruppe_id, z);
+    }
+  }
+
+  interface AufbereiteteLerngruppe {
+    lg: LerngruppeRec;
+    istKlassenverband: boolean;
+    klasseKuerzel: string;
+    fachKuerzel: string;
+    fachWarnung: UntisGpu002Warnung | null;
+    schuelerzahl: number | null;
+    text: string;
+    beschreibung: string;
+  }
+
+  const kandidaten: AufbereiteteLerngruppe[] = [];
+  for (const lg of holeJahrespaarLerngruppen(abzug, paar)) {
+    if (lg.wochenstunden_ch <= 0 || lg.kooperation === "Kurs an Partnerschule") continue;
+    if (!koppelMitPartner && !giltLerngruppeImPlan(lg, paar.plan)) continue;
+
+    const aufgabe = aufgabeById.get(lg.aufgabe_id);
+    if (!aufgabe || !aufgabe.fach_id) continue;
+    const fach = fachById.get(aufgabe.fach_id);
+    if (!fach) continue;
+
+    const istKlassenverband =
+      istKlassenverbandKursart(lg.kursart) && aufgabe.stufe !== "Sek II" && !istSek2Jahrgang(lg.jahrgang);
+
+    const klasseKuerzel = istKlassenverband
+      ? (lg.klassen_kuerzel?.trim() || lg.bezeichnung.trim() || lg.jahrgang.trim())
+      : lg.jahrgang.trim();
+
+    let fachKuerzel: string;
+    let fachWarnung: UntisGpu002Warnung | null = null;
+    if (istKlassenverband) {
+      const geloest = loeseKlassenverbandFachKuerzel(fach.fach_id, fach.kuerzel, fachExternByFachId, lg);
+      fachKuerzel = geloest.kuerzel;
+      fachWarnung = geloest.warnung;
+    } else if (lg.svws_kurzbez && lg.svws_kurzbez.trim().length > 0) {
+      fachKuerzel = lg.svws_kurzbez.trim();
+    } else {
+      fachKuerzel = lg.bezeichnung.trim();
+      fachWarnung = {
+        typ: "kurs_kurzbez_fallback",
+        lerngruppe_id: lg.lerngruppe_id,
+        bezeichnung: lg.bezeichnung,
+        hinweis: `Keine SVWS-Kurs-Kurzbezeichnung (svws_kurzbez) hinterlegt – verwendet wird Bezeichnung „${fachKuerzel}“.`,
+      };
+    }
+
+    const schuelerzahl =
+      typeof lg.schuelerzahl === "number" && Number.isFinite(lg.schuelerzahl) && lg.schuelerzahl >= 0
+        ? Math.round(lg.schuelerzahl)
+        : null;
+
+    kandidaten.push({
+      lg,
+      istKlassenverband,
+      klasseKuerzel,
+      fachKuerzel,
+      fachWarnung,
+      schuelerzahl,
+      text: lg.kursart.trim(),
+      beschreibung: (lg.schiene ?? "").trim(),
+    });
+  }
+
+  // Deterministische Sortierung für reproduzierbare `idUnterricht`-Vergabe ab 1
+  kandidaten.sort(
+    (a, b) =>
+      sortJahrgang(a.lg.jahrgang, b.lg.jahrgang) ||
+      (a.istKlassenverband === b.istKlassenverband ? 0 : a.istKlassenverband ? -1 : 1) ||
+      a.klasseKuerzel.localeCompare(b.klasseKuerzel, "de", { numeric: true }) ||
+      a.fachKuerzel.localeCompare(b.fachKuerzel, "de", { numeric: true }) ||
+      a.lg.bezeichnung.localeCompare(b.lg.bezeichnung, "de", { numeric: true }) ||
+      a.lg.lerngruppe_id.localeCompare(b.lg.lerngruppe_id, "de"),
+  );
+
+  const zeilen: UntisGpu002Zeile[] = [];
+  const warnungen: UntisGpu002Warnung[] = [];
+  const exportierteLgIds = new Set<string>();
+  let nextIdUnterricht = 1;
+  let ausgelassenUnbesetzt = 0;
+  let ausgelassenPlatzhalter = 0;
+
+  const pruefeGebrocheneStunden = (
+    lg: LerngruppeRec,
+    wsCh: Centihours,
+    depCh: Centihours | null,
+    kontext: string,
+  ) => {
+    const teile: string[] = [];
+    if (wsCh % 100 !== 0) {
+      teile.push(`Wochenstunden ${formatStundenDe(wsCh)} Std. → gerundet auf ${Math.round(wsCh / 100)} Std.`);
+    }
+    if (depCh !== null && depCh % 100 !== 0) {
+      teile.push(`Deputat ${formatStundenDe(depCh)} Std. → gerundet auf ${Math.round(depCh / 100)} Std.`);
+    }
+    if (teile.length > 0) {
+      warnungen.push({
+        typ: "gebrochene_stunden",
+        lerngruppe_id: lg.lerngruppe_id,
+        bezeichnung: lg.bezeichnung,
+        hinweis: `${kontext}: ${teile.join("; ")}. Untis GPU002.txt unterstützt nur ganzzahlige Stunden – exakte Werte über Weg 1 (SVWS-Übergabeliste) übernehmen.`,
+      });
+    }
+  };
+
+  interface AnkerGruppe {
+    idUnterricht: number;
+    gilt_ab: string;
+    gilt_bis: string;
+    zeilen: UntisGpu002Zeile[];
+  }
+
+  for (const item of kandidaten) {
+    const { lg } = item;
+    const lgZr = standardZeitraumFuerLerngruppe(lg, paar);
+    const allZ = zutsByLg.get(lg.lerngruppe_id) ?? [];
+
+    const hauptScheiben = berechneEffektiveZeitscheiben(allZ, lgZr.gilt_ab, lgZr.gilt_bis, false);
+    const doppelScheiben = berechneEffektiveZeitscheiben(allZ, lgZr.gilt_ab, lgZr.gilt_bis, true);
+    const luecken = ermittleUnbesetzteLuecken(hauptScheiben, lgZr.gilt_ab, lgZr.gilt_bis);
+
+    // Hauptbesetzungen nach Zeitabschnitt gruppieren (chronologisch)
+    const hauptNachZeitraum = new Map<string, { gilt_ab: string; gilt_bis: string; zuteilungen: ZuteilungRec[] }>();
+    for (const z of hauptScheiben) {
+      const key = `${z.gilt_ab}|${z.gilt_bis}`;
+      const gruppe = hauptNachZeitraum.get(key) ?? { gilt_ab: z.gilt_ab, gilt_bis: z.gilt_bis, zuteilungen: [] };
+      gruppe.zuteilungen.push(z);
+      hauptNachZeitraum.set(key, gruppe);
+    }
+
+    // Chronologische Ereignisse (besetzte Hauptzeiträume + unbesetzte Lücken)
+    type BasisAbschnitt =
+      | { art: "haupt"; gilt_ab: string; gilt_bis: string; zuteilungen: ZuteilungRec[] }
+      | { art: "unbesetzt"; gilt_ab: string; gilt_bis: string };
+
+    const basisAbschnitte: BasisAbschnitt[] = [
+      ...[...hauptNachZeitraum.values()].map((g) => ({ art: "haupt" as const, ...g })),
+      ...luecken.map((l) => ({ art: "unbesetzt" as const, ...l })),
+    ].sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab) || a.gilt_bis.localeCompare(b.gilt_bis));
+
+    const ankerGruppen: AnkerGruppe[] = [];
+
+    for (const abschnitt of basisAbschnitte) {
+      if (abschnitt.art === "unbesetzt") {
+        if (nurBesetzte) {
+          ausgelassenUnbesetzt += 1;
+          continue;
+        }
+        const wsCh = lg.wochenstunden_ch;
+        const wsGanz = Math.round(wsCh / 100);
+        const idUnterricht = nextIdUnterricht++;
+        const zeile: UntisGpu002Zeile = {
+          idUnterricht,
+          wochenstunden: wsGanz,
+          wochenstundenKlasse: wsGanz,
+          wochenstundenLehrer: wsGanz,
+          klasseKuerzel: item.klasseKuerzel,
+          lehrerKuerzel: "",
+          fachKuerzel: item.fachKuerzel,
+          studentenZahl: item.schuelerzahl,
+          datumVon: datumIsoZuUntis(abschnitt.gilt_ab),
+          datumBis: datumIsoZuUntis(abschnitt.gilt_bis),
+          text: item.text,
+          beschreibung: item.beschreibung,
+          lerngruppe_id: lg.lerngruppe_id,
+          doppelbesetzung: false,
+        };
+        ankerGruppen.push({ idUnterricht, gilt_ab: abschnitt.gilt_ab, gilt_bis: abschnitt.gilt_bis, zeilen: [zeile] });
+        warnungen.push({
+          typ: "unbesetzt",
+          lerngruppe_id: lg.lerngruppe_id,
+          bezeichnung: lg.bezeichnung,
+          hinweis: `Unbesetzt im Zeitraum ${abschnitt.gilt_ab} bis ${abschnitt.gilt_bis} (lehrerKuerzel bleibt leer).`,
+        });
+        pruefeGebrocheneStunden(lg, wsCh, null, "Unbesetzte Lerngruppe");
+        continue;
+      }
+
+      const sortierteZ = [...abschnitt.zuteilungen].sort((a, b) => {
+        const ka = personById.get(a.person_id)?.kuerzel ?? a.person_id;
+        const kb = personById.get(b.person_id)?.kuerzel ?? b.person_id;
+        return ka.localeCompare(kb, "de") || a.person_id.localeCompare(b.person_id, "de");
+      });
+
+      const aktiveZ: ZuteilungRec[] = [];
+      for (const z of sortierteZ) {
+        const pers = personById.get(z.person_id);
+        if (pers?.ist_platzhalter && ohnePlatzhalter) {
+          ausgelassenPlatzhalter += 1;
+          continue;
+        }
+        aktiveZ.push(z);
+      }
+      if (aktiveZ.length === 0) continue;
+
+      const idUnterricht = nextIdUnterricht++;
+      const gruppenZeilen: UntisGpu002Zeile[] = [];
+      aktiveZ.forEach((z, idx) => {
+        const pers = personById.get(z.person_id);
+        const lehrerKuerzel = pers?.kuerzel.trim() || z.person_id;
+        const wsCh = z.wochenstunden_ch > 0 ? z.wochenstunden_ch : lg.wochenstunden_ch;
+        const depCh = z.deputat_stunden_ch;
+        const wsGanz = Math.round(wsCh / 100);
+        const depGanz = Math.round(depCh / 100);
+        const istFolgeZeile = idx > 0;
+
+        gruppenZeilen.push({
+          idUnterricht,
+          wochenstunden: wsGanz,
+          wochenstundenKlasse: istFolgeZeile ? 0 : wsGanz,
+          wochenstundenLehrer: depGanz,
+          klasseKuerzel: item.klasseKuerzel,
+          lehrerKuerzel,
+          fachKuerzel: item.fachKuerzel,
+          studentenZahl: istFolgeZeile ? null : item.schuelerzahl,
+          datumVon: datumIsoZuUntis(z.gilt_ab),
+          datumBis: datumIsoZuUntis(z.gilt_bis),
+          text: item.text,
+          beschreibung: item.beschreibung,
+          lerngruppe_id: lg.lerngruppe_id,
+          doppelbesetzung: false,
+        });
+
+        if (pers?.ist_platzhalter) {
+          warnungen.push({
+            typ: "platzhalter",
+            lerngruppe_id: lg.lerngruppe_id,
+            bezeichnung: lg.bezeichnung,
+            hinweis: `Platzhalter-Lehrkraft „${lehrerKuerzel}“ im Zeitraum ${z.gilt_ab} bis ${z.gilt_bis} zugeteilt.`,
+          });
+        }
+        pruefeGebrocheneStunden(lg, wsCh, depCh, `Besetzung ${lehrerKuerzel}`);
+      });
+
+      ankerGruppen.push({
+        idUnterricht,
+        gilt_ab: abschnitt.gilt_ab,
+        gilt_bis: abschnitt.gilt_bis,
+        zeilen: gruppenZeilen,
+      });
+    }
+
+    // Doppelbesetzungen an passende Haupt-Anker (gleiche idUnterricht, wochenstundenKlasse = 0) hängen
+    const sortierteDoppel = [...doppelScheiben].sort((a, b) => {
+      const ka = personById.get(a.person_id)?.kuerzel ?? a.person_id;
+      const kb = personById.get(b.person_id)?.kuerzel ?? b.person_id;
+      return (
+        a.gilt_ab.localeCompare(b.gilt_ab) ||
+        a.gilt_bis.localeCompare(b.gilt_bis) ||
+        ka.localeCompare(kb, "de") ||
+        a.person_id.localeCompare(b.person_id, "de")
+      );
+    });
+
+    const soloDoppelZeilen: UntisGpu002Zeile[] = [];
+
+    for (const d of sortierteDoppel) {
+      const pers = personById.get(d.person_id);
+      if (pers?.ist_platzhalter && ohnePlatzhalter) {
+        ausgelassenPlatzhalter += 1;
+        continue;
+      }
+      const lehrerKuerzel = pers?.kuerzel.trim() || d.person_id;
+      const wsCh = d.wochenstunden_ch > 0 ? d.wochenstunden_ch : d.deputat_stunden_ch;
+      const depCh = d.deputat_stunden_ch;
+      const wsGanz = Math.round(wsCh / 100);
+      const depGanz = Math.round(depCh / 100);
+
+      const baueDoppelZeile = (idUnterricht: number, ab: string, bis: string): UntisGpu002Zeile => ({
+        idUnterricht,
+        wochenstunden: wsGanz,
+        wochenstundenKlasse: 0,
+        wochenstundenLehrer: depGanz,
+        klasseKuerzel: item.klasseKuerzel,
+        lehrerKuerzel,
+        fachKuerzel: item.fachKuerzel,
+        studentenZahl: null,
+        datumVon: datumIsoZuUntis(ab),
+        datumBis: datumIsoZuUntis(bis),
+        text: item.text,
+        beschreibung: item.beschreibung,
+        lerngruppe_id: lg.lerngruppe_id,
+        doppelbesetzung: true,
+      });
+
+      const exakterAnker = ankerGruppen.find((a) => a.gilt_ab === d.gilt_ab && a.gilt_bis === d.gilt_bis);
+      if (exakterAnker) {
+        exakterAnker.zeilen.push(baueDoppelZeile(exakterAnker.idUnterricht, d.gilt_ab, d.gilt_bis));
+      } else {
+        const ueberlappend = ankerGruppen.filter((a) => a.gilt_ab <= d.gilt_bis && a.gilt_bis >= d.gilt_ab);
+        if (ueberlappend.length > 0) {
+          for (const anker of ueberlappend) {
+            const ab = d.gilt_ab > anker.gilt_ab ? d.gilt_ab : anker.gilt_ab;
+            const bis = d.gilt_bis < anker.gilt_bis ? d.gilt_bis : anker.gilt_bis;
+            if (ab <= bis) {
+              anker.zeilen.push(baueDoppelZeile(anker.idUnterricht, ab, bis));
+            }
+          }
+        } else {
+          soloDoppelZeilen.push(baueDoppelZeile(nextIdUnterricht++, d.gilt_ab, d.gilt_bis));
+        }
+      }
+
+      if (pers?.ist_platzhalter) {
+        warnungen.push({
+          typ: "platzhalter",
+          lerngruppe_id: lg.lerngruppe_id,
+          bezeichnung: lg.bezeichnung,
+          hinweis: `Platzhalter-Lehrkraft „${lehrerKuerzel}“ als Doppelbesetzung (${d.gilt_ab} bis ${d.gilt_bis}) zugeteilt.`,
+        });
+      }
+      pruefeGebrocheneStunden(lg, wsCh, depCh, `Doppelbesetzung ${lehrerKuerzel}`);
+    }
+
+    const lgZeilen = [...ankerGruppen.flatMap((g) => g.zeilen), ...soloDoppelZeilen];
+    if (lgZeilen.length > 0) {
+      exportierteLgIds.add(lg.lerngruppe_id);
+      if (item.fachWarnung) warnungen.push(item.fachWarnung);
+      zeilen.push(...lgZeilen);
+    }
+  }
+
+  const csvText = zeilen.length > 0 ? zeilen.map(formatiereGpu002Zeile).join("\r\n") + "\r\n" : "";
+  const safeHalbjahr = paar.plan.halbjahr.replace(/[^0-9A-Za-z_-]/g, "-");
+  const dateiname = `GPU002-${safeHalbjahr}.txt`;
+
+  return {
+    csvText,
+    zeilenAnzahl: zeilen.length,
+    lerngruppenAnzahl: exportierteLgIds.size,
+    warnungen,
+    dateiname,
+    planId: paar.plan.plan_id,
+    halbjahr: paar.plan.halbjahr,
+    schuljahr: paar.schuljahr,
+    ausgelassenUnbesetzt,
+    ausgelassenPlatzhalter,
+    zeilen,
+  };
+}
