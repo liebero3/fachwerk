@@ -857,7 +857,7 @@ export function AufgabenGvpWorkspace({
               key={editMode === "none" ? selectedId : editMode}
               className="lg:sticky lg:top-3 lg:col-span-7 lg:max-h-[calc(100vh-1.5rem)] lg:self-start lg:overflow-y-auto"
             >
-              {editMode !== "none" ? (
+              {!readOnly && editMode !== "none" ? (
                 <form
                   onSubmit={handleSaveAufgabe}
                   className="rounded-lg border border-slate-200 bg-white p-4 space-y-3 text-xs"
@@ -1206,7 +1206,7 @@ export function AufgabenGvpWorkspace({
                               )}
                             </div>
 
-                            {wechselEinsatzId === t.einsatz_id && (
+                            {traegerAenderbar && wechselEinsatzId === t.einsatz_id && (
                               <form
                                 onSubmit={handleWechselAbDatum}
                                 className="mt-2 flex flex-wrap items-end gap-2 rounded bg-blue-50/70 p-2"

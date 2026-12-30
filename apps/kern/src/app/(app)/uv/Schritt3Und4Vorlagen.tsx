@@ -33,7 +33,7 @@ const uebernahmeText = (r: UebernahmeErgebnis) =>
 
 export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string) => void }) {
   const { ws, kannSchreiben } = useUv();
-  const { busyKey, sendeUv } = useUvAktion();
+  const { istBusy, sendeUv } = useUvAktion();
 
   /** Druckblatt und Excel-Vorlage setzen ein offenes Fach auf „Vorlage ausgegeben“. */
   function markAusgegeben(f: UvWorkspaceDaten["faecher"][number], quelle: "Druckblatt" | "Excel-Vorlage") {
@@ -105,7 +105,7 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
                       Excel (.xlsx)
                     </a>
                     <Knopf
-                      disabled={busyKey === f.fach_id}
+                      disabled={istBusy(f.fach_id)}
                       onClick={() => onRuecklauf(f.fach_id)}
                       className="rounded border border-blue-300 bg-blue-50 px-2 py-1 font-medium text-blue-950 hover:bg-blue-100"
                     >
@@ -150,7 +150,8 @@ export function Schritt4Ruecklaeufe() {
   const setzeEntwurf = (lg: UvLerngruppeZeile, teil: { krz?: string; bem?: string }) => {
     const neu = { ...entwurf(lg), ...teil };
     const alt = gespeichert(lg);
-    setzeEntwuerfe("raster", { [lg.lerngruppe_id]: neu.krz === alt.krz && neu.bem === alt.bem ? null : neu });
+    const gleich = neu.krz.trim().toUpperCase() === alt.krz.trim().toUpperCase() && neu.bem === alt.bem;
+    setzeEntwuerfe("raster", { [lg.lerngruppe_id]: gleich ? null : neu });
   };
   const verwirf = () => setzeEntwuerfe("raster", Object.fromEntries(fachLgs.map((lg) => [lg.lerngruppe_id, null])));
   const offeneLgs = ws.lerngruppen.filter((lg) => entwuerfe.raster[lg.lerngruppe_id]);

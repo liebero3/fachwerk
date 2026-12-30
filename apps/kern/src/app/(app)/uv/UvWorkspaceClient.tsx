@@ -158,9 +158,10 @@ export function UvWorkspaceClient({
   );
 
   // Aktionsleiste: Rückmeldung, Sicherungspunkt, Variante anlegen, neues Planungsjahr
-  const [msg, setMsg] = useState<Parameters<Melde>[0] | null>(null);
+  const [msg, setMsg] = useState<Parameters<Melde>[0]>(null);
   const schliesseMeldung = useCallback(() => setMsg(null), []);
-  const { busy: busyGlobal, sende } = useAktion(setMsg);
+  const aktion = useAktion(setMsg);
+  const { busy: busyGlobal, istBusyJetzt, sende } = aktion;
   const [offen, setOffen] = useState({ sicherung: false, variante: false, jahr: false });
   const klappe = (art: keyof typeof offen) => setOffen((alt) => ({ ...alt, [art]: !alt[art] }));
 
@@ -169,20 +170,26 @@ export function UvWorkspaceClient({
   const hatRueckgaengig = ws.hat_rueckgaengig;
 
   const handleUndo = useCallback(async () => {
-    if (!kannSchreiben || !hatRueckgaengig || busyGlobal) return;
+    if (!kannSchreiben || !hatRueckgaengig || istBusyJetzt()) return;
+    const hatKuerzelEntwuerfe = Object.keys(entwuerfe.kuerzel).length > 0;
+    if (hatKuerzelEntwuerfe && !darfVerwerfen(true)) return;
     const ok = await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
       fehler: "Rückgängig fehlgeschlagen.",
       erfolg: "Letzte Änderung zurückgenommen.",
     });
-    if (ok) setzeEntwuerfe("kuerzel", null);
-  }, [kannSchreiben, hatRueckgaengig, busyGlobal, sende, planId, setzeEntwuerfe]);
+    if (ok && hatKuerzelEntwuerfe) setzeEntwuerfe("kuerzel", null);
+  }, [kannSchreiben, hatRueckgaengig, istBusyJetzt, entwuerfe.kuerzel, sende, planId, setzeEntwuerfe]);
 
   const rueckmeldung = useMemo(
     () =>
       msg
-        ? { ...msg, rueckgaengig: msg.umkehrbar && kannSchreiben && hatRueckgaengig ? handleUndo : undefined }
+        ? {
+            ...msg,
+            rueckgaengig:
+              msg.umkehrbar && kannSchreiben && hatRueckgaengig && !busyGlobal ? handleUndo : undefined,
+          }
         : null,
-    [msg, kannSchreiben, hatRueckgaengig, handleUndo],
+    [msg, kannSchreiben, hatRueckgaengig, busyGlobal, handleUndo],
   );
 
   // Globales Strg+Z für die letzte UV-Handlung (nur außerhalb von Textfeldern)
@@ -254,6 +261,7 @@ export function UvWorkspaceClient({
     oeffnePerson: (personId: string) => oeffne({ personId }),
     oeffneLerngruppe: (lgId: string) => oeffne({ lgId }),
     melde: setMsg,
+    aktion,
     entwuerfe,
     setzeEntwuerfe,
   };

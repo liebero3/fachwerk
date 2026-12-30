@@ -103,15 +103,18 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
   const [selectedId, setSelectedId] = useState(bundles[0]?.szenario.szenario_id ?? NEU);
   const suche = (id: string) => bundles.find((b) => b.szenario.szenario_id === id);
   const f = useFormular(() => formularWerte(suche(selectedId)));
+  const [gespeichertStand, setGespeichertStand] = useState(() => JSON.stringify(formularWerte(suche(selectedId))));
   const { eingangsprognosen, uebergangsannahmen, kurs_max_gk, kurs_max_lk } = f.werte;
   const { busy: saving, msg, setMsg, sende } = useAktion();
 
-  const geaendert = JSON.stringify(f.werte) !== JSON.stringify(formularWerte(suche(selectedId)));
+  const geaendert = JSON.stringify(f.werte) !== gespeichertStand;
   useUngespeichert(geaendert);
 
   function zeige(id: string) {
+    const werte = formularWerte(suche(id));
     setSelectedId(id);
-    f.setze(formularWerte(suche(id)));
+    f.setze(werte);
+    setGespeichertStand(JSON.stringify(werte));
   }
 
   function loadBundle(id: string) {
@@ -149,6 +152,7 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
         erfolg: "Prognoseszenario gespeichert.",
         danach: (data) => {
           f.setze(gespeichert);
+          setGespeichertStand(JSON.stringify(gespeichert));
           if (data.szenario_id) setSelectedId(data.szenario_id);
           router.refresh();
         },
