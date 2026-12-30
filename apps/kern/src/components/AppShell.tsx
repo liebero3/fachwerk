@@ -3,8 +3,8 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { sendeJson } from "@/lib/api-client";
-import { authClient } from "@/lib/auth-client";
+import { KEINE_VERBINDUNG, sendeJson } from "@/lib/api-client";
+import { anmeldeFehler, authClient } from "@/lib/auth-client";
 import { useDialog } from "@/lib/dialog";
 import { darfVerwerfen } from "@/lib/ungespeichert";
 
@@ -128,12 +128,17 @@ function AppShellHeader({
   // Globale Schnellsuche (Strg+K)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [geladenQuery, setGeladenQuery] = useState("");
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [gewaehlt, setGewaehlt] = useState(0);
+  const [meldetAb, setMeldetAb] = useState(false);
+  const [abmeldeFehler, setAbmeldeFehler] = useState<string | null>(null);
   const trefferRefs = useRef<Array<HTMLAnchorElement | null>>([]);
   const suchdialog = useDialog(searchOpen, () => setSearchOpen(false));
+  const suchbegriff = searchQuery.trim();
+  const sucheLaeuft = Boolean(suchbegriff) && (searchLoading || suchbegriff !== geladenQuery);
 
   useEffect(() => {
     if (istSekretariat) return;
@@ -150,15 +155,19 @@ function AppShellHeader({
   useEffect(() => {
     if (searchOpen) return;
     setSearchQuery("");
+    setGeladenQuery("");
     setSearchHits([]);
+    setSearchLoading(false);
+    setSearchError(null);
+    setGewaehlt(0);
   }, [searchOpen]);
 
   useEffect(() => {
     if (!searchOpen) return;
-    const q = searchQuery.trim();
     setSearchError(null);
-    if (!q) {
+    if (!suchbegriff) {
       setSearchHits([]);
+      setGeladenQuery("");
       setSearchLoading(false);
       return;
     }
@@ -166,7 +175,7 @@ function AppShellHeader({
     const ctrl = new AbortController();
     const timer = setTimeout(async () => {
       const params = kontextParams();
-      params.set("q", q);
+      params.set("q", suchbegriff);
       const r = await sendeJson<{ treffer?: SearchHit[] }>(`/api/suche?${params}`, null, {
         method: "GET",
         signal: ctrl.signal,
@@ -176,6 +185,7 @@ function AppShellHeader({
       if (ctrl.signal.aborted) return;
       setSearchHits(r.data.treffer ?? []);
       setSearchError(r.ok ? null : r.error);
+      setGeladenQuery(suchbegriff);
       setGewaehlt(0);
       setSearchLoading(false);
     }, 150);
@@ -183,12 +193,16 @@ function AppShellHeader({
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [searchOpen, searchQuery, kontextParams]);
+  }, [searchOpen, suchbegriff, kontextParams]);
 
   /** Pfeiltasten wählen einen Treffer, Enter öffnet ihn; der Fokus bleibt im Suchfeld. */
   function handleSuchtaste(e: React.KeyboardEvent) {
+    if (e.key === "Enter" && sucheLaeuft) {
+      e.preventDefault();
+      return;
+    }
     const richtung = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-    if (suchhinweis || (!richtung && e.key !== "Enter")) return;
+    if (suchhinweis || sucheLaeuft || (!richtung && e.key !== "Enter")) return;
     e.preventDefault();
     if (!richtung) {
       trefferRefs.current[gewaehlt]?.click();
@@ -227,19 +241,31 @@ function AppShellHeader({
   }
 
   async function handleSignOut() {
-    if (!darfVerwerfen()) return;
-    await authClient.signOut();
-    router.push("/login");
-    router.refresh();
+    if (meldetAb || !darfVerwerfen()) return;
+    setAbmeldeFehler(null);
+    setMeldetAb(true);
+    try {
+      const res = await authClient.signOut();
+      if (res?.error) {
+        setAbmeldeFehler(anmeldeFehler(res.error, "Abmelden fehlgeschlagen."));
+        return;
+      }
+      router.push("/login");
+      router.refresh();
+    } catch {
+      setAbmeldeFehler(KEINE_VERBINDUNG);
+    } finally {
+      setMeldetAb(false);
+    }
   }
 
   const variantenHref =
     `/varianten?plan=${encodeURIComponent(effectivePlanId)}` +
     (activeVariante ? `&variante=${encodeURIComponent(activeVariante.plan_id)}` : "");
   const planart = PLANART[activeMeta?.art ?? ""] ?? ABGESCHLOSSEN;
-  const suchhinweis = !searchQuery.trim()
+  const suchhinweis = !suchbegriff
     ? "Tippen Sie ein Kürzel (z. B. HOF), einen Namen oder ein Fach (z. B. Chemie)."
-    : searchLoading && searchHits.length === 0
+    : sucheLaeuft
       ? "Suche läuft…"
       : searchError ?? (searchHits.length === 0
         ? "Keine Treffer."
@@ -391,8 +417,9 @@ function AppShellHeader({
               <span className="hidden sm:inline">{userName}</span>
               <button
                 type="button"
+                disabled={meldetAb}
                 onClick={handleSignOut}
-                className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
               >
                 Abmelden
               </button>
@@ -438,6 +465,22 @@ function AppShellHeader({
             className="border-t border-slate-300 bg-slate-100 px-4 py-1.5 text-center text-xs font-medium text-slate-700"
           >
             Archiv-Planstand ({activeMeta.halbjahr}) – abgeschlossen und schreibgeschützt
+          </div>
+        )}
+        {abmeldeFehler && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 border-t border-red-300 bg-red-50 px-4 py-1.5 text-xs text-red-900"
+          >
+            <span>{abmeldeFehler}</span>
+            <button
+              type="button"
+              onClick={() => setAbmeldeFehler(null)}
+              aria-label="Fehlermeldung schließen"
+              className="rounded px-1.5 py-0.5 text-red-900 hover:bg-red-100"
+            >
+              ×
+            </button>
           </div>
         )}
       </header>

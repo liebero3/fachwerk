@@ -10,6 +10,7 @@ import type {
 } from "@fachwerk/fach";
 import type { Statusmeldung } from "@/components/ui";
 import { Auswahl, AuswahlFeld, FARBE, type Farbe, KleineMeldung, Knopf, Marke, TextFeld } from "@/components/ui-formular";
+import { KEINE_VERBINDUNG, sendeJson } from "@/lib/api-client";
 import { anmeldeFehler, authClient } from "@/lib/auth-client";
 import { useAktion, useFormular } from "@/lib/formular";
 
@@ -142,23 +143,25 @@ export function SystemPanel({
   const [totpMsg, setTotpMsg] = useState<Statusmeldung | null>(null);
 
   async function aktualisiereDatenschutzStand(tage = aufbewahrungTage) {
-    const res = await fetch(`/api/datenschutz?aufbewahrungTage=${encodeURIComponent(String(tage))}`);
-    if (!res.ok) return;
-    const json = (await res.json()) as { bericht?: D1D2Statusbericht };
-    if (json.bericht) setDatenschutz(json.bericht);
+    const r = await sendeJson<{ bericht?: D1D2Statusbericht }>(
+      `/api/datenschutz?aufbewahrungTage=${encodeURIComponent(String(tage))}`,
+      undefined,
+      { method: "GET", fallback: "Datenschutz-Statusbericht konnte nicht aktualisiert werden." },
+    );
+    if (r.ok && r.data.bericht) setDatenschutz(r.data.bericht);
   }
 
   async function ladeSicherungsStand(tage = aufbewahrungTage) {
-    const res = await fetch(`/api/backup?aufbewahrungTage=${encodeURIComponent(String(tage))}`);
-    if (!res.ok) {
-      throw new Error("Sicherungsliste konnte nicht neu geladen werden.");
-    }
-    const listJson = (await res.json()) as {
+    const r = await sendeJson<{
       backups?: SicherungsDateiInfo[];
       aufbewahrung?: SicherungsAufbewahrungBewertung;
-    };
-    if (listJson.backups) setBackups(listJson.backups);
-    if (listJson.aufbewahrung) setAufbewahrung(listJson.aufbewahrung);
+    }>(`/api/backup?aufbewahrungTage=${encodeURIComponent(String(tage))}`, undefined, {
+      method: "GET",
+      fallback: "Sicherungsliste konnte nicht aktualisiert werden.",
+    });
+    if (!r.ok) throw new Error(r.error);
+    if (r.data.backups) setBackups(r.data.backups);
+    if (r.data.aufbewahrung) setAufbewahrung(r.data.aufbewahrung);
     await aktualisiereDatenschutzStand(tage);
   }
 
@@ -233,30 +236,38 @@ export function SystemPanel({
   async function handleStartTotp(e: React.FormEvent) {
     e.preventDefault();
     setTotpMsg(null);
-    const res = await authClient.twoFactor.enable({ password });
-    if (res.error) {
-      setTotpMsg({ type: "err", text: anmeldeFehler(res.error, "Die Einrichtung konnte nicht gestartet werden.") });
-      return;
+    try {
+      const res = await authClient.twoFactor.enable({ password });
+      if (res.error) {
+        setTotpMsg({ type: "err", text: anmeldeFehler(res.error, "Die Einrichtung konnte nicht gestartet werden.") });
+        return;
+      }
+      if (res.data && "totpURI" in res.data) {
+        setTotpUri(res.data.totpURI ?? null);
+        setBackupCodes(res.data.backupCodes ?? []);
+      }
+      setPassword("");
+    } catch {
+      setTotpMsg({ type: "err", text: KEINE_VERBINDUNG });
     }
-    if (res.data && "totpURI" in res.data) {
-      setTotpUri(res.data.totpURI ?? null);
-      setBackupCodes(res.data.backupCodes ?? []);
-    }
-    setPassword("");
   }
 
   async function handleVerifyTotp(e: React.FormEvent) {
     e.preventDefault();
     setTotpMsg(null);
-    const res = await authClient.twoFactor.verifyTotp({ code: verifyCode.trim() });
-    if (res.error) {
-      setTotpMsg({ type: "err", text: anmeldeFehler(res.error, "Der Code konnte nicht geprüft werden.") });
-      return;
+    try {
+      const res = await authClient.twoFactor.verifyTotp({ code: verifyCode.trim() });
+      if (res.error) {
+        setTotpMsg({ type: "err", text: anmeldeFehler(res.error, "Der Code konnte nicht geprüft werden.") });
+        return;
+      }
+      setTwoFactorEnabled(true);
+      setTotpUri(null);
+      setVerifyCode("");
+      setTotpMsg({ type: "ok", text: "Die Zwei-Faktor-Anmeldung ist jetzt aktiv." });
+    } catch {
+      setTotpMsg({ type: "err", text: KEINE_VERBINDUNG });
     }
-    setTwoFactorEnabled(true);
-    setTotpUri(null);
-    setVerifyCode("");
-    setTotpMsg({ type: "ok", text: "Die Zwei-Faktor-Anmeldung ist jetzt aktiv." });
   }
 
   function handleToggleEinstellung({ feld, an, aus }: (typeof EINSTELLUNGEN)[number], next: boolean) {
