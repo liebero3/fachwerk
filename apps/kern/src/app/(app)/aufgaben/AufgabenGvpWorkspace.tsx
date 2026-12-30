@@ -228,18 +228,14 @@ export function AufgabenGvpWorkspace({
     [alleKnoten, selectedId],
   );
 
-  // Neu-/Bearbeiten-Formular für Aufgaben (Ziel beim Öffnen festnageln, damit Hintergrund-Reloads/Rückgängig nicht umhängen)
+  // Neu-/Bearbeiten-Formular für Aufgaben (Ziel-ID festnageln, damit Reloads/Rückgängig nicht umhängen, aber Version/Sortierung aktuell bleiben)
   const [editMode, setEditMode] = useState<"none" | "new" | "edit">("none");
-  const [editZiel, setEditZiel] = useState<{
-    aufgabe_id: string;
-    bezeichnung: string;
-    version: number;
-    gvp_sortierung: number | null;
-    aktiv: boolean;
-    fuehrende_quelle: GvpAufgabeKnoten["fuehrende_quelle"];
-  } | null>(null);
+  const [editAufgabeId, setEditAufgabeId] = useState<string | null>(null);
   const af = useFormular(NEUE_AUFGABE);
-  const bearbeitet = editMode === "edit" ? editZiel : null;
+  const bearbeitet = useMemo(
+    () => (editMode === "edit" && editAufgabeId ? alleKnoten.find((a) => a.aufgabe_id === editAufgabeId) ?? null : null),
+    [editMode, editAufgabeId, alleKnoten],
+  );
   const svwsGefuehrt = bearbeitet?.fuehrende_quelle === "SVWS";
 
   // Stand beim Öffnen des Formulars; Abweichungen davon sind noch nicht gespeichert
@@ -249,21 +245,21 @@ export function AufgabenGvpWorkspace({
   function schliesseFormular(zurueckInsBlatt = false) {
     if (zurueckInsBlatt) setFokusZiel((alt) => ({ wohin: "blatt", nr: (alt?.nr ?? 0) + 1 }));
     setEditMode("none");
-    setEditZiel(null);
+    setEditAufgabeId(null);
     setAfStart(NEUE_AUFGABE);
     af.setze(NEUE_AUFGABE);
   }
   function oeffneFormular(
     modus: "new" | "edit",
     werte: typeof NEUE_AUFGABE,
-    ziel: typeof editZiel = null,
+    zielId: string | null = null,
     ohneRueckfrage = false,
   ) {
     if (!ohneRueckfrage && !darfVerwerfen(formularOffen)) return;
     setFokusZiel((alt) => ({ wohin: "formular", nr: (alt?.nr ?? 0) + 1 }));
     setAfStart(werte);
     af.setze(werte);
-    setEditZiel(modus === "edit" ? ziel : null);
+    setEditAufgabeId(modus === "edit" ? zielId : null);
     setEditMode(modus);
   }
 
@@ -506,14 +502,7 @@ export function AufgabenGvpWorkspace({
         anrechnung_aus: a.anrechnung_aus ?? TOPF_SCHULE,
         voraussetzung_ids: a.voraussetzungen.map((v) => v.qualifikation_id),
       },
-      {
-        aufgabe_id: a.aufgabe_id,
-        bezeichnung: a.bezeichnung,
-        version: a.version,
-        gvp_sortierung: a.gvp_sortierung,
-        aktiv: a.aktiv,
-        fuehrende_quelle: a.fuehrende_quelle,
-      },
+      a.aufgabe_id,
     );
   }
 
@@ -955,7 +944,7 @@ export function AufgabenGvpWorkspace({
             {/* Rechts: Aufgabenblatt oder Bearbeitungsformular */}
             <div
               ref={blattRef}
-              key={editMode === "none" ? selectedId : `${editMode}-${editZiel?.aufgabe_id ?? ""}`}
+              key={editMode === "none" ? selectedId : `${editMode}-${editAufgabeId ?? ""}`}
               className="scroll-mt-[calc(var(--kopf-hoehe,4rem)+0.75rem)] lg:sticky lg:top-[calc(var(--kopf-hoehe,4rem)+0.75rem)] lg:col-span-7 lg:max-h-[calc(100vh-var(--kopf-hoehe,4rem)-1.5rem)] lg:self-start lg:overflow-y-auto"
             >
               {!readOnly && editMode !== "none" ? (
