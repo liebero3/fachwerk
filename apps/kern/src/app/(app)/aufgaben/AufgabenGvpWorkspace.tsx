@@ -250,7 +250,6 @@ export function AufgabenGvpWorkspace({
   // Stand beim Öffnen des Formulars; Abweichungen davon sind noch nicht gespeichert
   const [afStart, setAfStart] = useState(NEUE_AUFGABE);
   const formularOffen = editMode !== "none" && JSON.stringify(af.werte) !== JSON.stringify(afStart);
-  useUngespeichert(formularOffen);
   const [fokusZiel, setFokusZiel] = useState<{ wohin: "formular" | "blatt"; nr: number } | null>(null);
   function schliesseFormular(zurueckInsBlatt = false) {
     if (zurueckInsBlatt) setFokusZiel((alt) => ({ wohin: "blatt", nr: (alt?.nr ?? 0) + 1 }));
@@ -287,10 +286,16 @@ export function AufgabenGvpWorkspace({
   const kl = useFormular({ klasse: "", person_id: "", rolle: "Leitung" });
 
   // Tabellen-Einfügen
-  const [pasteText, setPasteText] = useState(
-    "Bezeichnung\tBereich\tKürzel\tRolle\tAnrechnung\tTopf\tHerkunft\tFundstelle\n",
-  );
+  const PASTE_VORLAGE = "Bezeichnung\tBereich\tKürzel\tRolle\tAnrechnung\tTopf\tHerkunft\tFundstelle\n";
+  const [pasteText, setPasteText] = useState(PASTE_VORLAGE);
   const [pastePreview, setPastePreview] = useState<GvpTabellenZeileGeparst[] | null>(null);
+
+  const pasteOffen = pasteText.trim() !== PASTE_VORLAGE.trim();
+  const vorgangOffen = Boolean(
+    !selectedAufgabe?.besetzungsvorgang &&
+      (bv.werte.notiz.trim() || bv.werte.ausschreibung_am || bv.werte.besetzt_ab || bv.werte.uebergabe_bis),
+  );
+  useUngespeichert(formularOffen || pasteOffen || vorgangOffen);
 
   async function reloadWorkspace(selectAufgabeId?: string) {
     const r = await sendeJson<{ workspace?: AufgabenGvpWorkspaceDaten }>(
@@ -376,9 +381,10 @@ export function AufgabenGvpWorkspace({
 
   /** Wechselt das Aufgabenblatt; nicht gespeicherte Formulareingaben nur nach Rückfrage. */
   function waehleAufgabe(aufgabeId: string | null, ohneRueckfrage = false) {
-    if (!ohneRueckfrage && !darfVerwerfen(formularOffen)) return false;
+    if (!ohneRueckfrage && !darfVerwerfen(formularOffen || vorgangOffen)) return false;
     setSelectedId(aufgabeId);
     if (editMode !== "none") schliesseFormular();
+    if (vorgangOffen) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
     setWechselEinsatzId(null);
     return true;
   }
@@ -684,7 +690,10 @@ export function AufgabenGvpWorkspace({
       const hinweise = warn.length > 0 ? ` Hinweise: ${warn.join(" | ")}` : "";
       return `${json.aufgaben_angelegt} Aufgaben und ${json.einsaetze_angelegt} Zuständigkeiten übernommen.${hinweise}`;
     });
-    if (res) setPastePreview(null);
+    if (res) {
+      setPastePreview(null);
+      setPasteText(PASTE_VORLAGE);
+    }
   }
 
   const traegerAenderbar =
@@ -907,7 +916,7 @@ export function AufgabenGvpWorkspace({
             <div
               ref={blattRef}
               key={editMode === "none" ? selectedId : `${editMode}-${editZiel?.aufgabe_id ?? ""}`}
-              className="lg:sticky lg:top-3 lg:col-span-7 lg:max-h-[calc(100vh-1.5rem)] lg:self-start lg:overflow-y-auto"
+              className="scroll-mt-[calc(var(--kopf-hoehe,4rem)+0.75rem)] lg:sticky lg:top-[calc(var(--kopf-hoehe,4rem)+0.75rem)] lg:col-span-7 lg:max-h-[calc(100vh-var(--kopf-hoehe,4rem)-1.5rem)] lg:self-start lg:overflow-y-auto"
             >
               {!readOnly && editMode !== "none" ? (
                 <form

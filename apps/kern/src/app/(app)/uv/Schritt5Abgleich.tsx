@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatHours } from "@fachwerk/schema/client";
 import type {
   KonfliktBearbeitungsStatus,
@@ -10,6 +10,7 @@ import type {
 
 import { Tabelle } from "@/components/ui";
 import { mitKomma } from "@/lib/anzeige";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { Auswahl, Knopf, lehrkraefteNachKuerzel, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 
 /** Bearbeitungsstand eines offenen Punktes, solange die Eingabezeile geöffnet ist. */
@@ -38,9 +39,11 @@ export type AbgleichSicht = (typeof ABGLEICH_SICHTEN)[number];
 export function Schritt5Abgleich({
   activeSicht,
   onChangeSicht,
+  onNotizOffen,
 }: {
   activeSicht: AbgleichSicht;
   onChangeSicht: (s: AbgleichSicht) => void;
+  onNotizOffen?: (offen: boolean) => void;
 }) {
   const { ws, kannSchreiben, oeffneLerngruppe, oeffnePerson, entwuerfe, setzeEntwuerfe } = useUv();
   const { istBusy, istBusyJetzt, meldeFehler, sendeUv } = useUvAktion();
@@ -49,6 +52,26 @@ export function Schritt5Abgleich({
   const [kStufeFilter, setKStufeFilter] = useState<"alle" | "blocker" | "entscheiden" | "hinweis">("alle");
   const [kStatusFilter, setKStatusFilter] = useState<StatusFilter>("offen_und_klaerung");
   const [editKonflikt, setEditKonflikt] = useState<Klaerung | null>(null);
+  const aktiverKonflikt = editKonflikt
+    ? ws.konflikte.find((k) => k.konflikt_key === editKonflikt.key) ?? null
+    : null;
+  const konfliktNotizOffen = Boolean(
+    editKonflikt && editKonflikt.notiz.trim() !== (aktiverKonflikt?.notiz ?? "").trim(),
+  );
+  useUngespeichert(konfliktNotizOffen);
+  useEffect(() => {
+    onNotizOffen?.(konfliktNotizOffen);
+    return () => onNotizOffen?.(false);
+  }, [konfliktNotizOffen, onNotizOffen]);
+  const wechsleSicht = useCallback(
+    (neu: AbgleichSicht) => {
+      if (neu === activeSicht) return;
+      if (!darfVerwerfen(konfliktNotizOffen)) return;
+      setEditKonflikt(null);
+      onChangeSicht(neu);
+    },
+    [activeSicht, konfliktNotizOffen, onChangeSicht],
+  );
 
   // Sichten 2 und 3: noch nicht gespeicherte Kürzel je Lerngruppe
   const setzeEntwurf = (lg: UvLerngruppeZeile, krz: string | null) =>
@@ -189,7 +212,7 @@ export function Schritt5Abgleich({
         <Umschalter
           tabs="Abgleich-Sichten"
           wert={activeSicht}
-          onWert={onChangeSicht}
+          onWert={wechsleSicht}
           optionen={[
             [
               "konflikte",
@@ -314,7 +337,8 @@ export function Schritt5Abgleich({
                         )}
                         {kannSchreiben && (
                           <Knopf
-                            onClick={() =>
+                            onClick={() => {
+                              if (konfliktNotizOffen && !darfVerwerfen(true)) return;
                               setEditKonflikt(
                                 isEditing
                                   ? null
@@ -323,8 +347,8 @@ export function Schritt5Abgleich({
                                       status: k.status === "offen" ? "geklaert_bleibt_so" : k.status,
                                       notiz: k.notiz ?? "",
                                     },
-                              )
-                            }
+                              );
+                            }}
                             aria-label={`Status / Notiz: ${mitKomma(k.text)}`}
                             className="rounded border border-blue-200 bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
                           >
