@@ -21,12 +21,25 @@ Optionen für Teilgruppen-Bloom-Filter (hmac-v1, empfohlen, mind. ${MIN_TEILGRUP
   process.exit(1);
 }
 
-function parseAbschnittId(raw: string): number {
+function parseAbschnittId(raw: string | undefined): number {
+  if (raw === undefined) {
+    throw new Error("Option --abschnitt erfordert eine numerische ID.");
+  }
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {
     throw new Error("Option --abschnitt erfordert eine gültige Ganzzahl.");
   }
   return Number.parseInt(trimmed, 10);
+}
+
+function validierePfadOption(optionName: string, raw: string | undefined, beschreibung: string): string {
+  if (raw === undefined || !raw.trim()) {
+    throw new Error(`Option ${optionName} erfordert ${beschreibung}.`);
+  }
+  if (raw.trimStart().startsWith("-")) {
+    throw new Error(`Option ${optionName} erfordert ${beschreibung} (kein Flag mit führendem '-').`);
+  }
+  return raw;
 }
 
 function leseSaltDatei(saltFile: string): string {
@@ -99,16 +112,11 @@ async function main() {
     if (arg === "-h" || arg === "--help") {
       usage();
     } else if (arg === "-o") {
-      if (i + 1 >= args.length || !args[i + 1]!.trim()) {
-        throw new Error("Option -o erfordert einen Ausgabepfad.");
-      }
-      outPath = args[++i]!;
+      outPath = validierePfadOption("-o", i + 1 < args.length ? args[++i] : undefined, "einen Ausgabepfad");
     } else if (arg.startsWith("-o=")) {
-      outPath = arg.slice("-o=".length);
-      if (!outPath.trim()) throw new Error("Option -o erfordert einen Ausgabepfad.");
+      outPath = validierePfadOption("-o", arg.slice("-o=".length), "einen Ausgabepfad");
     } else if (arg === "--abschnitt") {
-      if (i + 1 >= args.length) throw new Error("Option --abschnitt erfordert eine numerische ID.");
-      abschnittId = parseAbschnittId(args[++i]!);
+      abschnittId = parseAbschnittId(i + 1 < args.length ? args[++i] : undefined);
     } else if (arg.startsWith("--abschnitt=")) {
       abschnittId = parseAbschnittId(arg.slice("--abschnitt=".length));
     } else if (arg === "--salt") {
@@ -119,12 +127,11 @@ async function main() {
       if (saltArg !== undefined) throw new Error("Option --salt darf nur einmal angegeben werden.");
       saltArg = arg.slice("--salt=".length);
     } else if (arg === "--salt-file") {
-      if (i + 1 >= args.length) throw new Error("Option --salt-file erfordert einen Dateipfad.");
       if (saltFile !== undefined) throw new Error("Option --salt-file darf nur einmal angegeben werden.");
-      saltFile = args[++i]!;
+      saltFile = validierePfadOption("--salt-file", i + 1 < args.length ? args[++i] : undefined, "einen Dateipfad");
     } else if (arg.startsWith("--salt-file=")) {
       if (saltFile !== undefined) throw new Error("Option --salt-file darf nur einmal angegeben werden.");
-      saltFile = arg.slice("--salt-file=".length);
+      saltFile = validierePfadOption("--salt-file", arg.slice("--salt-file=".length), "einen Dateipfad");
     } else if (arg.startsWith("-")) {
       const eqIdx = arg.indexOf("=");
       const flagName = eqIdx >= 0 ? arg.slice(0, eqIdx) : arg;
@@ -144,7 +151,7 @@ async function main() {
     throw new Error("Die Optionen --salt und --salt-file sind nur für den Befehl 'extract' zulässig.");
   }
 
-  if (!inputPath || !inputPath.trim() || inputPath.startsWith("-")) {
+  if (!inputPath || !inputPath.trim() || inputPath.trimStart().startsWith("-")) {
     throw new Error("Eingabedatei fehlt (erwartet: <sicherung.sqlite|sicherung.zip>).");
   }
 

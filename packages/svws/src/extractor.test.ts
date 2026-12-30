@@ -700,6 +700,7 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
           else env[k] = v;
         }
         return spawnSync(process.execPath, ["--experimental-strip-types", cliPath, ...cliArgs], {
+          cwd: tmpDir,
           encoding: "utf-8",
           env,
         });
@@ -774,6 +775,66 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       expect(runGluedSaltFlag.status).not.toBe(0);
       expect(runGluedSaltFlag.stdout).not.toContain(leakSecret);
       expect(runGluedSaltFlag.stderr).not.toContain(leakSecret);
+
+      // 7e) Pfad-Optionen (-o, -o=, --salt-file, --salt-file=) & --abschnitt dürfen keine Flags mit '-' schlucken
+      const runOutSwallowSalt = runCli(["extract", sqlitePath, "-o", `--salt=${leakSecret}`]);
+      expect(runOutSwallowSalt.status).not.toBe(0);
+      expect(fs.existsSync(path.join(tmpDir, `--salt=${leakSecret}`))).toBe(false);
+      expect(runOutSwallowSalt.stdout).not.toContain(leakSecret);
+      expect(runOutSwallowSalt.stderr).not.toContain(leakSecret);
+
+      const runOutEqSwallowSalt = runCli(["extract", sqlitePath, `-o=--salt=${leakSecret}`]);
+      expect(runOutEqSwallowSalt.status).not.toBe(0);
+      expect(fs.existsSync(path.join(tmpDir, `--salt=${leakSecret}`))).toBe(false);
+      expect(runOutEqSwallowSalt.stdout).not.toContain(leakSecret);
+      expect(runOutEqSwallowSalt.stderr).not.toContain(leakSecret);
+
+      const runSaltFileSwallowSalt = runCli(["extract", sqlitePath, "--salt-file", `--salt=${leakSecret}`]);
+      expect(runSaltFileSwallowSalt.status).not.toBe(0);
+      expect(runSaltFileSwallowSalt.stdout).not.toContain(leakSecret);
+      expect(runSaltFileSwallowSalt.stderr).not.toContain(leakSecret);
+
+      const runSaltFileEqSwallowSalt = runCli(["extract", sqlitePath, `--salt-file=--salt=${leakSecret}`]);
+      expect(runSaltFileEqSwallowSalt.status).not.toBe(0);
+      expect(runSaltFileEqSwallowSalt.stdout).not.toContain(leakSecret);
+      expect(runSaltFileEqSwallowSalt.stderr).not.toContain(leakSecret);
+
+      const runOutSaltSpace = runCli(["extract", "-o", "--salt", leakSecret]);
+      expect(runOutSaltSpace.status).not.toBe(0);
+      expect(fs.existsSync(path.join(tmpDir, "--salt"))).toBe(false);
+      expect(runOutSaltSpace.stdout).not.toContain(leakSecret);
+      expect(runOutSaltSpace.stderr).not.toContain(leakSecret);
+
+      const runDiagOutSwallowSalt = runCli(["diagnose", sqlitePath, "-o", `--salt=${leakSecret}`]);
+      expect(runDiagOutSwallowSalt.status).not.toBe(0);
+      expect(fs.existsSync(path.join(tmpDir, `--salt=${leakSecret}`))).toBe(false);
+      expect(runDiagOutSwallowSalt.stdout).not.toContain(leakSecret);
+      expect(runDiagOutSwallowSalt.stderr).not.toContain(leakSecret);
+
+      const runAbschnittSwallowSalt = runCli(["extract", sqlitePath, "--abschnitt", `--salt=${leakSecret}`]);
+      expect(runAbschnittSwallowSalt.status).not.toBe(0);
+      expect(runAbschnittSwallowSalt.stdout).not.toContain(leakSecret);
+      expect(runAbschnittSwallowSalt.stderr).not.toContain(leakSecret);
+
+      // 7f) --salt selbst akzeptiert weiterhin Salts mit führendem '-'
+      const dashSalt = "-GeheimerSaltMitMinus-2026!";
+      const outDash = path.join(tmpDir, "out-dash.json");
+      const runDashSalt = runCli(["extract", sqlitePath, "-o", outDash, "--salt", dashSalt]);
+      expect(runDashSalt.status).toBe(0);
+      expect(runDashSalt.stdout).not.toContain(dashSalt);
+      expect(runDashSalt.stderr).not.toContain(dashSalt);
+      expect(JSON.parse(fs.readFileSync(outDash, "utf-8")).teilgruppen_bf_salt_fingerprint).toBe(
+        berechneSaltFingerabdruck(dashSalt),
+      );
+
+      const outDashEq = path.join(tmpDir, "out-dash-eq.json");
+      const runDashSaltEq = runCli(["extract", `--salt=${dashSalt}`, "-o", outDashEq, sqlitePath]);
+      expect(runDashSaltEq.status).toBe(0);
+      expect(runDashSaltEq.stdout).not.toContain(dashSalt);
+      expect(runDashSaltEq.stderr).not.toContain(dashSalt);
+      expect(JSON.parse(fs.readFileSync(outDashEq, "utf-8")).teilgruppen_bf_salt_fingerprint).toBe(
+        berechneSaltFingerabdruck(dashSalt),
+      );
 
       // 8. diagnose weist --salt und --salt-file explizit ab (ohne Klartext-Leak)
       const runDiagSalt = runCli(["diagnose", sqlitePath, "--salt", leakSecret]);
