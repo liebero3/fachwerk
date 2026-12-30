@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { UvWorkspaceDaten } from "@fachwerk/fach";
@@ -145,6 +145,10 @@ export function UvWorkspaceClient({
 
   const [entwuerfe, setEntwuerfe] = useState<UvEntwuerfe>({ raster: {}, kuerzel: {} });
   useUngespeichert(Object.values(entwuerfe).some((art) => Object.keys(art).length > 0));
+  const schubladeUngespeichertRef = useRef(false);
+  const setzeSchubladeUngespeichert = useCallback((wert: boolean) => {
+    schubladeUngespeichertRef.current = wert;
+  }, []);
   const setzeEntwuerfe = useCallback(
     <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null> | null) =>
       setEntwuerfe((alt) => ({
@@ -172,7 +176,8 @@ export function UvWorkspaceClient({
   const handleUndo = useCallback(async () => {
     if (!kannSchreiben || !hatRueckgaengig || istBusyJetzt()) return;
     const hatKuerzelEntwuerfe = Object.keys(entwuerfe.kuerzel).length > 0;
-    if (hatKuerzelEntwuerfe && !darfVerwerfen(true)) return;
+    const hatSchubladeEntwurf = schubladeUngespeichertRef.current;
+    if ((hatKuerzelEntwuerfe || hatSchubladeEntwurf) && !darfVerwerfen(true)) return;
     const ok = await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
       fehler: "Rückgängig fehlgeschlagen.",
       erfolg: "Letzte Änderung zurückgenommen.",
@@ -264,6 +269,7 @@ export function UvWorkspaceClient({
     aktion,
     entwuerfe,
     setzeEntwuerfe,
+    setzeSchubladeUngespeichert,
   };
 
   return (

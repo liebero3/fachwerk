@@ -90,7 +90,7 @@ export function LerngruppenSchublade({
   rueckwegPerson: UvLehrkraftZeile | null;
   onClose: () => void;
 }) {
-  const { ws, varianteId, kannSchreiben, oeffnePerson, setzeEntwuerfe } = useUv();
+  const { ws, varianteId, kannSchreiben, oeffnePerson, setzeEntwuerfe, setzeSchubladeUngespeichert } = useUv();
   const [wahl, setWahl] = useState(() => startwerte(ws, lg));
   const [basis, setBasis] = useState(() => startwerte(ws, lg));
   const { personId: selectedPersonId, giltAb, giltBis, bemerkung } = wahl;
@@ -114,6 +114,10 @@ export function LerngruppenSchublade({
   const geaendert = JSON.stringify(wahl) !== JSON.stringify(basis);
   const begruendungOffen = bemerkung !== basis.bemerkung;
   useUngespeichert(begruendungOffen);
+  useEffect(() => {
+    setzeSchubladeUngespeichert(begruendungOffen);
+    return () => setzeSchubladeUngespeichert(false);
+  }, [begruendungOffen, setzeSchubladeUngespeichert]);
 
   useEffect(() => {
     const anfang = JSON.parse(start) as typeof wahl;
