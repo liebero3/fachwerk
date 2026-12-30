@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import type { AufgabenGvpWorkspaceDaten } from "@fachwerk/fach";
 import { Auswahl, Knopf, Marke, TextFeld } from "@/components/ui-formular";
@@ -71,6 +71,7 @@ export function GvpAusgabeUndFassungenPanel({
   readOnly,
   onSelectAufgabe,
   onReload,
+  onNachweisOffen,
   busy,
   sende,
 }: {
@@ -78,6 +79,7 @@ export function GvpAusgabeUndFassungenPanel({
   readOnly: boolean;
   onSelectAufgabe: (aufgabeId: string) => void;
   onReload: () => Promise<void>;
+  onNachweisOffen?: (offen: boolean) => void;
 } & Pick<ReturnType<typeof useAktion>, "busy" | "sende">) {
   const neu = useFormular({ versionsnummer: `${ws.plan.halbjahr}-v${ws.fassungen.length + 1}`, bemerkung: "" });
   const [selectedFassungId, setSelectedFassungId] = useState("");
@@ -87,8 +89,13 @@ export function GvpAusgabeUndFassungenPanel({
   const [editFassungId, setEditFassungId] = useState<string | null>(null);
   const nw = useFormular({ geprueft_am: "", benehmen_am: "", genehmigung_am: "", aktenzeichen: "", bemerkung: "" });
   const [nwStart, setNwStart] = useState(nw.werte);
-  const nachweisOffen = Boolean(editFassungId && JSON.stringify(nw.werte) !== JSON.stringify(nwStart));
+  const aktiveFassung = editFassungId ? ws.fassungen.find((f) => f.fassung_id === editFassungId) ?? null : null;
+  const nachweisOffen = Boolean(!readOnly && aktiveFassung && JSON.stringify(nw.werte) !== JSON.stringify(nwStart));
   useUngespeichert(nachweisOffen);
+  useEffect(() => {
+    onNachweisOffen?.(nachweisOffen);
+    return () => onNachweisOffen?.(false);
+  }, [nachweisOffen, onNachweisOffen]);
 
   function handleFassungErstellen(e: React.FormEvent) {
     e.preventDefault();
@@ -111,7 +118,8 @@ export function GvpAusgabeUndFassungenPanel({
   }
 
   function startEditNachweise(f: AufgabenGvpWorkspaceDaten["fassungen"][number]) {
-    if (editFassungId && editFassungId !== f.fassung_id && !darfVerwerfen(nachweisOffen)) return;
+    if (editFassungId === f.fassung_id) return;
+    if (editFassungId && !darfVerwerfen(nachweisOffen)) return;
     const werte = {
       geprueft_am: f.geprueft_am ?? "",
       benehmen_am: f.benehmen_am ?? "",

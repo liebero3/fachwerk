@@ -54,7 +54,7 @@ function Prueflistenspalte({
       <ul className={`mt-2 max-h-56 space-y-1 overflow-y-auto text-xs ${farbe}`}>
         {punkte.slice(0, 30).map((w, i) => (
           <li key={i} className={`rounded ${flaeche} px-2 py-1`}>
-            {w.text}
+            {mitKomma(w.text)}
           </li>
         ))}
         {punkte.length === 0 && <li className="text-slate-400">{leer}</li>}
@@ -467,7 +467,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
             {pruefliste.summenprobe.abweichungen.length > 0 && (
               <ul className="mt-2 list-disc pl-5 text-xs">
                 {pruefliste.summenprobe.abweichungen.map((a, idx) => (
-                  <li key={idx}>{a}</li>
+                  <li key={idx}>{mitKomma(a)}</li>
                 ))}
               </ul>
             )}
