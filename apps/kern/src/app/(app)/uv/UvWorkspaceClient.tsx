@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { UvWorkspaceDaten } from "@fachwerk/fach";
 import { Rueckmeldung } from "@/components/Rueckmeldung";
-import { useUngespeichert } from "@/lib/ungespeichert";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { Schritt1Ausgangslage } from "./Schritt1Ausgangslage";
 import { Schritt2Vorbelegung } from "./Schritt2Vorbelegung";
 import { Schritt3Vorlagen, Schritt4Ruecklaeufe } from "./Schritt3Und4Vorlagen";
@@ -212,6 +212,7 @@ export function UvWorkspaceClient({
       return daten !== null;
     },
     async variante(bezeichnung: string) {
+      if (!darfVerwerfen()) return false;
       const daten = await sende<{ variante_plan_id: string }>(
         "/api/varianten",
         { basis_plan_id: planId, bezeichnung },
@@ -225,6 +226,7 @@ export function UvWorkspaceClient({
       return true;
     },
     async jahr(zielSchuljahr: string) {
+      if (!darfVerwerfen()) return false;
       const daten = await sende<{ plan_hj1_id: string }>(
         "/api/uv",
         { aktion: "planungsjahr_anlegen", quell_plan_id: planId, ziel_schuljahr: zielSchuljahr },
