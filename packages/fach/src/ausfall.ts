@@ -1360,7 +1360,12 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
       gilt_ab: pos.gilt_ab,
       gilt_bis: pos.gilt_bis,
       vorbelegt: abzug.zuteilungen.some(
-        (z) => z.lerngruppe_id === lgId && z.ebene === EBENE_VORBELEGUNG && z.person_id === params.person_id,
+        (z) =>
+          z.lerngruppe_id === lgId &&
+          z.ebene === EBENE_VORBELEGUNG &&
+          !z.doppelbesetzung &&
+          z.person_id === params.person_id &&
+          pos.teile.some((t) => z.gilt_ab <= t.gilt_bis && z.gilt_bis >= t.gilt_ab),
       ),
       vorschlag_kuerzel: vorschlag ? kuerzelVon(vorschlag.person_id) : null,
       gesperrt_grund: m.gesperrt.get(lgId) ?? null,
@@ -1471,9 +1476,14 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
       hinweise.push(`Doppelbesetzung in ${klasseVon(d.lg)} (${d.lg.bezeichnung}) entfällt und wird nicht ersetzt.`);
     }
   }
-  if (m.abschnitte.some((a) => a.gilt_ab !== m.plaene.find((p) => p.plan_id === a.plan_id)!.gilt_ab)) {
+  if (
+    m.abschnitte.some((a) => {
+      const p = planById.get(a.plan_id)!;
+      return a.gilt_ab !== p.gilt_ab || a.gilt_bis !== p.gilt_bis;
+    })
+  ) {
     hinweise.push(
-      "Der Zeitraum beginnt oder wechselt mitten im Halbjahr. UV und Varianten zeigen den Saldo zum Halbjahresbeginn; dort ist der Wechsel nur als Zeitraum zu sehen.",
+      "Der Zeitraum beginnt, endet oder wechselt mitten im Halbjahr. UV und Varianten werten zum Halbjahresbeginn (oder zur frühesten verbleibenden Zuteilung im Halbjahr) aus; unterjährige Wechsel und zeitweise offene Lerngruppen sind dort nur über ihre Zeiträume zu sehen.",
     );
   }
 

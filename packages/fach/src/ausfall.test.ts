@@ -1430,4 +1430,108 @@ describe("Ausfall durchrechnen: Variante anlegen und übernehmen", () => {
     expect(rLaaAusfall.lerngruppen.map((l) => l.lerngruppe_id)).toEqual(["LB_HAUPT"]);
     expect(rLaaAusfall.hinweise.some((h) => h.includes("Doppelbesetzung"))).toBe(true);
   });
+
+  it("Runde 6 (1): Ausfall ab Halbjahresbeginn bis mitten ins Halbjahr meldet Unterjährigkeits-Hinweis und Teilhalbjahr", () => {
+    const abzug = ladePlanAbzugAusDb(musterDb(false).db);
+
+    // Fall A: 01.08. bis 31.10. (nur erster Teil des 1. HJ; 1 Wechsel, restliche Lerngruppen bleiben offen)
+    const pTeilHj1: AusfallParams = {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2027-10-31",
+    };
+    const rTeilHj1 = berechneAusfall(abzug, pTeilHj1);
+    expect(rTeilHj1.hinweise.some((h) => h.includes("beginnt, endet oder wechselt mitten im Halbjahr"))).toBe(true);
+    const erstDirektA = rTeilHj1.lerngruppen.find((l) => l.einbezogen && l.direkt.length > 0)!;
+    const fTeilHj1 = berechneAusfallFolgen(abzug, pTeilHj1, [
+      { lerngruppe_id: erstDirektA.lerngruppe_id, person_id: erstDirektA.direkt[0]!.person_id },
+    ]);
+    expect(fTeilHj1.halbjahre).toHaveLength(1);
+    expect(fTeilHj1.halbjahre[0]!.ganzes_halbjahr).toBe(false);
+    expect(fTeilHj1.offene.length).toBeGreaterThan(0);
+    // Alle Deltas greifen nur für 01.08.–31.10., die Rückkehr ab 01.11. bleibt bestehen
+    expect(fTeilHj1.aenderungen.every((a) => a.gilt_ab === "2027-08-01" && a.gilt_bis === "2027-10-31")).toBe(true);
+    const saldoP1Hj1 = fTeilHj1.halbjahre[0]!.uv_salden.find((s) => s.person_id === "P_001")!;
+    expect(saldoP1Hj1.durchschnitt_ch).toBeLessThan(saldoP1Hj1.durchschnitt_vorher_ch);
+
+    // Fall B: 9-monatige Abwesenheit 01.08.–30.04. (ganzes 1. HJ + Teil des 2. HJ)
+    const pElternzeit: AusfallParams = {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-04-30",
+    };
+    const rElternzeit = berechneAusfall(abzug, pElternzeit);
+    expect(rElternzeit.hinweise.some((h) => h.includes("beginnt, endet oder wechselt mitten im Halbjahr"))).toBe(true);
+    const erstDirektB = rElternzeit.lerngruppen.find((l) => l.einbezogen && l.direkt.length > 0)!;
+    const fElternzeit = berechneAusfallFolgen(abzug, pElternzeit, [
+      { lerngruppe_id: erstDirektB.lerngruppe_id, person_id: erstDirektB.direkt[0]!.person_id },
+    ]);
+    expect(fElternzeit.halbjahre).toHaveLength(2);
+    expect(fElternzeit.halbjahre[0]!.ganzes_halbjahr).toBe(true);
+    expect(fElternzeit.halbjahre[1]!.ganzes_halbjahr).toBe(false);
+    expect(fElternzeit.offene.length).toBeGreaterThan(0);
+    expect(fElternzeit.halbjahre[0]!.neue_konflikte.some((k) => k.code === "UNBESETZTE_LERNGRUPPE")).toBe(true);
+    const saldoP1Hj2 = fElternzeit.halbjahre[1]!.uv_salden.find((s) => s.person_id === "P_001")!;
+    expect(saldoP1Hj2.durchschnitt_ch).toBeLessThan(saldoP1Hj2.durchschnitt_vorher_ch);
+  });
+
+  it("Runde 6 (2): vorbelegt prüft Zeitraumüberschneidung und schließt Doppelbesetzungen aus", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 600, faecher: ["X"] },
+        { id: "B", soll: 600, faecher: ["X"] },
+      ],
+      [
+        { id: "LG_HJ1_VORB", fach: "X", std: 200, halter: "A" },
+        { id: "LG_DOPPEL_VORB", fach: "X", std: 200, halter: "A" },
+        { id: "LG_ECHT_VORB", fach: "X", std: 200, halter: "A" },
+      ],
+    );
+    // 1) Vorbelegung nur im 1. HJ -> bei Ausfall im 2. HJ nicht vorbelegt
+    abzug.zuteilungen.push({
+      lerngruppe_id: "LG_HJ1_VORB",
+      person_id: "A",
+      ebene: "Vorbelegung der Schulleitung",
+      gilt_ab: HJ[0]!.ab,
+      gilt_bis: HJ[0]!.bis,
+      wochenstunden_ch: 200,
+      deputat_stunden_ch: 200,
+      doppelbesetzung: false,
+    });
+    // 2) Vorbelegung im 2. HJ als Doppelbesetzung -> nicht Haupt-vorbelegt
+    abzug.zuteilungen.push({
+      lerngruppe_id: "LG_DOPPEL_VORB",
+      person_id: "A",
+      ebene: "Vorbelegung der Schulleitung",
+      gilt_ab: HJ[1]!.ab,
+      gilt_bis: HJ[1]!.bis,
+      wochenstunden_ch: 200,
+      deputat_stunden_ch: 200,
+      doppelbesetzung: true,
+    });
+    // 3) Reguläre Vorbelegung im 2. HJ -> vorbelegt = true
+    abzug.zuteilungen.push({
+      lerngruppe_id: "LG_ECHT_VORB",
+      person_id: "A",
+      ebene: "Vorbelegung der Schulleitung",
+      gilt_ab: HJ[1]!.ab,
+      gilt_bis: HJ[1]!.bis,
+      wochenstunden_ch: 200,
+      deputat_stunden_ch: 200,
+      doppelbesetzung: false,
+    });
+
+    const erg = berechneAusfall(abzug, {
+      plan_id: "H1",
+      person_id: "A",
+      gilt_ab: HJ[1]!.ab,
+      gilt_bis: HJ[1]!.bis,
+    });
+    const byId = new Map(erg.lerngruppen.map((l) => [l.lerngruppe_id, l]));
+    expect(byId.get("LG_HJ1_VORB")!.vorbelegt).toBe(false);
+    expect(byId.get("LG_DOPPEL_VORB")!.vorbelegt).toBe(false);
+    expect(byId.get("LG_ECHT_VORB")!.vorbelegt).toBe(true);
+  });
 });

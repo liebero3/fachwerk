@@ -770,11 +770,24 @@ export function AusfallClient({
                       <strong>Offen:</strong>{" "}
                       {folgen.offene.length === 0
                         ? "nichts"
-                        : `${folgen.offene.map((o) => `${o.fach_kuerzel} ${o.klasse}`).join(", ")} (${formatHours(folgen.moeglichkeit.offen_ch)} Std.)${ergebnis.variante_moeglich ? ", in der Variante als unbesetzt geführt" : ""}`}
+                        : `${folgen.offene.map((o) => `${o.fach_kuerzel} ${o.klasse}`).join(", ")} (${formatHours(folgen.moeglichkeit.offen_ch)} Std.)${
+                            ergebnis.variante_moeglich
+                              ? folgen.halbjahre.every((h) => h.ganzes_halbjahr)
+                                ? ", in der Variante als unbesetzt geführt"
+                                : ", in der Variante für den Ausfallzeitraum ohne Zuteilung (im Teilhalbjahr zeigt die UV weiter die verbleibende Zuteilung außerhalb des Ausfalls)"
+                              : ""
+                          }`}
                     </p>
                     {folgen.halbjahre.map((h) => (
                       <div key={h.plan_id}>
                         <h3 className="font-semibold text-slate-700">Prüfpunkte der UV {h.halbjahr}</h3>
+                        {!h.ganzes_halbjahr && (
+                          <p className="mt-0.5 text-slate-500">
+                            Unterjähriger Zeitraum: Die UV-Prüfung wertet zum Halbjahresbeginn bzw. zur frühesten
+                            verbleibenden Zuteilung im Halbjahr aus; zeitweise Lücken erscheinen dort ggf. nicht als
+                            „unbesetzt“.
+                          </p>
+                        )}
                         <ul className="mt-0.5 list-disc pl-5">
                           {h.neue_konflikte.map((k) => (
                             <li key={`neu-${k.konflikt_key}`} className="text-amber-950">
