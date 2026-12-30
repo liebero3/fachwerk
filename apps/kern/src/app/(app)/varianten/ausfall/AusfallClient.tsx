@@ -13,6 +13,7 @@ import type {
   AusfallWechselEingabe,
 } from "@fachwerk/fach";
 import { mitKomma } from "@/lib/anzeige";
+import { suchStatusHinweis } from "./such-status";
 import { datum, Umbesetzungsliste } from "./Umbesetzungsliste";
 
 const istFormalQualifiziert = (rang: string) => rang === "Lehrbefähigung" || rang === "Unterrichtserlaubnis";
@@ -30,67 +31,6 @@ const auswahlVon = (m: AusfallMoeglichkeit): AusfallWechselEingabe[] =>
 function saldoText(vorher: number[], nachher: number[]): string {
   const teile = vorher.map((v, i) => `${formatHours(v, true)} → ${formatHours(nachher[i]!, true)}`);
   return teile.filter((t, i) => t !== teile[i - 1]).join(" / ");
-}
-
-function suchStatusHinweis(ergebnis: AusfallErgebnis): { warnung: boolean; text: string } {
-  const { schritte, vollstaendig_bis: vollBis, max_zusatzwechsel: maxZusatz, abgebrochen } = ergebnis.suche;
-  if (!abgebrochen) {
-    return {
-      warnung: false,
-      text: `Vollständig gesucht (bis ${maxZusatz} zusätzliche Wechsel): Weniger offene Stunden sind mit diesen Angaben nicht möglich.`,
-    };
-  }
-  const schritteText = `Die Suche wurde nach ${schritte.toLocaleString("de-DE")} Rechenschritten beendet.`;
-  const beste = ergebnis.moeglichkeiten[0] ?? null;
-  const vollAbgedeckt = beste !== null && beste.offen_ch === 0;
-  const minFremd = beste?.fachfremd_ch ?? 0;
-  const minZusatz = beste?.zusatzwechsel ?? 0;
-  const bisWechsel = (n: number) =>
-    n === 0
-      ? "ohne zusätzliche Wechsel"
-      : `bis zu ${n} ${n === 1 ? "zusätzlichem Wechsel" : "zusätzlichen Wechseln"}`;
-
-  if (vollBis >= maxZusatz) {
-    const befund = vollAbgedeckt
-      ? `Alle eingerechneten Lerngruppen sind abgedeckt${
-          minZusatz === 1
-            ? " (ohne zusätzlichen Wechsel ist das nicht möglich)"
-            : minZusatz > 1
-              ? ` (weniger als ${minZusatz} zusätzliche Wechsel reichen dafür nicht)`
-              : ""
-        }`
-      : "Weniger offene Stunden sind mit diesen Angaben nicht möglich";
-    return {
-      warnung: false,
-      text: `${schritteText} ${befund}; es kann höchstens noch Alternativen mit günstigerer Saldoverteilung geben, die hier fehlen.`,
-    };
-  }
-
-  if (vollAbgedeckt) {
-    const gruende: string[] = [];
-    if (minFremd > 0) gruende.push("weniger fachfremden Stunden");
-    if (vollBis < minZusatz) gruende.push("weniger zusätzlichen Wechseln");
-    gruende.push("günstigerer Saldoverteilung");
-    const liste =
-      gruende.length === 1
-        ? gruende[0]!
-        : `${gruende.slice(0, -1).join(", ")} oder ${gruende[gruende.length - 1]!}`;
-    const bereich =
-      vollBis >= 0 ? `${bisWechsel(vollBis)} wurde vollständig gesucht, darüber kann es` : "es kann";
-    return {
-      warnung: true,
-      text: `${schritteText} Alle eingerechneten Lerngruppen sind abgedeckt; ${bereich} noch Möglichkeiten mit ${liste} geben, die hier fehlen.`,
-    };
-  }
-
-  const bereich =
-    vollBis >= 0
-      ? `${vollBis === 0 ? "Ohne zusätzliche Wechsel" : `Bis zu ${vollBis} ${vollBis === 1 ? "zusätzlichem Wechsel" : "zusätzlichen Wechseln"}`} ist die geringste Zahl offener Stunden sicher gefunden; darüber kann es`
-      : "Es kann";
-  return {
-    warnung: true,
-    text: `${schritteText} ${bereich} Möglichkeiten mit weniger offenen Stunden geben, die hier fehlen.`,
-  };
 }
 
 function WechselListe({ m, lerngruppen }: { m: AusfallMoeglichkeit; lerngruppen: AusfallLerngruppe[] }) {
@@ -128,12 +68,14 @@ function WechselListe({ m, lerngruppen }: { m: AusfallMoeglichkeit; lerngruppen:
 export function AusfallClient({
   planId,
   halbjahre,
+  uebungsdatenAktiv = false,
   planungsLink,
   personen,
   start,
 }: {
   planId: string;
   halbjahre: Array<{ halbjahr: string; ab: string; bis: string }>;
+  uebungsdatenAktiv?: boolean;
   planungsLink: { href: string; halbjahr: string } | null;
   personen: Array<{ person_id: string; kuerzel: string; name: string }>;
   start: { person: string; ab: string; bis: string };
@@ -337,7 +279,9 @@ export function AusfallClient({
 
   return (
     <>
-      {ergebnis && folgen && <Umbesetzungsliste ergebnis={ergebnis} folgen={folgen} />}
+      {ergebnis && folgen && (
+        <Umbesetzungsliste ergebnis={ergebnis} folgen={folgen} uebungsdatenAktiv={uebungsdatenAktiv} />
+      )}
       <div className={`space-y-4 text-xs ${folgen ? "no-print" : ""}`}>
         {/* 1. Person und Zeitraum */}
         <div className={`${karte} space-y-3 no-print`}>
@@ -833,12 +777,12 @@ export function AusfallClient({
                         <h3 className="font-semibold text-slate-700">Prüfpunkte der UV {h.halbjahr}</h3>
                         <ul className="mt-0.5 list-disc pl-5">
                           {h.neue_konflikte.map((k) => (
-                            <li key={k.konflikt_key} className="text-amber-950">
+                            <li key={`neu-${k.konflikt_key}`} className="text-amber-950">
                               neu: {mitKomma(k.text)}
                             </li>
                           ))}
                           {h.geloeste_konflikte.map((k) => (
-                            <li key={k.konflikt_key} className="text-slate-500">
+                            <li key={`alt-${k.konflikt_key}`} className="text-slate-500">
                               entfällt: {mitKomma(k.text)}
                             </li>
                           ))}

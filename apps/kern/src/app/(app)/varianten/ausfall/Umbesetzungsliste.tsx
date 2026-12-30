@@ -8,7 +8,15 @@ const lerngruppe = (l: { klasse: string; bezeichnung: string }) =>
   l.klasse.includes(l.bezeichnung) ? l.klasse : `${l.klasse} (${l.bezeichnung})`;
 
 /** Druckblatt der ausgewählten Möglichkeit. Am Bildschirm unsichtbar, im Druck der einzige Inhalt. */
-export function Umbesetzungsliste({ ergebnis, folgen }: { ergebnis: AusfallErgebnis; folgen: AusfallFolgen }) {
+export function Umbesetzungsliste({
+  ergebnis,
+  folgen,
+  uebungsdatenAktiv = false,
+}: {
+  ergebnis: AusfallErgebnis;
+  folgen: AusfallFolgen;
+  uebungsdatenAktiv?: boolean;
+}) {
   const { person } = ergebnis;
   // Eine Zeile je Zeitraum, in der Reihenfolge der Ketten.
   const zeilen = folgen.moeglichkeit.wechsel.flatMap((w) =>
@@ -20,6 +28,11 @@ export function Umbesetzungsliste({ ergebnis, folgen }: { ergebnis: AusfallErgeb
   const zelle = "border border-slate-400 px-1.5 py-1";
   return (
     <section id="umbesetzungsliste" aria-hidden="true" className="hidden print-only space-y-4 text-xs text-black">
+      {uebungsdatenAktiv && (
+        <div className="border-2 border-slate-900 bg-amber-50 px-2 py-1 text-center text-xs font-bold uppercase tracking-wider">
+          ÜBUNGSDATEN – KEIN PRODUKTIVBESTAND
+        </div>
+      )}
       <header className="border-b-2 border-slate-900 pb-2">
         <h1 className="text-lg font-bold">
           Umbesetzungsliste: Ausfall {person.kuerzel} – {person.name}
