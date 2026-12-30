@@ -475,7 +475,17 @@ export const person_extern = sqliteTable(
     gu_id: text("gu_id"),
     oidc_sub: text("oidc_sub"),
   },
-  (t) => [primaryKey({ columns: [t.person_id, t.quelle] })],
+  (t) => [
+    primaryKey({ columns: [t.person_id, t.quelle] }),
+    uniqueIndex("ux_person_extern_svws")
+      .on(t.extern_id)
+      .where(sql`"quelle" = 'SVWS' AND "extern_id" IS NOT NULL AND "extern_id" <> ''`),
+    uniqueIndex("ux_person_extern_oidc")
+      .on(t.extern_id, t.oidc_sub)
+      .where(
+        sql`"quelle" = 'OIDC' AND "extern_id" IS NOT NULL AND "extern_id" <> '' AND "oidc_sub" IS NOT NULL AND "oidc_sub" <> ''`,
+      ),
+  ],
 );
 
 export const fach_extern = sqliteTable(

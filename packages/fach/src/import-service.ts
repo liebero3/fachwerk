@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import { sql } from "drizzle-orm";
 import {
   aenderungsprotokoll,
   aufgabe,
@@ -19,6 +20,7 @@ import {
   klasse_extern,
   lerngruppe,
   newId,
+  normalisiereAnrechnungTopf,
   person,
   person_extern,
   person_qualifikation,
@@ -346,7 +348,23 @@ function lesePlanAbzug(db: FachwerkDb): PlanAbzug {
     fachschaftsstatus: db.select().from(fachschaftsstatus).all(),
     fachrahmen: db.select().from(fachrahmen).all(),
     uv_konflikt_status: db.select().from(uv_konflikt_status).all(),
-    uv_fassungen: db.select().from(uv_fassung).all(),
+    uv_fassungen: db
+      .select({
+        fassung_id: uv_fassung.fassung_id,
+        plan_id: uv_fassung.plan_id,
+        bezeichnung: uv_fassung.bezeichnung,
+        erstellt_am: uv_fassung.erstellt_am,
+        lerngruppen_anzahl: sql<number>`COALESCE(CASE WHEN json_valid(${uv_fassung.abzug_json}) THEN json_array_length(${uv_fassung.abzug_json}, '$.lerngruppen') ELSE 0 END, 0)`,
+        zuteilungen_anzahl: sql<number>`COALESCE(CASE WHEN json_valid(${uv_fassung.abzug_json}) THEN json_array_length(${uv_fassung.abzug_json}, '$.zuteilungen') ELSE 0 END, 0)`,
+      })
+      .from(uv_fassung)
+      .all()
+      .map((f) => ({
+        ...f,
+        lerngruppen_anzahl: Number(f.lerngruppen_anzahl ?? 0),
+        zuteilungen_anzahl: Number(f.zuteilungen_anzahl ?? 0),
+        abzug_json: null,
+      })),
     vereinbarung_hinweise: db
       .select({
         person_id: vereinbarung.person_id,
@@ -368,7 +386,22 @@ function lesePlanAbzug(db: FachwerkDb): PlanAbzug {
       .map((v) => ({ ...v, von_beiden_bestaetigt: Boolean(v.von_beiden_bestaetigt) })),
     schulprogrammziele: db.select().from(schulprogrammziel).all(),
     besetzungsvorgaenge: db.select().from(besetzungsvorgang).all(),
-    gvp_fassungen: db.select().from(gvp_fassung).all(),
+    gvp_fassungen: db
+      .select({
+        fassung_id: gvp_fassung.fassung_id,
+        plan_id: gvp_fassung.plan_id,
+        versionsnummer: gvp_fassung.versionsnummer,
+        stand: gvp_fassung.stand,
+        erstellt_am: gvp_fassung.erstellt_am,
+        geprueft_am: gvp_fassung.geprueft_am,
+        benehmen_am: gvp_fassung.benehmen_am,
+        genehmigung_am: gvp_fassung.genehmigung_am,
+        aktenzeichen: gvp_fassung.aktenzeichen,
+        bemerkung: gvp_fassung.bemerkung,
+      })
+      .from(gvp_fassung)
+      .all()
+      .map((f) => ({ ...f, abzug_json: null })),
     svws_berichtigungen: db.select().from(svws_berichtigung).all(),
     rueckmeldungen: db.select().from(rueckmeldung).all(),
   };
@@ -1372,11 +1405,12 @@ export function uebernehmeImportPaketInTransaktion(
       if (!pid) {
         throw new Error(`Anrechnung verweist auf unbekannte SVWS-Lehrkraft ${a.svws_lehrer_id}.`);
       }
-      const key = `${pid}|${a.anrechnungsgrund_krz}|${a.topf_vorschlag}`;
+      const topf = normalisiereAnrechnungTopf(a.topf_vorschlag) ?? "Anrechnungsstunden der Schule";
+      const key = `${pid}|${a.anrechnungsgrund_krz}|${topf}`;
       const cur = anrAgg.get(key) ?? {
         pid,
         grund: a.anrechnungsgrund_krz,
-        topf: a.topf_vorschlag,
+        topf,
         stundenCh: 0,
       };
       cur.stundenCh += a.stunden_ch;
@@ -1968,7 +2002,7 @@ export function importiereMusterschuleJson(
           soll_personen: (b.soll_personen as number | null) ?? null,
           soll_vertretung: (b.soll_vertretung as number | null) ?? null,
           anrechnung_vorgesehen_ch: toCentihours(Number(b.anrechnung_vorgesehen ?? 0)),
-          anrechnung_aus: (b.anrechnung_aus as string | null) ?? null,
+          anrechnung_aus: normalisiereAnrechnungTopf(b.anrechnung_aus as string | null),
           herkunft: String(b.herkunft ?? "Stundentafel"),
           sicherheit: String(b.sicherheit ?? "feststehend"),
           berechnung: (b.berechnung as string | null) ?? null,
@@ -2018,7 +2052,7 @@ export function importiereMusterschuleJson(
           unterrichtsstunden_ch: toCentihours(Number(e.unterrichtsstunden ?? 0)),
           doppelbesetzung_ch: toCentihours(Number(e.doppelbesetzung_std ?? 0)),
           anrechnungsstunden_ch: toCentihours(Number(e.anrechnungsstunden ?? 0)),
-          anrechnung_aus: (e.anrechnung_aus as string | null) ?? null,
+          anrechnung_aus: normalisiereAnrechnungTopf(e.anrechnung_aus as string | null),
           rolle: String(e.rolle),
           detail: String(e.detail ?? ""),
           beginnt_am: (e.beginnt_am as string | null) ?? null,

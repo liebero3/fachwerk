@@ -154,14 +154,17 @@ Damit Import, Rückkontrolle und Exporte (Übergabeliste, `GPU002.txt`) ohne Fre
 | `rueckmeldung` | PK `rueckmeldung_id`, FK `person_id`, `bezug_typ`, `bezug_id`, `text`, `status` (`offen`, `im_svws_berichtigen`, `im_werkzeug_berichtigt`, `bestaetigt`), `antwort_text`, `erstellt_am`, `erledigt_am` | Vier-Stationen-Ablauf für „Unstimmigkeit melden“ aus dem Lehrkräfte-Personenblatt (Schutzklasse 1, nach Erledigung gemäß Frist löschbar). |
 | `aenderungsprotokoll` | PK `log_id`, `zeitpunkt`, `benutzer_kennung`, `tabelle`, `datensatz_id`, `aktion`, `alt_wert_json`, `neu_wert_json` | Nachvollziehbarkeit von Entscheidungen in Schutzklasse 1. **Ausschluss:** Inhalte der Schutzklassen 2 (`wunsch`) und 3 (`vereinbarung`) werden im Änderungsprotokoll niemals im Klartext protokolliert. |
 
-Offene Verbesserungen der Datenstruktur, nach Nutzen und Risiko geordnet:
+Umgesetzte Verbesserungen der Datenstruktur in **Schema v8**:
 
-1. Eindeutigkeit externer Kennungen in `person_extern` auch in der Datenbank sichern (SVWS: `extern_id`, OIDC: `extern_id` + `oidc_sub`). Vorher Bestand auf Doppelungen prüfen.
-2. Die Schreibweisen `zweckgebunden` und `zweckgebundene Zuweisung` für denselben Anrechnungstopf vereinheitlichen.
-3. Wertelisten in der Fachlogik typisieren: Drizzle-Spalten geben dann die Literaltypen statt `string` zurück, rund 35 Schreibstellen brauchen eine Prüfung ihrer Rohwerte.
-4. `uv_fassung.abzug_json` und `gvp_fassung.abzug_json` erst beim Öffnen einer Fassung laden.
-5. Ungenutztes entfernen oder fertig bauen: `import_entwurf` und `import_zuordnung` werden nirgends beschrieben, `einsatz.unterrichtsstunden_ch` und `doppelbesetzung_ch` sind immer 0. `vereinbarung.von_beiden_bestaetigt` folgt aus den beiden Bestätigungsdaten, gehört aber zum Portal-Paketformat.
-6. Überlappungsfreiheit von `zuteilung` und `kapazitaet` bleibt in der Fachlogik: Der Import schreibt neue Zeilen, bevor er entfallene löscht, und lässt geplante Teilzeiträume neben importierten stehen.
+- **Eindeutigkeit externer Kennungen (`person_extern`):** Partielle Unique-Indizes sichern SVWS (`extern_id`) und OIDC (`(extern_id, oidc_sub)`) direkt in SQLite. Migration v8 prüft den Bestand vorab auf Doppelungen, protokolliert betroffene Konflikte im Änderungsprotokoll (`bestandspruefung_duplikat`, ohne Klartext-Geheimnisse) und bereinigt sie deterministisch unter Erhalt der Person.
+- **Einheitlicher Anrechnungstopf (`zweckgebunden`):** Migration v8 normalisiert Bestandszeilen mit `zweckgebundene Zuweisung` in `bedarf` und `einsatz` auf `zweckgebunden` und aktualisiert die Prüf-Trigger auf die bereinigte Werteliste. Importe und Tabellen-Einfügen normalisieren die Altschreibweise am Eingang weiter, damit ältere Datenpakete lesbar bleiben.
+- **Gezieltes Nachladen von Fassungsabzügen:** `ladePlanAbzugAusDb` hält für `uv_fassung` und `gvp_fassung` ausschließlich Metadaten (`abzug_json: null`) im gemeinsamen Planabzug-Puffer. Vollständige Fassungsabzüge werden erst beim Öffnen oder Vergleichen einer Fassung gezielt über `ladeUvFassungAbzug`, `ladeGvpFassungAbzug` bzw. `ladeGvpFassungAbzuege` aus SQLite gelesen.
+
+Verbleibende offene Punkte der Datenstruktur:
+
+1. Wertelisten in der Fachlogik typisieren: Drizzle-Spalten geben dann die Literaltypen statt `string` zurück, rund 35 Schreibstellen brauchen eine Prüfung ihrer Rohwerte.
+2. Ungenutztes entfernen oder fertig bauen: `import_entwurf` und `import_zuordnung` werden nirgends beschrieben, `einsatz.unterrichtsstunden_ch` und `doppelbesetzung_ch` sind immer 0. `vereinbarung.von_beiden_bestaetigt` folgt aus den beiden Bestätigungsdaten, gehört aber zum Portal-Paketformat.
+3. Überlappungsfreiheit von `zuteilung` und `kapazitaet` bleibt in der Fachlogik: Der Import schreibt neue Zeilen, bevor er entfallene löscht, und lässt geplante Teilzeiträume neben importierten stehen.
 
 ### 4.4 Vereinheitlichte Fachregeln
 

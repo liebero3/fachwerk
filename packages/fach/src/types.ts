@@ -290,7 +290,12 @@ export interface UvFassungRec {
   plan_id: string;
   bezeichnung: string;
   erstellt_am: string;
-  abzug_json: string;
+  /** Wird im Planabzug-Cache nicht mitgeladen (`null`); gezielt über `ladeUvFassungAbzug` nachladen. */
+  abzug_json?: string | null;
+  /** Direkt in SQLite gezählte Lerngruppen-Anzahl ohne Übertragung von `abzug_json`. */
+  lerngruppen_anzahl?: number;
+  /** Direkt in SQLite gezählte Zuteilungen-Anzahl ohne Übertragung von `abzug_json`. */
+  zuteilungen_anzahl?: number;
 }
 
 export interface VereinbarungHinweisRec {
@@ -332,7 +337,8 @@ export interface GvpFassungRec {
   versionsnummer: string;
   stand: string;
   erstellt_am?: string | null;
-  abzug_json: string;
+  /** Wird im Planabzug-Cache nicht mitgeladen (`null`); gezielt über `ladeGvpFassungAbzug` / `ladeGvpFassungAbzuege` nachladen. */
+  abzug_json?: string | null;
   geprueft_am: string | null;
   benehmen_am: string | null;
   genehmigung_am: string | null;

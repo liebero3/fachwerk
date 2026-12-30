@@ -14,7 +14,7 @@ import {
 } from "@fachwerk/fach";
 import { diagnoseAusDateiNode, extrahiereAusDateiNode } from "./adapters/node-sqlite.ts";
 import { extrahiereAusBytesWasm } from "./adapters/wasm-sqlite.ts";
-import { stufenAusLehramt } from "./asd.ts";
+import { mapAnrechnungTopf, stufenAusLehramt } from "./asd.ts";
 import { extractSqliteFromZipSafe } from "./zip-safe.ts";
 
 function buildSyntheticSvwsSqlite(dbPath: string): void {
@@ -433,5 +433,16 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("mapAnrechnungTopf ordnet zweckgebundene Schlüssel kanonisch auf 'zweckgebunden' zu", () => {
+    expect(mapAnrechnungTopf("940")).toBe("zweckgebunden");
+    expect(mapAnrechnungTopf("960")).toBe("zweckgebunden");
+    expect(mapAnrechnungTopf("605")).toBe("zweckgebunden");
+    expect(mapAnrechnungTopf("610")).toBe("zweckgebunden");
+    expect(mapAnrechnungTopf("900")).toBe("Leitungszeit");
+    expect(mapAnrechnungTopf("905")).toBe("Leitungszeit");
+    expect(mapAnrechnungTopf("915")).toBe("Leitungszeit");
+    expect(mapAnrechnungTopf("910")).toBe("Anrechnungsstunden der Schule");
   });
 });

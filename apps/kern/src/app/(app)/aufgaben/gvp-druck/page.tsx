@@ -37,6 +37,7 @@ export default async function GvpDruckPage({
     fassungId: sp.fassung || null,
     anrechnungAnzeigen,
     heuteIso: lokalesDatumDe(),
+    conn: db,
   });
 
   const backHref = `/aufgaben?plan=${encodeURIComponent(ctx.planId ?? "")}&tab=ausgabe`;

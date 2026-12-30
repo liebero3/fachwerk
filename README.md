@@ -55,7 +55,7 @@ Fachwerk besteht als `npm`-Workspaces-Monorepo aus drei getrennten Bausteinen (`
 
 ### 1. Fundament, SVWS-Extraktor & Sicherheit (Stufe 0)
 - **Zweistufiger, rein lesender SVWS-Import:** Eigenständiger lokaler Extraktor als CLI (`node:sqlite`, strikt `immutable=1`) **und** als getrenntes Offline-HTML/WASM-Bundle (`apps/extraktor/web/`, `connect-src 'none'`) ohne Netzverbindung – inklusive anonymem Diagnosemodus. Schüler-Einzeldaten, Benutzer-/Zugangstabellen und Einzelgründe für Ermäßigungen/Abwesenheiten (Schlüssel 100–380) verlassen das Verwaltungsnetz nicht.
-- **Datenbank & Sicherung:** SQLite mit Drizzle ORM, versionierten Migrationen (Schema v1–v7), `PRAGMA foreign_keys = ON`, `PRAGMA secure_delete = ON`, Festkomma-Stunden (Hundertstelstunden) und automatischen `VACUUM INTO`-Sicherungspunkten mit Integritäts- und Wiederherstellungsprüfung.
+- **Datenbank & Sicherung:** SQLite mit Drizzle ORM, versionierten Migrationen (Schema v1–v8), `PRAGMA foreign_keys = ON`, `PRAGMA secure_delete = ON`, Festkomma-Stunden (Hundertstelstunden) und automatischen `VACUUM INTO`-Sicherungspunkten mit Integritäts- und Wiederherstellungsprüfung.
 - **Zugriffsschutz:** Better Auth mit Erststart-Sperre (keine öffentliche Selbstregistrierung), serverseitiger Rollenbindung (`schulleitung` / `sekretariat`), verpflichtender TOTP-2FA, CSRF-/Origin-Prüfung, Body-Limits und Schulleitungs-Kontoverwaltung (`/api/benutzer`).
 - **Import-Assistent (`/import`):** 3-Arten-Prüfliste (zur Kenntnis / zu entscheiden / im SVWS zu berichtigen) mit Zwischenstand, gemerkten Zuordnungen, Schutz geplanter Zeilen und automatischer Summenprobe.
 
@@ -100,7 +100,7 @@ Fachwerk besteht als `npm`-Workspaces-Monorepo aus drei getrennten Bausteinen (`
 | Vollständiges Konzept (Kurzfassung, Hauptentwurf, Datenmodell-SVG, UI/UX-Konzept, SVWS-Spezifikation, Umsetzungsplan, 8 Rechts-/Systemrecherchen) | Einen Probelauf mit echten Daten einer Schule |
 | **Alle geplanten Ausbaustufen 0 bis 4 umgesetzt (EUPL-1.2, reine Testdaten):** 7 Workspaces (`packages/{schema,portal-paket,fach,svws}`, `apps/{kern,portal,extraktor}`), Non-Root-Container (`Dockerfile`, `Dockerfile.portal`, `compose.yaml`) | Eine schulische Klärung von Datenschutz und Mitbestimmung (`ROADMAP.md`, Block D1/D2) |
 | Synthetischer Musterschul-Datensatz (`musterschule/`: 78 Lehrkräfte + 6 nichtlehrende Beschäftigte, 20 Fächer, 105 Aufgaben, alle 22 Tabellen) | Gemessene Aufwandszahlen aus dem realen Schulbetrieb (alle Zeiten im Konzept sind geschätzt) |
-| Automatisierte Qualitätssicherung: Typprüfung (7/7), 84 Vitest-Unit-/Integrationstests, Standalone-Builds, 205 Live-E2E- & Sicherheitsprüfungen (`npm run test:e2e`) sowie unabhängige Sicherheitsreviews aller Stufen | Praxisprüfung von Untis `GPU002.txt` (optionales Extra 2b) und späteres Review zu komfortableren SVWS-Rückwegen |
+| Automatisierte Qualitätssicherung: Typprüfung (7/7), 93 Vitest-Unit-/Integrationstests, Standalone-Builds, 205 Live-E2E- & Sicherheitsprüfungen (`npm run test:e2e`) sowie unabhängige Sicherheitsreviews aller Stufen | Praxisprüfung von Untis `GPU002.txt` (optionales Extra 2b) und späteres Review zu komfortableren SVWS-Rückwegen |
 
 ---
 
@@ -122,7 +122,7 @@ Voraussetzung: **Node.js 22+** (oder Docker/Docker Compose für den Container-Be
 # 1. Abhängigkeiten installieren
 npm install
 
-# 2. Typprüfung, Unit-/Integrationstests (84 Tests) & Produktionsbuilds (Kern + Portal)
+# 2. Typprüfung, Unit-/Integrationstests (93 Tests) & Produktionsbuilds (Kern + Portal)
 npm run typecheck
 npm test
 npm run build
