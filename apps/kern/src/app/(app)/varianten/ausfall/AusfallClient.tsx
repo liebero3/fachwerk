@@ -111,9 +111,13 @@ export function AusfallClient({
     [planId, person, ab, bis, abgewaehlt, ausgenommen, obergrenze, fachfremd],
   );
 
-  // Trifft die Antwort erst nach einer geänderten Angabe ein, wird sie verworfen.
-  const grundlageRef = useRef(grundlage);
-  grundlageRef.current = grundlage;
+  // Trifft die Antwort erst nach einer geänderten Angabe (inkl. Vorgaben) ein, wird sie verworfen.
+  const anfrageStand = useMemo(() => ({ grundlage, vorgaben }), [grundlage, vorgaben]);
+  const anfrageStandRef = useRef(anfrageStand);
+  anfrageStandRef.current = anfrageStand;
+  const folgenCtrlRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => folgenCtrlRef.current?.abort(), []);
 
   async function sende<T>(body: object, signal?: AbortSignal): Promise<T> {
     const res = await fetch("/api/ausfall", {
@@ -122,13 +126,16 @@ export function AusfallClient({
       body: JSON.stringify(body),
       signal,
     });
-    const data = (await res.json()) as T & { error?: string };
+    const data = (await res.json().catch(() => ({}))) as T & { error?: string };
     if (!res.ok) throw new Error(data.error || "Anfrage fehlgeschlagen.");
     return data;
   }
 
   // Jede Änderung an den Angaben rechnet neu; eine frühere Auswahl gilt dann nicht mehr.
   useEffect(() => {
+    folgenCtrlRef.current?.abort();
+    folgenCtrlRef.current = null;
+    setBusy(false);
     setFolgen(null);
     setFehler(null);
     if (!person || !ab || !bis) {
@@ -170,18 +177,28 @@ export function AusfallClient({
   }
 
   async function zeigeFolgen(m: AusfallMoeglichkeit) {
+    folgenCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    folgenCtrlRef.current = ctrl;
+    const stand = anfrageStand;
     setBusy(true);
     setFehler(null);
     try {
-      const d = await sende<{ folgen: AusfallFolgen }>({ aktion: "folgen", ...grundlage, auswahl: auswahlVon(m) });
-      if (grundlageRef.current !== grundlage) return;
+      const d = await sende<{ folgen: AusfallFolgen }>(
+        { aktion: "folgen", ...grundlage, auswahl: auswahlVon(m) },
+        ctrl.signal,
+      );
+      if (ctrl.signal.aborted || anfrageStandRef.current !== stand) return;
       setFolgen(d.folgen);
       setName(`Ausfall ${ergebnis!.person.kuerzel} ${datum(ab)}–${datum(bis)}`);
     } catch (e) {
-      if (grundlageRef.current !== grundlage) return;
+      if (ctrl.signal.aborted || anfrageStandRef.current !== stand) return;
       setFehler(e instanceof Error ? e.message : "Netzwerkfehler.");
     } finally {
-      setBusy(false);
+      if (folgenCtrlRef.current === ctrl) {
+        folgenCtrlRef.current = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -369,13 +386,17 @@ export function AusfallClient({
                                   checked={lg.gesperrt_grund === null && !abgewaehlt.includes(lg.lerngruppe_id)}
                                   disabled={lg.gesperrt_grund !== null}
                                   aria-label={`${lg.fach_kuerzel} ${lg.klasse} einrechnen`}
-                                  onChange={(e) =>
+                                  onChange={(e) => {
+                                    const ein = e.target.checked;
                                     setAbgewaehlt((v) =>
-                                      e.target.checked
+                                      ein
                                         ? v.filter((x) => x !== lg.lerngruppe_id)
                                         : [...v, lg.lerngruppe_id],
-                                    )
-                                  }
+                                    );
+                                    if (!ein) {
+                                      setVorgaben((vg) => vg.filter((x) => x.lerngruppe_id !== lg.lerngruppe_id));
+                                    }
+                                  }}
                                 />
                               </td>
                               <td className="px-2 py-1.5 font-mono" title={lg.fach_bezeichnung}>
@@ -408,13 +429,14 @@ export function AusfallClient({
                                 ]
                                   .filter(Boolean)
                                   .join(" · ")}
-                                {lg.vorgabe_person_id && (
+                                {lg.einbezogen && lg.vorgabe_person_id && (
                                   <button
                                     type="button"
+                                    disabled={busy}
                                     onClick={() =>
                                       setVorgaben((v) => v.filter((x) => x.lerngruppe_id !== lg.lerngruppe_id))
                                     }
-                                    className="ml-1 rounded border border-purple-300 bg-purple-50 px-1.5 py-0.5 font-medium text-purple-950"
+                                    className="ml-1 rounded border border-purple-300 bg-purple-50 px-1.5 py-0.5 font-medium text-purple-950 disabled:opacity-50"
                                   >
                                     fest: {kuerzelVon(lg.vorgabe_person_id)} ×
                                   </button>
@@ -426,6 +448,7 @@ export function AusfallClient({
                                 <td colSpan={6} className="bg-slate-50 px-3 py-3">
                                   <EinzelMoeglichkeiten
                                     lg={lg}
+                                    busy={busy}
                                     onVorgabe={(personId) =>
                                       setVorgaben((v) => [
                                         ...v.filter((x) => x.lerngruppe_id !== lg.lerngruppe_id),
@@ -835,23 +858,30 @@ export function AusfallClient({
 
 function EinzelMoeglichkeiten({
   lg,
+  busy,
   onVorgabe,
 }: {
   lg: AusfallLerngruppe;
+  busy: boolean;
   onVorgabe: (personId: string) => void;
 }) {
   const [alleKetten, setAlleKetten] = useState(false);
   const ketten = alleKetten ? lg.ketten : lg.ketten.slice(0, 6);
-  const festlegen = (personId: string, kuerzel: string) => (
-    <button
-      type="button"
-      onClick={() => onVorgabe(personId)}
-      aria-label={`${kuerzel} für ${lg.fach_kuerzel} ${lg.klasse} festlegen`}
-      className="rounded border border-purple-300 bg-white px-1.5 py-0.5 font-medium text-purple-950 hover:bg-purple-50"
-    >
-      Festlegen
-    </button>
-  );
+  const festlegen = (personId: string, kuerzel: string) =>
+    lg.einbezogen ? (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => onVorgabe(personId)}
+        aria-label={`${kuerzel} für ${lg.fach_kuerzel} ${lg.klasse} festlegen`}
+        className="rounded border border-purple-300 bg-white px-1.5 py-0.5 font-medium text-purple-950 hover:bg-purple-50 disabled:opacity-50"
+      >
+        Festlegen
+      </button>
+    ) : null;
+  if (lg.gesperrt_grund) {
+    return <p className="text-slate-600">{lg.gesperrt_grund} – diese Lerngruppe wird nicht umbesetzt.</p>;
+  }
   return (
     <div className="grid gap-4 text-slate-900 lg:grid-cols-3">
       <div>

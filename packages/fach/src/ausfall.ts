@@ -1159,34 +1159,37 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
     const fach = pos.fach_id ? fachById.get(pos.fach_id) : undefined;
     const direkt: AusfallKandidat[] = [];
     const ausgeschlossen: AusfallAusschluss[] = [];
-    for (let p = 0; p < m.personen.length; p++) {
-      const rang = m.rang(p, pos);
-      if (p === m.ausfallNr || (!istQualifiziert(rang) && !params.fachfremd)) continue;
-      const wer = { person_id: m.personen[p]!.person_id, kuerzel: m.personen[p]!.kuerzel };
-      const grund = ausschlussGrund(m, p, pos);
-      if (grund) {
-        if (istQualifiziert(rang)) ausgeschlossen.push({ ...wer, grund });
-        continue;
-      }
-      let ueber = 0;
-      for (let s = 0; s < S; s++) {
-        if (pos.last[s]! === 0) continue;
-        ueber = Math.max(ueber, m.ist[p * S + s]! + pos.last[s]! - m.max[p * S + s]!);
-      }
-      if (ueber > 0) {
-        if (istQualifiziert(rang)) {
-          ausgeschlossen.push({ ...wer, grund: `ohne Abgabe ${std(ueber)} Std. über der Obergrenze` });
+    const istEinbezogen = einbezogen(m, pos);
+    if (!m.gesperrt.has(lgId)) {
+      for (let p = 0; p < m.personen.length; p++) {
+        const rang = m.rang(p, pos);
+        if (p === m.ausfallNr || (!istQualifiziert(rang) && !params.fachfremd)) continue;
+        const wer = { person_id: m.personen[p]!.person_id, kuerzel: m.personen[p]!.kuerzel };
+        const grund = ausschlussGrund(m, p, pos);
+        if (grund) {
+          if (istQualifiziert(rang)) ausgeschlossen.push({ ...wer, grund });
+          continue;
         }
-        continue;
+        let ueber = 0;
+        for (let s = 0; s < S; s++) {
+          if (pos.last[s]! === 0) continue;
+          ueber = Math.max(ueber, m.ist[p * S + s]! + pos.last[s]! - m.max[p * S + s]!);
+        }
+        if (ueber > 0) {
+          if (istQualifiziert(rang)) {
+            ausgeschlossen.push({ ...wer, grund: `ohne Abgabe ${std(ueber)} Std. über der Obergrenze` });
+          }
+          continue;
+        }
+        direkt.push({
+          ...wer,
+          name: m.personen[p]!.name,
+          rang,
+          kennt_klasse: m.klassenJePerson[p]!.has(klasseVon(pos.lg)),
+          saldo_vorher_ch: saldoReihe(m, p),
+          saldo_nachher_ch: saldoReihe(m, p, pos.last),
+        });
       }
-      direkt.push({
-        ...wer,
-        name: m.personen[p]!.name,
-        rang,
-        kennt_klasse: m.klassenJePerson[p]!.has(klasseVon(pos.lg)),
-        saldo_vorher_ch: saldoReihe(m, p),
-        saldo_nachher_ch: saldoReihe(m, p, pos.last),
-      });
     }
     // Ketten: erst mit einem, und nur wenn es keine gibt, mit zwei zusätzlichen Wechseln.
     const ketten: AusfallMoeglichkeit[] = [];
@@ -1232,8 +1235,10 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
       ),
       vorschlag_kuerzel: vorschlag ? kuerzelVon(vorschlag.person_id) : null,
       gesperrt_grund: m.gesperrt.get(lgId) ?? null,
-      einbezogen: einbezogen(m, pos),
-      vorgabe_person_id: (params.vorgaben ?? []).find((v) => v.lerngruppe_id === lgId)?.person_id ?? null,
+      einbezogen: istEinbezogen,
+      vorgabe_person_id: istEinbezogen
+        ? ((params.vorgaben ?? []).find((v) => v.lerngruppe_id === lgId)?.person_id ?? null)
+        : null,
       direkt,
       ketten: sortiereAusfallMoeglichkeiten(ketten, "saldo"),
       ketten_vollstaendig: kettenVollstaendig,

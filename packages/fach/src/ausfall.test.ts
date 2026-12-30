@@ -1204,4 +1204,54 @@ describe("Ausfall durchrechnen: Variante anlegen und übernehmen", () => {
     expect(rSpaeter.aufgaben.find((a) => a.detail === "5a")).toBeUndefined();
     expect(rSpaeter.aufgaben.find((a) => a.detail === "10a")?.weitere_traeger).toEqual([]);
   });
+
+  it("Runde 3 (1): gesperrte und abgewählte Lerngruppen ignorieren Vorgaben konsistent und gesperrte liefern keine Einzelkandidaten", () => {
+    const basis = ladePlanAbzugAusDb(musterDb(false).db);
+    const lg616 = basis.lerngruppen.find((l) => l.lerngruppe_id === "LG_0616")!;
+    const aufgabe616 = basis.aufgaben.find((a) => a.aufgabe_id === lg616.aufgabe_id)!;
+
+    // 1) Abgewählte Lerngruppe mit gesetzter Vorgabe: einbezogen=false, vorgabe_person_id=null.
+    const rAbgewaehlt = berechneAusfall(basis, {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-01-31",
+      abgewaehlt: ["LG_0616"],
+      vorgaben: [{ lerngruppe_id: "LG_0616", person_id: "P_002" }],
+    });
+    const entryAbg = rAbgewaehlt.lerngruppen.find((l) => l.lerngruppe_id === "LG_0616")!;
+    expect(entryAbg.einbezogen).toBe(false);
+    expect(entryAbg.vorgabe_person_id).toBeNull();
+
+    // 2) Gesperrtes Fach („entschieden“) mit gesetzter Vorgabe: einbezogen=false, direkt/ketten/ausgeschlossen leer, vorgabe_person_id=null.
+    const mitGesperrt: PlanAbzug = {
+      ...basis,
+      fachschaftsstatus: [
+        ...(basis.fachschaftsstatus ?? []).filter(
+          (f) => !(f.plan_id === "2027/28-1" && f.fach_id === aufgabe616.fach_id),
+        ),
+        {
+          plan_id: "2027/28-1",
+          fach_id: aufgabe616.fach_id!,
+          status: "entschieden",
+          quelle_formular: null,
+          eingereicht_am: null,
+        },
+      ],
+    };
+    const rGesperrt = berechneAusfall(mitGesperrt, {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-01-31",
+      vorgaben: [{ lerngruppe_id: "LG_0616", person_id: "P_002" }],
+    });
+    const entryGesp = rGesperrt.lerngruppen.find((l) => l.lerngruppe_id === "LG_0616")!;
+    expect(entryGesp.einbezogen).toBe(false);
+    expect(entryGesp.gesperrt_grund).toBeTruthy();
+    expect(entryGesp.vorgabe_person_id).toBeNull();
+    expect(entryGesp.direkt).toEqual([]);
+    expect(entryGesp.ketten).toEqual([]);
+    expect(entryGesp.ausgeschlossen).toEqual([]);
+  });
 });
