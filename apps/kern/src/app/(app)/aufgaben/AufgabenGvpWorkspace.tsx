@@ -251,7 +251,9 @@ export function AufgabenGvpWorkspace({
   const [afStart, setAfStart] = useState(NEUE_AUFGABE);
   const formularOffen = editMode !== "none" && JSON.stringify(af.werte) !== JSON.stringify(afStart);
   useUngespeichert(formularOffen);
-  function schliesseFormular() {
+  const [fokusZiel, setFokusZiel] = useState<{ wohin: "formular" | "blatt"; nr: number } | null>(null);
+  function schliesseFormular(zurueckInsBlatt = false) {
+    if (zurueckInsBlatt) setFokusZiel((alt) => ({ wohin: "blatt", nr: (alt?.nr ?? 0) + 1 }));
     setEditMode("none");
     setEditZiel(null);
     setAfStart(NEUE_AUFGABE);
@@ -263,6 +265,7 @@ export function AufgabenGvpWorkspace({
     ziel: typeof editZiel = null,
   ) {
     if (!darfVerwerfen(formularOffen)) return;
+    setFokusZiel((alt) => ({ wohin: "formular", nr: (alt?.nr ?? 0) + 1 }));
     setAfStart(werte);
     af.setze(werte);
     setEditZiel(modus === "edit" ? ziel : null);
@@ -428,6 +431,23 @@ export function AufgabenGvpWorkspace({
     if (blatt && !window.matchMedia("(min-width: 64rem)").matches) blatt.scrollIntoView({ block: "start" });
   }
 
+  // Beim Öffnen/Schließen des Aufgabenformulars den Tastaturfokus im rechten Bereich halten
+  useEffect(() => {
+    if (tab !== "baum" || !fokusZiel) return;
+    if (fokusZiel.wohin === "formular" && editMode !== "none") {
+      rolleZumBlatt();
+      const ziel = blattRef.current?.querySelector<HTMLElement>(
+        "form input:not(:disabled), form select:not(:disabled), form textarea:not(:disabled), form h2",
+      );
+      ziel?.focus({ preventScroll: true });
+      setFokusZiel(null);
+    } else if (fokusZiel.wohin === "blatt" && editMode === "none") {
+      const ziel = blattRef.current?.querySelector<HTMLElement>("[data-bearbeiten-knopf], h2");
+      ziel?.focus({ preventScroll: true });
+      setFokusZiel(null);
+    }
+  }, [tab, editMode, fokusZiel]);
+
   function openNewAufgabe() {
     setTab("baum");
     oeffneFormular("new", NEUE_AUFGABE);
@@ -492,7 +512,7 @@ export function AufgabenGvpWorkspace({
       editMode === "edit" ? "Aufgabe gespeichert." : "Neue Aufgabe angelegt.",
     );
     if (res) {
-      schliesseFormular();
+      schliesseFormular(true);
       if (typeof res.aufgabe_id === "string") setSelectedId(res.aufgabe_id);
     }
   }
@@ -895,12 +915,12 @@ export function AufgabenGvpWorkspace({
                   className="rounded-lg border border-slate-200 bg-white p-4 space-y-3 text-xs"
                 >
                   <div className="flex items-center justify-between">
-                    <h2 className="text-base font-semibold text-slate-900">
+                    <h2 tabIndex={-1} className="text-base font-semibold text-slate-900 outline-none">
                       {editMode === "new" ? "Neue Aufgabe anlegen" : `Aufgabe bearbeiten: ${bearbeitet?.bezeichnung ?? ""}`}
                     </h2>
                     <Knopf
                       onClick={() => {
-                        if (darfVerwerfen(formularOffen)) schliesseFormular();
+                        if (darfVerwerfen(formularOffen)) schliesseFormular(true);
                       }}
                       className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-600"
                     >
@@ -1079,7 +1099,9 @@ export function AufgabenGvpWorkspace({
                           </span>
                         )}
                       </div>
-                      <h2 className="mt-1.5 text-lg font-semibold text-slate-900">{selectedAufgabe.bezeichnung}</h2>
+                      <h2 tabIndex={-1} className="mt-1.5 text-lg font-semibold text-slate-900 outline-none">
+                        {selectedAufgabe.bezeichnung}
+                      </h2>
                       <p className="mt-0.5 text-slate-600">
                         {selectedAufgabe.art}
                         {selectedAufgabe.funktionsart ? ` · ${selectedAufgabe.funktionsart}` : ""}
@@ -1089,7 +1111,11 @@ export function AufgabenGvpWorkspace({
                     </div>
                     {!readOnly && (
                       <div className="flex items-center gap-2">
-                        <Knopf mass="px-2.5 py-1 font-medium" onClick={() => openEditAufgabe(selectedAufgabe)}>
+                        <Knopf
+                          data-bearbeiten-knopf=""
+                          mass="px-2.5 py-1 font-medium"
+                          onClick={() => openEditAufgabe(selectedAufgabe)}
+                        >
                           Bearbeiten
                         </Knopf>
                         {!(selectedAufgabe.fuehrende_quelle === "SVWS" && selectedAufgabe.aktiv) && (

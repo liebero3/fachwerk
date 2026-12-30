@@ -156,7 +156,7 @@ export function LerngruppenSchublade({
       setVorschauLaedt(false);
     });
     return () => ctrl.abort();
-  }, [ws.plan.plan_id, varianteId, lg.lerngruppe_id, selectedPersonId, giltAb, giltBis]);
+  }, [ws, varianteId, lg.lerngruppe_id, selectedPersonId, giltAb, giltBis]);
 
   // Neutrale Liste qualifizierter Lehrkräfte in FESTER alphabetischer Ordnung nach Kürzel (kein Ranking!)
   const kandidaten = useMemo(() => {
