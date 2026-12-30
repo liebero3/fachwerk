@@ -143,8 +143,23 @@ export function UvWorkspaceClient({
     if (gesuchteLg) setzeAdresse({ lg: null });
   };
 
+  const kannSchreiben = ws.ist_planung && !ws.ist_variante;
+  const planId = ws.plan.plan_id;
+  const hatRueckgaengig = ws.hat_rueckgaengig;
+
   const [entwuerfe, setEntwuerfe] = useState<UvEntwuerfe>({ raster: {}, kuerzel: {} });
-  useUngespeichert(Object.values(entwuerfe).some((art) => Object.keys(art).length > 0));
+  // Entwürfe für bereits abgeschlossene Fächer (oder im Schreibschutz) gelten nicht mehr als offen
+  const entwuerfeAktiv = useMemo<UvEntwuerfe>(() => {
+    if (!kannSchreiben) return { raster: {}, kuerzel: {} };
+    const gesperrteFaecher = new Set(ws.faecher.filter((f) => f.status === "entschieden").map((f) => f.fach_id));
+    const gesperrteLgs = new Set(
+      ws.lerngruppen.filter((l) => gesperrteFaecher.has(l.fach_id)).map((l) => l.lerngruppe_id),
+    );
+    const filter = <T,>(obj: Record<string, T>) =>
+      Object.fromEntries(Object.entries(obj).filter(([id]) => !gesperrteLgs.has(id)));
+    return { raster: filter(entwuerfe.raster), kuerzel: filter(entwuerfe.kuerzel) };
+  }, [kannSchreiben, entwuerfe, ws.faecher, ws.lerngruppen]);
+  useUngespeichert(Object.values(entwuerfeAktiv).some((art) => Object.keys(art).length > 0));
   const schubladeUngespeichertRef = useRef(false);
   const setzeSchubladeUngespeichert = useCallback((wert: boolean) => {
     schubladeUngespeichertRef.current = wert;
@@ -169,13 +184,9 @@ export function UvWorkspaceClient({
   const [offen, setOffen] = useState({ sicherung: false, variante: false, jahr: false });
   const klappe = (art: keyof typeof offen) => setOffen((alt) => ({ ...alt, [art]: !alt[art] }));
 
-  const kannSchreiben = ws.ist_planung && !ws.ist_variante;
-  const planId = ws.plan.plan_id;
-  const hatRueckgaengig = ws.hat_rueckgaengig;
-
   const handleUndo = useCallback(async () => {
     if (!kannSchreiben || !hatRueckgaengig || istBusyJetzt()) return;
-    const hatKuerzelEntwuerfe = Object.keys(entwuerfe.kuerzel).length > 0;
+    const hatKuerzelEntwuerfe = Object.keys(entwuerfeAktiv.kuerzel).length > 0;
     const hatSchubladeEntwurf = schubladeUngespeichertRef.current;
     if ((hatKuerzelEntwuerfe || hatSchubladeEntwurf) && !darfVerwerfen(true)) return;
     const ok = await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
@@ -183,7 +194,7 @@ export function UvWorkspaceClient({
       erfolg: "Letzte Änderung zurückgenommen.",
     });
     if (ok && hatKuerzelEntwuerfe) setzeEntwuerfe("kuerzel", null);
-  }, [kannSchreiben, hatRueckgaengig, istBusyJetzt, entwuerfe.kuerzel, sende, planId, setzeEntwuerfe]);
+  }, [kannSchreiben, hatRueckgaengig, istBusyJetzt, entwuerfeAktiv.kuerzel, sende, planId, setzeEntwuerfe]);
 
   const rueckmeldung = useMemo(
     () =>
@@ -267,7 +278,7 @@ export function UvWorkspaceClient({
     oeffneLerngruppe: (lgId: string) => oeffne({ lgId }),
     melde: setMsg,
     aktion,
-    entwuerfe,
+    entwuerfe: entwuerfeAktiv,
     setzeEntwuerfe,
     setzeSchubladeUngespeichert,
   };
