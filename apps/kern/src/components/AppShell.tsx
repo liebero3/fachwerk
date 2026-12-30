@@ -3,8 +3,8 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { sendeJson } from "@/lib/api-client";
-import { authClient } from "@/lib/auth-client";
+import { KEINE_VERBINDUNG, sendeJson } from "@/lib/api-client";
+import { anmeldeFehler, authClient } from "@/lib/auth-client";
 import { useDialog } from "@/lib/dialog";
 import { darfVerwerfen } from "@/lib/ungespeichert";
 
@@ -133,6 +133,8 @@ function AppShellHeader({
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [gewaehlt, setGewaehlt] = useState(0);
+  const [meldetAb, setMeldetAb] = useState(false);
+  const [abmeldeFehler, setAbmeldeFehler] = useState<string | null>(null);
   const trefferRefs = useRef<Array<HTMLAnchorElement | null>>([]);
   const suchdialog = useDialog(searchOpen, () => setSearchOpen(false));
   const suchbegriff = searchQuery.trim();
@@ -239,10 +241,22 @@ function AppShellHeader({
   }
 
   async function handleSignOut() {
-    if (!darfVerwerfen()) return;
-    await authClient.signOut();
-    router.push("/login");
-    router.refresh();
+    if (meldetAb || !darfVerwerfen()) return;
+    setAbmeldeFehler(null);
+    setMeldetAb(true);
+    try {
+      const res = await authClient.signOut();
+      if (res?.error) {
+        setAbmeldeFehler(anmeldeFehler(res.error, "Abmelden fehlgeschlagen."));
+        return;
+      }
+      router.push("/login");
+      router.refresh();
+    } catch {
+      setAbmeldeFehler(KEINE_VERBINDUNG);
+    } finally {
+      setMeldetAb(false);
+    }
   }
 
   const variantenHref =
@@ -403,8 +417,9 @@ function AppShellHeader({
               <span className="hidden sm:inline">{userName}</span>
               <button
                 type="button"
+                disabled={meldetAb}
                 onClick={handleSignOut}
-                className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
               >
                 Abmelden
               </button>
@@ -450,6 +465,22 @@ function AppShellHeader({
             className="border-t border-slate-300 bg-slate-100 px-4 py-1.5 text-center text-xs font-medium text-slate-700"
           >
             Archiv-Planstand ({activeMeta.halbjahr}) – abgeschlossen und schreibgeschützt
+          </div>
+        )}
+        {abmeldeFehler && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 border-t border-red-300 bg-red-50 px-4 py-1.5 text-xs text-red-900"
+          >
+            <span>{abmeldeFehler}</span>
+            <button
+              type="button"
+              onClick={() => setAbmeldeFehler(null)}
+              aria-label="Fehlermeldung schließen"
+              className="rounded px-1.5 py-0.5 text-red-900 hover:bg-red-100"
+            >
+              ×
+            </button>
           </div>
         )}
       </header>
