@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import path from "node:path";
 import { openFachwerkDb, type FachwerkConnection } from "@fachwerk/schema";
+import { leseSicherungsDateien, type SicherungsDateiInfo } from "@fachwerk/fach";
 
 declare global {
   var __fachwerkConn: FachwerkConnection | undefined;
@@ -21,16 +21,7 @@ export function getKernConnection(): FachwerkConnection {
   return globalThis.__fachwerkConn;
 }
 
-/** Vorhandene Sicherungsdateien, neueste zuerst. */
-export function listeSicherungen(): Array<{ name: string; sizeBytes: number; modifiedAt: string }> {
-  const dir = getBackupDir();
-  if (!fs.existsSync(dir)) return [];
-  return fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith(".sqlite"))
-    .map((name) => {
-      const stat = fs.statSync(path.join(dir, name));
-      return { name, sizeBytes: stat.size, modifiedAt: stat.mtime.toISOString() };
-    })
-    .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+/** Vorhandene reguläre Sicherungsdateien (ohne Symlinks und ohne aktive DB), neueste zuerst. */
+export function listeSicherungen(): SicherungsDateiInfo[] {
+  return leseSicherungsDateien(getBackupDir(), { aktiveDbPfad: getDbPath() });
 }
