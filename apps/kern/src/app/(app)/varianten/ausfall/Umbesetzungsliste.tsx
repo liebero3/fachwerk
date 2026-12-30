@@ -1,6 +1,6 @@
 import { formatHours } from "@fachwerk/schema/client";
 import type { AusfallErgebnis, AusfallFolgen } from "@fachwerk/fach";
-import { formatiereDatumDe } from "@/lib/anzeige";
+import { formatiereDatumDe } from "../../../../lib/anzeige";
 
 export const datum = (iso: string) => formatiereDatumDe(iso);
 
