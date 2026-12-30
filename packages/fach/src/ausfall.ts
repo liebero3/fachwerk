@@ -16,6 +16,7 @@ import {
   type UvKonfliktErweitert,
 } from "./stufe2-uv.ts";
 import { tageInklusiv } from "./stufe3-helfer.ts";
+import { ersteKapazitaetJePerson } from "./uv-helfer.ts";
 import { addDaysIso, Fachfehler, istGueltigesIsoDatum } from "./validierung.ts";
 import type {
   LerngruppeRec,
@@ -38,9 +39,9 @@ import type {
  * gezeigt, wenn sie weniger offene oder weniger fachfremde Stunden bringt.
  */
 
-export const AUSFALL_MAX_STUFE = 3;
-export const AUSFALL_MAX_ZUSATZWECHSEL = 6;
-export const AUSFALL_MAX_SCHRITTE = 1_200_000;
+const AUSFALL_MAX_STUFE = 3;
+const AUSFALL_MAX_ZUSATZWECHSEL = 6;
+const AUSFALL_MAX_SCHRITTE = 1_200_000;
 const MAX_MOEGLICHKEITEN_JE_STUFE = 4;
 const MAX_KETTEN_JE_LERNGRUPPE = 30;
 
@@ -169,7 +170,6 @@ export interface AusfallErgebnis {
   gilt_ab: string;
   gilt_bis: string;
   abschnitte: AusfallAbschnitt[];
-  obergrenze: AusfallObergrenze;
   obergrenze_ch: Centihours;
   toleranz_ch: Centihours;
   lerngruppen: AusfallLerngruppe[];
@@ -367,13 +367,17 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
     const kapImAbschnitt = abzug.kapazitaeten.filter(
       (k) => k.plan_id === a.plan_id && k.gilt_ab <= a.gilt_ab && k.gilt_bis >= a.gilt_ab,
     );
-    const sollMap = berechneUnterrichtssollMap({ ...abzug, kapazitaeten: kapImAbschnitt }, a.plan_id);
+    const abzugMitKap = { ...abzug, kapazitaeten: kapImAbschnitt };
+    const kapJePerson = ersteKapazitaetJePerson(abzugMitKap, a.plan_id, true);
+    const sollMap = berechneUnterrichtssollMap(abzugMitKap, a.plan_id);
     for (const [pid, wert] of sollMap) {
       const nr = personNr.get(pid);
       if (nr === undefined) continue;
+      const kap = kapJePerson.get(pid);
+      const vollAbwesend = Boolean(kap && kap.umfang_ch > 0 && kap.abwesenheit_ch >= kap.umfang_ch);
       soll[nr * S + s] = wert.soll_ch;
-      verfuegbar[nr * S + s] = wert.verfuegbar_ch > 0;
-      umfang[nr * S + s] = kapImAbschnitt.find((k) => k.person_id === pid)?.umfang_ch ?? 0;
+      verfuegbar[nr * S + s] = wert.verfuegbar_ch > 0 && !vollAbwesend;
+      umfang[nr * S + s] = kap?.umfang_ch ?? 0;
     }
     // Dieselbe Wirksamkeitsregel wie in der UV, nur auf den Beginn des Abschnitts statt des Halbjahrs bezogen.
     const abzugImAbschnitt: PlanAbzug = {
@@ -585,7 +589,7 @@ function ausschlussGrund(m: Modell, person: number, pos: Posten): string | null 
   if (p.personalgruppe !== "Lehrkraft") return "keine Lehrkraft";
   if (p.ist_platzhalter) return "Platzhalter-Stelle, noch keine Person";
   if ((m.params.ausgenommen ?? []).includes(p.person_id)) return "von der Schulleitung ausgenommen";
-  if (p.abgang_voraussichtlich && p.abgang_voraussichtlich < pos.gilt_bis) {
+  if (p.abgang_voraussichtlich && p.abgang_sicherheit !== "rechnerisch" && p.abgang_voraussichtlich < pos.gilt_bis) {
     return `Abgang am ${datum(p.abgang_voraussichtlich)}`;
   }
   if (p.befristet_bis && p.befristet_bis < pos.gilt_bis) return `befristet bis ${datum(p.befristet_bis)}`;
@@ -1508,7 +1512,6 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
     gilt_ab: params.gilt_ab,
     gilt_bis: params.gilt_bis,
     abschnitte: m.abschnitte,
-    obergrenze: params.obergrenze ?? "toleranz",
     obergrenze_ch: m.grenze,
     toleranz_ch: m.toleranz,
     lerngruppen,

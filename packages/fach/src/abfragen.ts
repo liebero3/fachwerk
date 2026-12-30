@@ -523,15 +523,17 @@ export function pruefeUvAbgleich(
     const krz = kuerzelVon(w.zuteilung.person_id);
     const bezug = { person_id: w.zuteilung.person_id, lerngruppe_id: w.lerngruppe.lerngruppe_id };
     const abwesend = (text: string) => konflikte.push({ stufe: "blocker", code: "PERSON_ABWESEND", ...bezug, text });
-    if (p?.abgang_voraussichtlich && p.abgang_voraussichtlich < plan.gilt_ab) {
-      abwesend(`${krz} ist im Zeitraum bereits ausgeschieden (${p.abgang_voraussichtlich}).`);
+    const abgangBekannt =
+      p?.abgang_voraussichtlich && p.abgang_sicherheit !== "rechnerisch" ? p.abgang_voraussichtlich : null;
+    if (abgangBekannt && abgangBekannt < plan.gilt_ab) {
+      abwesend(`${krz} ist im Zeitraum bereits ausgeschieden (${abgangBekannt}).`);
     } else if (
-      p?.abgang_voraussichtlich &&
-      p.abgang_voraussichtlich <= plan.gilt_bis &&
-      w.zuteilung.gilt_bis > p.abgang_voraussichtlich
+      abgangBekannt &&
+      abgangBekannt <= plan.gilt_bis &&
+      w.zuteilung.gilt_bis > abgangBekannt
     ) {
       abwesend(
-        `${krz} scheidet im laufenden Halbjahr aus (${p.abgang_voraussichtlich}) – Anschlusszuteilung fehlt.`,
+        `${krz} scheidet im laufenden Halbjahr aus (${abgangBekannt}) – Anschlusszuteilung fehlt.`,
       );
     } else if (kap && kap.umfang_ch > 0 && kap.abwesenheit_ch >= kap.umfang_ch) {
       abwesend(`${krz} ist im Halbjahr vollständig abwesend.`);

@@ -23,6 +23,7 @@ function moeglichkeit(
   offen_ch: number,
   fachfremd_ch: number,
   zusatzwechsel: number,
+  offene_lerngruppen: string[] = offen_ch > 0 ? ["LG_OFFEN"] : [],
 ): AusfallMoeglichkeit {
   return {
     schluessel,
@@ -31,7 +32,7 @@ function moeglichkeit(
     zusatzwechsel,
     saldo_abweichung_ch: 0,
     wechsel: [],
-    offene_lerngruppen: [],
+    offene_lerngruppen,
     beteiligte: [],
   };
 }
@@ -91,6 +92,28 @@ describe("suchStatusHinweis", () => {
     });
     expect(h.warnung).toBe(true);
     expect(h.text).toContain("weniger zusätzlichen Wechseln ohne fachfremden Einsatz");
+  });
+
+  it("präzisiert bei fachfremder 0-Wechsel-Vollabdeckung und verbliebenem fachfremdem Anteil die Wechsel-Aussage", () => {
+    const h = suchStatusHinweis({
+      suche: { schritte: 200000, vollstaendig_bis: 0, max_zusatzwechsel: 6, abgebrochen: true },
+      moeglichkeiten: [
+        moeglichkeit("fremd2", 0, 200, 2),
+        moeglichkeit("fremd1", 0, 300, 1),
+        moeglichkeit("fremd0", 0, 600, 0),
+      ],
+    });
+    expect(h.warnung).toBe(true);
+    expect(h.text).toContain("weniger zusätzlichen Wechseln bei gleichem fachfremden Anteil");
+  });
+
+  it("meldet bei auf 0 ch gerundeter offener Lerngruppe keine vollständige Abdeckung", () => {
+    const h = suchStatusHinweis({
+      suche: { schritte: 50000, vollstaendig_bis: 6, max_zusatzwechsel: 6, abgebrochen: true },
+      moeglichkeiten: [moeglichkeit("teil", 0, 0, 0, ["LG_1"])],
+    });
+    expect(h.text).not.toContain("Alle eingerechneten Lerngruppen sind abgedeckt");
+    expect(h.text).toContain("Weniger offene Stunden sind mit diesen Angaben nicht möglich");
   });
 
   it("widerspricht auf der Musterschule (2026/27-1, P_024, fachfremd=true) nicht den 0-Wechsel-Vollabdeckungen", () => {
