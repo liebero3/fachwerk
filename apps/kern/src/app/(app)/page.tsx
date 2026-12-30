@@ -201,6 +201,10 @@ export default async function LagebildPage({
     : null;
   const uvEntschieden = uvWs?.faecher.filter((f) => f.status === "entschieden").length ?? 0;
   const uvEingelesen = uvWs?.faecher.filter((f) => f.status === "eingelesen").length ?? 0;
+  const uvVarianteParam =
+    ctx.planId === uvPlan?.plan_id && ctx.varianteId
+      ? `&variante=${encodeURIComponent(ctx.varianteId)}`
+      : "";
 
   const planQs = new URLSearchParams();
   if (ctx.planId) planQs.set("plan", ctx.planId);
@@ -303,13 +307,13 @@ export default async function LagebildPage({
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <Link
-              href={`/uv?plan=${encodeURIComponent(uvPlan.plan_id)}&schritt=4`}
+              href={`/uv?plan=${encodeURIComponent(uvPlan.plan_id)}${uvVarianteParam}&schritt=4`}
               className="rounded border border-blue-300 bg-white px-3 py-1.5 font-medium text-blue-950 hover:bg-blue-50"
             >
               Rückläufe erfassen
             </Link>
             <Link
-              href={`/uv?plan=${encodeURIComponent(uvPlan.plan_id)}&schritt=5`}
+              href={`/uv?plan=${encodeURIComponent(uvPlan.plan_id)}${uvVarianteParam}&schritt=5`}
               className="rounded bg-blue-800 px-3 py-1.5 font-semibold text-white hover:bg-blue-900"
             >
               Abgleich öffnen →

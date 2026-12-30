@@ -164,6 +164,10 @@ export function UvWorkspaceClient({
   const setzeSchubladeUngespeichert = useCallback((wert: boolean) => {
     schubladeUngespeichertRef.current = wert;
   }, []);
+  const schritt5NotizOffenRef = useRef(false);
+  const setzeSchritt5NotizOffen = useCallback((wert: boolean) => {
+    schritt5NotizOffenRef.current = wert;
+  }, []);
   const setzeEntwuerfe = useCallback(
     <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null> | null) =>
       setEntwuerfe((alt) => ({
@@ -386,7 +390,10 @@ export function UvWorkspaceClient({
               key={s.nr}
               type="button"
               aria-current={active ? "step" : undefined}
-              onClick={() => setzeAdresse({ schritt: String(s.nr) }, !active)}
+              onClick={() => {
+                if (!active && schritt5NotizOffenRef.current && !darfVerwerfen(true)) return;
+                setzeAdresse({ schritt: String(s.nr) }, !active);
+              }}
               className={`rounded-lg border px-3 py-2 text-left text-xs transition ${
                 active
                   ? "border-slate-900 bg-slate-900 text-white shadow-sm"
@@ -413,6 +420,7 @@ export function UvWorkspaceClient({
           <Schritt5Abgleich
             activeSicht={sicht}
             onChangeSicht={(neu) => setzeAdresse({ schritt: "5", sicht: neu }, neu !== sicht)}
+            onNotizOffen={setzeSchritt5NotizOffen}
           />
         )}
         {schritt === 6 && <Schritt6AbschlussExport />}

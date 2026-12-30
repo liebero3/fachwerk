@@ -6,6 +6,7 @@ import type { AufgabenGvpWorkspaceDaten } from "@fachwerk/fach";
 import { Auswahl, Knopf, Marke, TextFeld } from "@/components/ui-formular";
 import { mitKomma } from "@/lib/anzeige";
 import { useFormular, type useAktion } from "@/lib/formular";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 
 type Profil = "struktur" | "kollegium" | "vollfassung";
 
@@ -85,6 +86,9 @@ export function GvpAusgabeUndFassungenPanel({
   // Nachweis-Editor für bestehende Fassung (BASS 21-02 Nr. 5/7)
   const [editFassungId, setEditFassungId] = useState<string | null>(null);
   const nw = useFormular({ geprueft_am: "", benehmen_am: "", genehmigung_am: "", aktenzeichen: "", bemerkung: "" });
+  const [nwStart, setNwStart] = useState(nw.werte);
+  const nachweisOffen = Boolean(editFassungId && JSON.stringify(nw.werte) !== JSON.stringify(nwStart));
+  useUngespeichert(nachweisOffen);
 
   function handleFassungErstellen(e: React.FormEvent) {
     e.preventDefault();
@@ -107,14 +111,17 @@ export function GvpAusgabeUndFassungenPanel({
   }
 
   function startEditNachweise(f: AufgabenGvpWorkspaceDaten["fassungen"][number]) {
-    setEditFassungId(f.fassung_id);
-    nw.setze({
+    if (editFassungId && editFassungId !== f.fassung_id && !darfVerwerfen(nachweisOffen)) return;
+    const werte = {
       geprueft_am: f.geprueft_am ?? "",
       benehmen_am: f.benehmen_am ?? "",
       genehmigung_am: f.genehmigung_am ?? "",
       aktenzeichen: f.aktenzeichen ?? "",
       bemerkung: f.bemerkung ?? "",
-    });
+    };
+    setNwStart(werte);
+    nw.setze(werte);
+    setEditFassungId(f.fassung_id);
   }
 
   async function handleSaveNachweise(e: React.FormEvent) {
@@ -339,7 +346,9 @@ export function GvpAusgabeUndFassungenPanel({
                         Nachweise speichern
                       </Knopf>
                       <Knopf
-                        onClick={() => setEditFassungId(null)}
+                        onClick={() => {
+                          if (darfVerwerfen(nachweisOffen)) setEditFassungId(null);
+                        }}
                         className="rounded border border-slate-300 bg-white px-3 py-1 text-xs"
                       >
                         Abbrechen
