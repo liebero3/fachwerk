@@ -99,10 +99,7 @@ export interface AusfallLerngruppe {
   fach_kuerzel: string;
   fach_bezeichnung: string;
   bezeichnung: string;
-  jahrgang: string;
   klasse: string;
-  kursart: string;
-  gilt_in: string;
   stunden_ch: Centihours;
   gilt_ab: string;
   gilt_bis: string;
@@ -184,10 +181,10 @@ export interface AusfallErgebnis {
   reihenfolge: Record<AusfallSortierung, string[]>;
   suche: {
     schritte: number;
-    max_schritte: number;
     /** Bis zu dieser Zahl zusätzlicher Wechsel ist die geringste offene Stundenzahl nachgewiesen (−1 = gar nicht). */
     vollstaendig_bis: number;
     max_zusatzwechsel: number;
+    /** Rechenschritt-Grenze im ersten Durchgang erreicht (bei `vollstaendig_bis === max_zusatzwechsel` fehlen höchstens Saldo-Alternativen). */
     abgebrochen: boolean;
   };
 }
@@ -350,6 +347,7 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
 
   const soll = new Array<number>(P * S).fill(0);
   const ist = new Array<number>(P * S).fill(0);
+  const doppelIst = new Array<number>(P * S).fill(0);
   const max = new Array<number>(P * S).fill(0);
   const min = new Array<number>(P * S).fill(0);
   const umfang = new Array<number>(P * S).fill(0);
@@ -391,6 +389,7 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
       const lgId = w.lerngruppe.lerngruppe_id;
       klassenJePerson[nr]!.add(klasseVon(w.lerngruppe));
       if (w.zuteilung.doppelbesetzung) {
+        doppelIst[nr * S + s]! += w.zuteilung.deputat_stunden_ch;
         const jeDoppel = doppelInLerngruppe.get(lgId) ?? abschnitte.map(() => new Set<number>());
         jeDoppel[s]!.add(nr);
         doppelInLerngruppe.set(lgId, jeDoppel);
@@ -417,8 +416,9 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
       const i = p * S + s;
       max[i] = soll[i]! + grenze;
       if (personen[p]!.status === "Vorbereitungsdienst") {
-        // Gleiche Grenze wie VORBEREITUNGSDIENST_LIMIT in der UV.
-        max[i] = Math.min(max[i]!, umfang[i]! > 0 ? umfang[i]! : 1000, 1000);
+        // Gleiche Grenze wie VORBEREITUNGSDIENST_LIMIT in der UV: deckelt nur den selbstständigen Unterricht.
+        const laaLimit = umfang[i]! > 0 ? Math.min(umfang[i]!, 1000) : 1000;
+        max[i] = Math.min(max[i]!, doppelIst[i]! + laaLimit);
       }
       min[i] = Math.min(soll[i]! - toleranz, ist[i]!);
     }
@@ -640,6 +640,130 @@ function abgabeFehler(m: Modell, last: number[], pos: Posten): "unnoetig" | "unt
   return noetig ? null : "unnoetig";
 }
 
+/**
+ * Prüft, ob eine nicht-leere Teilmenge (≥ 2 Züge) der Folgetausche entfallen könnte, ohne dass irgendeine
+ * beteiligte Person über `effektiveMax` oder ein verbleibender Abgebender unter `min` gerät (z. B. unnötige
+ * geschlossene Tauschzyklen). Einer-Teilmengen prüft bereits `abgabeFehler`.
+ */
+function hatUnnoetigeFolgeTeilmenge(m: Modell, zuege: Zug[], last: number[]): boolean {
+  const folge: Zug[] = [];
+  for (const z of zuege) if (z.pos.halter !== m.ausfallNr) folge.push(z);
+  const k = folge.length;
+  if (k < 2) return false;
+  const S = m.tage.length;
+  const beteiligt = [...new Set(folge.flatMap((z) => [z.pos.halter, z.nach]))];
+  const rest = new Map<number, number[]>();
+  const gesamtMaske = 1 << k;
+  for (let mask = 1; mask < gesamtMaske; mask++) {
+    if ((mask & (mask - 1)) === 0) continue;
+    rest.clear();
+    for (const p of beteiligt) {
+      const basis = p * S;
+      const arr = new Array<number>(S);
+      for (let s = 0; s < S; s++) arr[s] = last[basis + s]!;
+      rest.set(p, arr);
+    }
+    for (let bit = 0; bit < k; bit++) {
+      if ((mask & (1 << bit)) === 0) continue;
+      const z = folge[bit]!;
+      const von = rest.get(z.pos.halter)!;
+      const nach = rest.get(z.nach)!;
+      for (let s = 0; s < S; s++) {
+        von[s]! += z.pos.last[s]!;
+        nach[s]! -= z.pos.last[s]!;
+      }
+    }
+    let gueltig = true;
+    for (const p of beteiligt) {
+      const arr = rest.get(p)!;
+      const basis = p * S;
+      for (let s = 0; s < S; s++) {
+        if (arr[s]! > effektiveMax(m, basis + s)) {
+          gueltig = false;
+          break;
+        }
+      }
+      if (!gueltig) break;
+    }
+    if (!gueltig) continue;
+    for (let bit = 0; bit < k; bit++) {
+      if ((mask & (1 << bit)) !== 0) continue;
+      const z = folge[bit]!;
+      const von = rest.get(z.pos.halter)!;
+      const basis = z.pos.halter * S;
+      for (let s = 0; s < S; s++) {
+        if (z.pos.last[s]! > 0 && von[s]! < m.min[basis + s]!) {
+          gueltig = false;
+          break;
+        }
+      }
+      if (!gueltig) break;
+    }
+    if (gueltig) return true;
+  }
+  return false;
+}
+
+/**
+ * Prüft, ob die Folgetausche kausal ausgehend von Stufe 1 ausführbar sind: Jeder Folgetausch geht von einer
+ * Person aus, die durch die vorangegangenen Züge über `effektiveMax` liegt und deren Kettenstufe unter
+ * `AUSFALL_MAX_STUFE` liegt (gleiche Ausführungsregel wie `Suche.laufe`).
+ */
+function istKausalAusfuehrbar(m: Modell, zuege: Zug[]): boolean {
+  const folge: Zug[] = [];
+  for (const z of zuege) if (z.pos.halter !== m.ausfallNr) folge.push(z);
+  const k = folge.length;
+  if (k === 0) return true;
+  const S = m.tage.length;
+  const cur = [...m.ist];
+  const stufe = new Array<number>(m.personen.length).fill(0);
+  for (const z of zuege) {
+    if (z.pos.halter !== m.ausfallNr) continue;
+    stufe[z.nach] = 1;
+    for (let s = 0; s < S; s++) cur[z.nach * S + s]! += z.pos.last[s]!;
+  }
+  const ueberlastet = (p: number) => {
+    const basis = p * S;
+    for (let s = 0; s < S; s++) {
+      if (cur[basis + s]! > effektiveMax(m, basis + s)) return true;
+    }
+    return false;
+  };
+  const ziel = (1 << k) - 1;
+  const beteiligt = [...new Set(folge.flatMap((z) => [z.pos.halter, z.nach]))];
+  const gesehen = new Set<string>();
+  const dfs = (mask: number): boolean => {
+    if (mask === ziel) return true;
+    const key = `${mask}|${beteiligt.map((p) => stufe[p]).join(",")}`;
+    if (gesehen.has(key)) return false;
+    gesehen.add(key);
+    for (let i = 0; i < k; i++) {
+      if ((mask & (1 << i)) !== 0) continue;
+      const z = folge[i]!;
+      const von = z.pos.halter;
+      const sVon = stufe[von]!;
+      if (sVon === 0 || sVon >= AUSFALL_MAX_STUFE || !ueberlastet(von)) continue;
+      const nach = z.nach;
+      const altStufe = stufe[nach]!;
+      const neuStufe = sVon + 1;
+      stufe[nach] = altStufe === 0 ? neuStufe : Math.min(altStufe, neuStufe);
+      for (let s = 0; s < S; s++) {
+        cur[von * S + s]! -= z.pos.last[s]!;
+        cur[nach * S + s]! += z.pos.last[s]!;
+      }
+      const ok = dfs(mask | (1 << i));
+      for (let s = 0; s < S; s++) {
+        cur[von * S + s]! += z.pos.last[s]!;
+        cur[nach * S + s]! -= z.pos.last[s]!;
+      }
+      stufe[nach] = altStufe;
+      if (ok) return true;
+    }
+    return false;
+  };
+  return dfs(0);
+}
+
 // ---------------------------------------------------------------------------
 // Suche
 // ---------------------------------------------------------------------------
@@ -807,7 +931,10 @@ class Suche {
   }
 
   private gueltigerEndstand(): boolean {
-    return this.zuege.every((z) => abgabeFehler(this.m, this.last, z.pos) === null);
+    return (
+      this.zuege.every((z) => abgabeFehler(this.m, this.last, z.pos) === null) &&
+      !hatUnnoetigeFolgeTeilmenge(this.m, this.zuege, this.last)
+    );
   }
 
   /**
@@ -999,23 +1126,28 @@ function sucheGesamt(
   let vorige: Loesung | null = null;
   let vollstaendigBis = -1;
   let luecke = false;
+  let abgebrochen = false;
   for (let k = 0; k <= AUSFALL_MAX_ZUSATZWECHSEL; k++) {
     const anteil = Math.floor((suche.budget * 0.75 - suche.schritte) / 2);
     if (anteil <= 1000) {
       luecke = true;
+      abgebrochen = true;
       break;
     }
     const { best, vollstaendig } = beste(k, vorige, [], anteil);
-    if (vollstaendig && !luecke) vollstaendigBis = k;
-    if (!vollstaendig) luecke = true;
     if (best) {
       stufen.push({ zusatz: k, vorige, liste: [best] });
       vorige = best;
     }
+    if (!vollstaendig) abgebrochen = true;
     if (vorige && vorige.offenW <= unvermeidbar && vorige.fremdW === 0) {
+      // Alle Stufen < k waren vollständig, und weniger offene/fachfremde Stunden sind nicht möglich:
+      // geringste offene Stunden und Mindestzahl zusätzlicher Wechsel sind nachgewiesen.
       if (!luecke) vollstaendigBis = AUSFALL_MAX_ZUSATZWECHSEL;
       break;
     }
+    if (vollstaendig && !luecke) vollstaendigBis = k;
+    if (!vollstaendig) luecke = true;
   }
 
   // 2. Durchgang: Alternativen, die sich in mindestens zwei Besetzungen unterscheiden.
@@ -1034,7 +1166,7 @@ function sucheGesamt(
     gesehen.add(key);
     loesungen.push(l);
   }
-  return { loesungen, vollstaendigBis, abgebrochen: luecke };
+  return { loesungen, vollstaendigBis, abgebrochen };
 }
 
 // ---------------------------------------------------------------------------
@@ -1223,10 +1355,7 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
       fach_kuerzel: fach?.kuerzel ?? "?",
       fach_bezeichnung: fach?.bezeichnung ?? "",
       bezeichnung: pos.lg.bezeichnung,
-      jahrgang: pos.lg.jahrgang,
       klasse: klasseVon(pos.lg),
-      kursart: pos.lg.kursart,
-      gilt_in: pos.lg.gilt_in,
       stunden_ch: Math.max(...pos.last),
       gilt_ab: pos.gilt_ab,
       gilt_bis: pos.gilt_bis,
@@ -1395,7 +1524,6 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
     reihenfolge: { offen: reihe("offen"), wechsel: reihe("wechsel"), saldo: reihe("saldo") },
     suche: {
       schritte: suche.schritte + einzel.schritte,
-      max_schritte: budget,
       vollstaendig_bis: gesamt.vollstaendigBis,
       max_zusatzwechsel: AUSFALL_MAX_ZUSATZWECHSEL,
       abgebrochen: gesamt.abgebrochen,
@@ -1661,6 +1789,9 @@ export function berechneAusfallFolgen(
     const von = m.personen[z.pos.halter]!.kuerzel;
     if (abgabe === "unter") throw nichtMoeglich(`${von} läge unter der Toleranz.`);
     if (abgabe === "unnoetig") throw nichtMoeglich(`Die Abgabe von ${z.pos.lg.bezeichnung} durch ${von} ist nicht nötig.`);
+  }
+  if (hatUnnoetigeFolgeTeilmenge(m, zuege, last) || !istKausalAusfuehrbar(m, zuege)) {
+    throw nichtMoeglich("Ein oder mehrere Folgetausche sind nicht nötig.");
   }
 
   const vergeben = new Set(zuege.map((z) => z.pos.nr));

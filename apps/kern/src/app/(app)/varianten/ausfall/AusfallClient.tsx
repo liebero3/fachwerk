@@ -32,6 +32,67 @@ function saldoText(vorher: number[], nachher: number[]): string {
   return teile.filter((t, i) => t !== teile[i - 1]).join(" / ");
 }
 
+function suchStatusHinweis(ergebnis: AusfallErgebnis): { warnung: boolean; text: string } {
+  const { schritte, vollstaendig_bis: vollBis, max_zusatzwechsel: maxZusatz, abgebrochen } = ergebnis.suche;
+  if (!abgebrochen) {
+    return {
+      warnung: false,
+      text: `Vollständig gesucht (bis ${maxZusatz} zusätzliche Wechsel): Weniger offene Stunden sind mit diesen Angaben nicht möglich.`,
+    };
+  }
+  const schritteText = `Die Suche wurde nach ${schritte.toLocaleString("de-DE")} Rechenschritten beendet.`;
+  const beste = ergebnis.moeglichkeiten[0] ?? null;
+  const vollAbgedeckt = beste !== null && beste.offen_ch === 0;
+  const minFremd = beste?.fachfremd_ch ?? 0;
+  const minZusatz = beste?.zusatzwechsel ?? 0;
+  const bisWechsel = (n: number) =>
+    n === 0
+      ? "ohne zusätzliche Wechsel"
+      : `bis zu ${n} ${n === 1 ? "zusätzlichem Wechsel" : "zusätzlichen Wechseln"}`;
+
+  if (vollBis >= maxZusatz) {
+    const befund = vollAbgedeckt
+      ? `Alle eingerechneten Lerngruppen sind abgedeckt${
+          minZusatz === 1
+            ? " (ohne zusätzlichen Wechsel ist das nicht möglich)"
+            : minZusatz > 1
+              ? ` (weniger als ${minZusatz} zusätzliche Wechsel reichen dafür nicht)`
+              : ""
+        }`
+      : "Weniger offene Stunden sind mit diesen Angaben nicht möglich";
+    return {
+      warnung: false,
+      text: `${schritteText} ${befund}; es kann höchstens noch Alternativen mit günstigerer Saldoverteilung geben, die hier fehlen.`,
+    };
+  }
+
+  if (vollAbgedeckt) {
+    const gruende: string[] = [];
+    if (minFremd > 0) gruende.push("weniger fachfremden Stunden");
+    if (vollBis < minZusatz) gruende.push("weniger zusätzlichen Wechseln");
+    gruende.push("günstigerer Saldoverteilung");
+    const liste =
+      gruende.length === 1
+        ? gruende[0]!
+        : `${gruende.slice(0, -1).join(", ")} oder ${gruende[gruende.length - 1]!}`;
+    const bereich =
+      vollBis >= 0 ? `${bisWechsel(vollBis)} wurde vollständig gesucht, darüber kann es` : "es kann";
+    return {
+      warnung: true,
+      text: `${schritteText} Alle eingerechneten Lerngruppen sind abgedeckt; ${bereich} noch Möglichkeiten mit ${liste} geben, die hier fehlen.`,
+    };
+  }
+
+  const bereich =
+    vollBis >= 0
+      ? `${vollBis === 0 ? "Ohne zusätzliche Wechsel" : `Bis zu ${vollBis} ${vollBis === 1 ? "zusätzlichem Wechsel" : "zusätzlichen Wechseln"}`} ist die geringste Zahl offener Stunden sicher gefunden; darüber kann es`
+      : "Es kann";
+  return {
+    warnung: true,
+    text: `${schritteText} ${bereich} Möglichkeiten mit weniger offenen Stunden geben, die hier fehlen.`,
+  };
+}
+
 function WechselListe({ m, lerngruppen }: { m: AusfallMoeglichkeit; lerngruppen: AusfallLerngruppe[] }) {
   return (
     <ul className="space-y-0.5">
@@ -247,6 +308,7 @@ export function AusfallClient({
   const sortiert = ergebnis
     ? ergebnis.reihenfolge[sortierung].map((k) => ergebnis.moeglichkeiten.find((m) => m.schluessel === k)!)
     : [];
+  const suchStatus = ergebnis ? suchStatusHinweis(ergebnis) : null;
   const zeitraeume = [
     ...halbjahre.map((h) => ({ text: h.halbjahr, ab: h.ab, bis: h.bis })),
     ...(halbjahre.length > 1
@@ -626,22 +688,18 @@ export function AusfallClient({
                   </div>
                 )}
 
-                <p
-                  role="status"
-                  className={
-                    ergebnis.suche.abgebrochen
-                      ? "rounded border border-amber-200 bg-amber-50 px-3 py-1.5 text-amber-950"
-                      : "text-slate-600"
-                  }
-                >
-                  {ergebnis.suche.abgebrochen
-                    ? `Die Suche wurde nach ${ergebnis.suche.schritte.toLocaleString("de-DE")} Rechenschritten beendet. ${
-                        ergebnis.suche.vollstaendig_bis >= 0
-                          ? `Bis ${ergebnis.suche.vollstaendig_bis} zusätzliche Wechsel ist die geringste Zahl offener Stunden sicher gefunden; darüber kann es`
-                          : "Es kann"
-                      } Möglichkeiten mit weniger offenen Stunden geben, die hier fehlen.`
-                    : `Vollständig gesucht (bis ${ergebnis.suche.max_zusatzwechsel} zusätzliche Wechsel): Weniger offene Stunden sind mit diesen Angaben nicht möglich.`}
-                </p>
+                {suchStatus && (
+                  <p
+                    role="status"
+                    className={
+                      suchStatus.warnung
+                        ? "rounded border border-amber-200 bg-amber-50 px-3 py-1.5 text-amber-950"
+                        : "text-slate-600"
+                    }
+                  >
+                    {suchStatus.text}
+                  </p>
+                )}
                 <details>
                   <summary className="cursor-pointer font-medium text-slate-700">Wie gerechnet wird</summary>
                   <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-slate-600">

@@ -1254,4 +1254,180 @@ describe("Ausfall durchrechnen: Variante anlegen und übernehmen", () => {
     expect(entryGesp.ketten).toEqual([]);
     expect(entryGesp.ausgeschlossen).toEqual([]);
   });
+
+  it("Runde 4 (1 & 4): P_006 (KRA) in 2026/27-1 meldet nachgewiesene Vollabdeckung (vollstaendig_bis = max_zusatzwechsel) und entfernte Felder fehlen", () => {
+    const abzug = ladePlanAbzugAusDb(musterDb(false).db);
+    const r = berechneAusfall(abzug, {
+      plan_id: "2026/27-1",
+      person_id: "P_006",
+      gilt_ab: "2026-08-01",
+      gilt_bis: "2027-01-31",
+    });
+    expect(r.person.kuerzel).toBe("KRA");
+    expect(r.moeglichkeiten.length).toBeGreaterThan(0);
+    expect(r.moeglichkeiten[0]!.offen_ch).toBe(0);
+    expect(r.moeglichkeiten[0]!.fachfremd_ch).toBe(0);
+    expect(r.suche.vollstaendig_bis).toBe(r.suche.max_zusatzwechsel);
+    // Runde 4 (4): vier entfernte ungenutzte Felder erscheinen nicht mehr im Ergebnis.
+    expect("max_schritte" in r.suche).toBe(false);
+    expect("jahrgang" in r.lerngruppen[0]!).toBe(false);
+    expect("kursart" in r.lerngruppen[0]!).toBe(false);
+    expect("gilt_in" in r.lerngruppen[0]!).toBe(false);
+  });
+
+  it("Runde 4 (2): unnötige zyklische Folgetausche werden in berechneAusfallFolgen abgewiesen, echte Ringtausche bleiben erlaubt", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 200, faecher: ["X"] },
+        { id: "B", soll: 600, faecher: ["X", "Y", "Z"] },
+        { id: "C", soll: 400, faecher: ["Y", "Z"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 200, halter: "A" },
+        { id: "LB", fach: "Y", std: 400, halter: "B" },
+        { id: "LC", fach: "Z", std: 400, halter: "C" },
+      ],
+    );
+    // B liegt nach LA→B bei 6,0 Std. <= 7,0 Std. (max); der geschlossene Zyklus LB→C, LC→B ist unnötig.
+    expect(berechneAusfallFolgen(abzug, mini, [{ lerngruppe_id: "LA", person_id: "B" }]).moeglichkeit).toMatchObject({
+      offen_ch: 0,
+      zusatzwechsel: 0,
+    });
+    let fehler: unknown;
+    try {
+      berechneAusfallFolgen(abzug, mini, [
+        { lerngruppe_id: "LA", person_id: "B" },
+        { lerngruppe_id: "LB", person_id: "C" },
+        { lerngruppe_id: "LC", person_id: "B" },
+      ]);
+    } catch (e) {
+      fehler = e;
+    }
+    expect(fehler).toMatchObject({
+      status: 409,
+      code: "AUSFALL_NICHT_MOEGLICH",
+      message: expect.stringMatching(/nicht nötig/),
+    });
+
+    // Gegenprobe 1: Echter Ringtausch bei tatsächlicher Überlastung von B (LA = 4 Std. -> B wäre 8 > 7; C gibt 3 Std. zurück -> B=7, C=5).
+    const echterRing = miniAbzug(
+      [
+        { id: "A", soll: 400, faecher: ["X"] },
+        { id: "B", soll: 600, faecher: ["X", "Y", "Z"] },
+        { id: "C", soll: 400, faecher: ["Y", "Z"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 400, halter: "A" },
+        { id: "LB", fach: "Y", std: 400, halter: "B" },
+        { id: "LC", fach: "Z", std: 300, halter: "C" },
+        { id: "LC_REST", fach: "Z", std: 100, halter: "C" },
+      ],
+    );
+    const fRing = berechneAusfallFolgen(echterRing, mini, [
+      { lerngruppe_id: "LA", person_id: "B" },
+      { lerngruppe_id: "LB", person_id: "C" },
+      { lerngruppe_id: "LC", person_id: "B" },
+    ]);
+    expect(fRing.moeglichkeit).toMatchObject({ offen_ch: 0, zusatzwechsel: 2 });
+
+    // Gegenprobe 2: Auch bei echter Überlastung von B wird ein angehängter unnötiger 2er-Zyklus abgewiesen.
+    const mitExtraZyklus = miniAbzug(
+      [
+        { id: "A", soll: 200, faecher: ["X"] },
+        { id: "B", soll: 400, faecher: ["X", "Y", "Z"] },
+        { id: "C", soll: 400, faecher: ["Y", "Z"] },
+        { id: "D", soll: 400, faecher: ["Y"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 200, halter: "A" },
+        { id: "LB1", fach: "Y", std: 200, halter: "B" },
+        { id: "LB2", fach: "Y", std: 200, halter: "B" },
+        { id: "LC", fach: "Z", std: 200, halter: "C" },
+        { id: "LC_REST", fach: "Z", std: 200, halter: "C" },
+      ],
+    );
+    let extraFehler: unknown;
+    try {
+      berechneAusfallFolgen(mitExtraZyklus, mini, [
+        { lerngruppe_id: "LA", person_id: "B" },
+        { lerngruppe_id: "LB1", person_id: "C" },
+        { lerngruppe_id: "LC", person_id: "B" },
+        { lerngruppe_id: "LB2", person_id: "D" },
+      ]);
+    } catch (e) {
+      extraFehler = e;
+    }
+    expect(extraFehler).toMatchObject({
+      status: 409,
+      code: "AUSFALL_NICHT_MOEGLICH",
+      message: expect.stringMatching(/nicht nötig/),
+    });
+  });
+
+  it("Runde 4 (3): Vorbereitungsdienst-Obergrenze deckelt nur selbstständigen Unterricht (ohne Doppelbesetzung)", () => {
+    const baueLaaSchule = (ausfallStd: number) => {
+      const abzug = miniAbzug(
+        [
+          { id: "A", soll: ausfallStd, faecher: ["X"] },
+          { id: "B", soll: 1000, faecher: ["X"] },
+          { id: "C", soll: 1000, faecher: ["Y"] },
+        ],
+        [
+          { id: "LA", fach: "X", std: ausfallStd, halter: "A" },
+          { id: "LB_HAUPT", fach: "X", std: 600, halter: "B" },
+          { id: "LC_MAIN", fach: "Y", std: 200, halter: "C" },
+        ],
+      );
+      abzug.personen.find((p) => p.person_id === "B")!.status = "Vorbereitungsdienst";
+      // 2,0 Std. Doppelbesetzung für LAA B (zählt zum Gesamtsaldo 8,0 Std., nicht zum selbstständigen Unterricht 6,0 Std.)
+      abzug.zuteilungen.push({
+        lerngruppe_id: "LC_MAIN",
+        person_id: "B",
+        ebene: "Entscheidung der Schulleitung",
+        gilt_ab: HJ[0]!.ab,
+        gilt_bis: HJ[1]!.bis,
+        wochenstunden_ch: 200,
+        deputat_stunden_ch: 200,
+        doppelbesetzung: true,
+      });
+      return abzug;
+    };
+
+    // 3,0-Std.-Lerngruppe: selbstständig 6,0 + 3,0 = 9,0 <= 10,0; Gesamt 8,0 + 3,0 = 11,0 (Saldo +1,0 <= Toleranz).
+    const schule3 = baueLaaSchule(300);
+    const r3 = berechneAusfall(schule3, mini);
+    expect(r3.lerngruppen[0]!.direkt.map((k) => k.person_id)).toEqual(["B"]);
+    expect(r3.moeglichkeiten[0]).toMatchObject({ offen_ch: 0, zusatzwechsel: 0 });
+    const f3 = berechneAusfallFolgen(schule3, mini, [{ lerngruppe_id: "LA", person_id: "B" }]);
+    expect(f3.personen.find((p) => p.person_id === "B")).toMatchObject({
+      saldo_vorher_ch: [-200, -200],
+      saldo_nachher_ch: [100, 100],
+    });
+    expect(f3.halbjahre.flatMap((h) => h.neue_konflikte).map((k) => k.code)).not.toContain("VORBEREITUNGSDIENST_LIMIT");
+
+    // 5,0-Std.-Lerngruppe: selbstständig 6,0 + 5,0 = 11,0 > 10,0 -> sowohl bei Toleranz als auch bei Blocker-Obergrenze blockiert.
+    const schule5 = baueLaaSchule(500);
+    expect(berechneAusfall(schule5, mini).lerngruppen[0]!.direkt).toEqual([]);
+    const r5Blocker = berechneAusfall(schule5, { ...mini, obergrenze: "blocker" });
+    expect(r5Blocker.lerngruppen[0]!.direkt).toEqual([]);
+    expect(r5Blocker.lerngruppen[0]!.ausgeschlossen).toEqual([
+      { person_id: "B", kuerzel: "B", grund: "ohne Abgabe 1,0 Std. über der Obergrenze" },
+    ]);
+    let laaFehler: unknown;
+    try {
+      berechneAusfallFolgen(schule5, { ...mini, obergrenze: "blocker" }, [{ lerngruppe_id: "LA", person_id: "B" }]);
+    } catch (e) {
+      laaFehler = e;
+    }
+    expect(laaFehler).toMatchObject({
+      status: 409,
+      code: "AUSFALL_NICHT_MOEGLICH",
+      message: expect.stringMatching(/über der Obergrenze/),
+    });
+
+    // Auch wenn die LAA B selbst ausfällt, läuft die Berechnung sauber und die Doppelbesetzung entfällt.
+    const rLaaAusfall = berechneAusfall(schule3, { ...mini, person_id: "B" });
+    expect(rLaaAusfall.lerngruppen.map((l) => l.lerngruppe_id)).toEqual(["LB_HAUPT"]);
+    expect(rLaaAusfall.hinweise.some((h) => h.includes("Doppelbesetzung"))).toBe(true);
+  });
 });
