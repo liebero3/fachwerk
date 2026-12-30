@@ -133,6 +133,7 @@ export function AusfallClient({
     setFehler(null);
     if (!person || !ab || !bis) {
       setErgebnis(null);
+      setRechnet(false);
       return;
     }
     const qs = new URLSearchParams({ plan: planId, person, ab, bis });
@@ -177,6 +178,7 @@ export function AusfallClient({
       setFolgen(d.folgen);
       setName(`Ausfall ${ergebnis!.person.kuerzel} ${datum(ab)}–${datum(bis)}`);
     } catch (e) {
+      if (grundlageRef.current !== grundlage) return;
       setFehler(e instanceof Error ? e.message : "Netzwerkfehler.");
     } finally {
       setBusy(false);
@@ -454,8 +456,9 @@ export function AusfallClient({
                   <h3 className="font-semibold text-slate-700">Weitere Aufgaben (hier nicht umverteilt)</h3>
                   <ul className="mt-1 space-y-0.5">
                     {ergebnis.aufgaben.map((a) => (
-                      <li key={`${a.bezeichnung}|${a.rolle}`}>
-                        {a.bezeichnung} ({a.rolle}
+                      <li key={`${a.bezeichnung}|${a.detail}|${a.rolle}`}>
+                        {a.bezeichnung}
+                        {a.detail ? ` – ${a.detail}` : ""} ({a.rolle}
                         {a.anrechnung_ch > 0 ? `, ${formatHours(a.anrechnung_ch)} Std. Anrechnung` : ""}):{" "}
                         {a.weitere_traeger.length > 0 ? (
                           <span className="text-slate-600">auch {a.weitere_traeger.join(", ")}</span>

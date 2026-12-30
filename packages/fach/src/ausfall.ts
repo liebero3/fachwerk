@@ -1,6 +1,5 @@
 import type { Centihours } from "@fachwerk/schema";
 import {
-  berechneAbgangsvorschau,
   berechneUnterrichtssollMap,
   ermittleWirksameZuteilungen,
   pruefeUnterrichtsQualifikation,
@@ -76,8 +75,6 @@ export interface AusfallAbschnitt {
   gilt_ab: string;
   gilt_bis: string;
   tage: number;
-  /** Tage des ganzen Halbjahrs, für den Halbjahresdurchschnitt. */
-  halbjahr_tage: number;
 }
 
 export interface AusfallAusschluss {
@@ -158,6 +155,7 @@ export interface AusfallMoeglichkeit {
 
 export interface AusfallAufgabeHinweis {
   bezeichnung: string;
+  detail: string;
   rolle: string;
   anrechnung_ch: Centihours;
   weitere_traeger: string[];
@@ -173,8 +171,6 @@ export interface AusfallErgebnis {
   person: { person_id: string; kuerzel: string; name: string; vorname: string };
   gilt_ab: string;
   gilt_bis: string;
-  rahmen_ab: string;
-  rahmen_bis: string;
   abschnitte: AusfallAbschnitt[];
   obergrenze: AusfallObergrenze;
   obergrenze_ch: Centihours;
@@ -335,7 +331,6 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
         gilt_ab: start,
         gilt_bis: ende,
         tage: tageInklusiv(start, ende),
-        halbjahr_tage: tageInklusiv(p.gilt_ab, p.gilt_bis),
       });
     });
   }
@@ -623,6 +618,12 @@ const qualifikationReicht = (m: Modell, person: number, pos: Posten) =>
   istQualifiziert(m.rang(person, pos)) || (pos.halter === m.ausfallNr && m.params.fachfremd === true);
 
 /**
+ * Effektive Obergrenze je Person × Abschnitt: Eine bereits vor dem Ausfall bestehende Überschreitung
+ * darf nicht weiter ansteigen, blockiert aber keine unveränderten Abschnitte und erzwingt dort keine Abgabe.
+ */
+const effektiveMax = (m: Modell, i: number) => Math.max(m.max[i]!, m.ist[i]!);
+
+/**
  * Prüft eine Abgabe am Endstand `last`: Sie muss nötig sein (sonst läge die Person über der Grenze) und darf sie
  * nicht unter die Toleranz bringen.
  */
@@ -633,7 +634,7 @@ function abgabeFehler(m: Modell, last: number[], pos: Posten): "unnoetig" | "unt
     const l = pos.last[s]!;
     if (l === 0) continue;
     const i = pos.halter * m.tage.length + s;
-    if (last[i]! + l > m.max[i]!) noetig = true;
+    if (last[i]! + l > effektiveMax(m, i)) noetig = true;
     if (last[i]! < m.min[i]!) return "unter";
   }
   return noetig ? null : "unnoetig";
@@ -771,7 +772,7 @@ class Suche {
     for (let s = 0; s < this.S; s++) {
       const i = p * this.S + s;
       const mehr = dazu ? dazu.last[s]! : 0;
-      const ueber = this.last[i]! + mehr - this.m.max[i]!;
+      const ueber = this.last[i]! + mehr - effektiveMax(this.m, i);
       if (ueber <= 0) continue;
       const summen = this.entlastung[p]![s]!;
       let r = 0;
@@ -994,7 +995,7 @@ function sucheGesamt(
   };
 
   // 1. Durchgang: je Zahl zusätzlicher Wechsel die Möglichkeit mit den wenigsten offenen Stunden.
-  const stufen: Array<{ zusatz: number; vorige: Loesung | null; liste: Loesung[]; ok: boolean }> = [];
+  const stufen: Array<{ zusatz: number; vorige: Loesung | null; liste: Loesung[] }> = [];
   let vorige: Loesung | null = null;
   let vollstaendigBis = -1;
   let luecke = false;
@@ -1008,7 +1009,7 @@ function sucheGesamt(
     if (vollstaendig && !luecke) vollstaendigBis = k;
     if (!vollstaendig) luecke = true;
     if (best) {
-      stufen.push({ zusatz: k, vorige, liste: [best], ok: vollstaendig });
+      stufen.push({ zusatz: k, vorige, liste: [best] });
       vorige = best;
     }
     if (vorige && vorige.offenW <= unvermeidbar && vorige.fremdW === 0) {
@@ -1169,6 +1170,7 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
       }
       let ueber = 0;
       for (let s = 0; s < S; s++) {
+        if (pos.last[s]! === 0) continue;
         ueber = Math.max(ueber, m.ist[p * S + s]! + pos.last[s]! - m.max[p * S + s]!);
       }
       if (ueber > 0) {
@@ -1239,21 +1241,68 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
     };
   });
 
-  // Aufgaben außerhalb des Unterrichts (ohne Wünsche, die berechneAbgangsvorschau mitliefert).
-  const aufgaben = new Map<string, AusfallAufgabeHinweis>();
-  const inaktiv = new Set(abzug.aufgaben.filter((a) => a.aktiv === false).map((a) => a.aufgabe_id));
-  for (const planId of new Set(m.abschnitte.map((a) => a.plan_id))) {
-    for (const a of berechneAbgangsvorschau(abzug, planId, params.person_id, { nurWennSelbstauskunftAktiv: true })
-      .aufgaben) {
-      const key = `${a.aufgabe_id}|${a.rolle}`;
-      if (aufgaben.has(key) || inaktiv.has(a.aufgabe_id)) continue;
-      aufgaben.set(key, {
-        bezeichnung: a.bezeichnung,
-        rolle: a.rolle,
-        anrechnung_ch: a.anrechnung_ch,
-        weitere_traeger: a.weitere_traeger.map(kuerzelVon).sort((x, y) => x.localeCompare(y, "de")),
-      });
+  // Aufgaben außerhalb des Unterrichts direkt aus den Einsätzen im Überschneidungszeitraum (ohne Wünsche).
+  const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
+  const planById = new Map(m.plaene.map((p) => [p.plan_id, p]));
+  const relevantePlanIds = new Set(m.abschnitte.map((a) => a.plan_id));
+  const schnitt = (a1: string, b1: string, a2: string, b2: string): [string, string] | null => {
+    const ab = a1 > a2 ? a1 : a2;
+    const bis = b1 < b2 ? b1 : b2;
+    return ab <= bis ? [ab, bis] : null;
+  };
+  const aufgaben = new Map<
+    string,
+    {
+      bezeichnung: string;
+      detail: string;
+      rollen: Set<string>;
+      anrechnungJePlan: Map<string, number>;
+      weitere: Set<string>;
     }
+  >();
+  for (const e of abzug.einsaetze) {
+    if (e.person_id !== params.person_id || !relevantePlanIds.has(e.plan_id)) continue;
+    const aufg = aufgabeById.get(e.aufgabe_id);
+    if (aufg?.aktiv === false || aufg?.art === "Unterricht") continue;
+    const plan = planById.get(e.plan_id)!;
+    const planAusfall = schnitt(plan.gilt_ab, plan.gilt_bis, params.gilt_ab, params.gilt_bis);
+    if (!planAusfall) continue;
+    const ueberlappung = schnitt(
+      e.beginnt_am || plan.gilt_ab,
+      e.endet_am || plan.gilt_bis,
+      planAusfall[0],
+      planAusfall[1],
+    );
+    if (!ueberlappung) continue;
+
+    const detail = (e.detail ?? "").trim();
+    const key = `${e.aufgabe_id}|${detail}`;
+    const eintrag = aufgaben.get(key) ?? {
+      bezeichnung: aufg?.bezeichnung ?? e.aufgabe_id,
+      detail,
+      rollen: new Set<string>(),
+      anrechnungJePlan: new Map<string, number>(),
+      weitere: new Set<string>(),
+    };
+    eintrag.rollen.add(e.rolle);
+    eintrag.anrechnungJePlan.set(
+      e.plan_id,
+      (eintrag.anrechnungJePlan.get(e.plan_id) ?? 0) + e.anrechnungsstunden_ch,
+    );
+    for (const x of abzug.einsaetze) {
+      if (
+        x.plan_id !== e.plan_id ||
+        x.aufgabe_id !== e.aufgabe_id ||
+        x.person_id === params.person_id ||
+        (x.detail ?? "").trim() !== detail
+      ) {
+        continue;
+      }
+      if (schnitt(x.beginnt_am || plan.gilt_ab, x.endet_am || plan.gilt_bis, ueberlappung[0], ueberlappung[1])) {
+        eintrag.weitere.add(kuerzelVon(x.person_id));
+      }
+    }
+    aufgaben.set(key, eintrag);
   }
 
   const hinweise: string[] = [];
@@ -1314,14 +1363,27 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
     },
     gilt_ab: params.gilt_ab,
     gilt_bis: params.gilt_bis,
-    rahmen_ab: m.plaene[0]!.gilt_ab,
-    rahmen_bis: m.plaene[m.plaene.length - 1]!.gilt_bis,
     abschnitte: m.abschnitte,
     obergrenze: params.obergrenze ?? "toleranz",
     obergrenze_ch: m.grenze,
     toleranz_ch: m.toleranz,
     lerngruppen,
-    aufgaben: [...aufgaben.values()].sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de")),
+    aufgaben: [...aufgaben.values()]
+      .map(
+        (a): AusfallAufgabeHinweis => ({
+          bezeichnung: a.bezeichnung,
+          detail: a.detail,
+          rolle: [...a.rollen].join(", "),
+          anrechnung_ch: Math.max(0, ...a.anrechnungJePlan.values()),
+          weitere_traeger: [...a.weitere].sort((x, y) => x.localeCompare(y, "de")),
+        }),
+      )
+      .sort(
+        (a, b) =>
+          a.bezeichnung.localeCompare(b.bezeichnung, "de") ||
+          a.detail.localeCompare(b.detail, "de", { numeric: true }) ||
+          a.rolle.localeCompare(b.rolle, "de"),
+      ),
     hinweise,
     betroffen_ch: Math.round(rechnen.reduce((a, p) => a + p.gewicht, 0) / m.gesamtTage),
     moeglichkeiten: sortiereAusfallMoeglichkeiten(moeglichkeiten, "offen"),
@@ -1586,7 +1648,9 @@ export function berechneAusfallFolgen(
   for (const z of zuege) {
     for (let s = 0; s < S; s++) {
       const i = z.nach * S + s;
-      if (last[i]! > m.max[i]!) throw nichtMoeglich(`${m.personen[z.nach]!.kuerzel} läge über der Obergrenze.`);
+      if (last[i]! > effektiveMax(m, i)) {
+        throw nichtMoeglich(`${m.personen[z.nach]!.kuerzel} läge über der Obergrenze.`);
+      }
     }
     const abgabe = abgabeFehler(m, last, z.pos);
     const von = m.personen[z.pos.halter]!.kuerzel;

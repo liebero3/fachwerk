@@ -194,7 +194,7 @@ function durchprobieren(personen: MiniPerson[], lgs: MiniLg[], toleranz = 100) {
     const soll = (id: string) => personen.find((p) => p.id === id)!.soll;
     for (const z of zuege) {
       for (const s of [0, 1]) {
-        if (nach.get(z.nach)![s]! > soll(z.nach) + toleranz) return;
+        if (nach.get(z.nach)![s]! > Math.max(soll(z.nach) + toleranz, vorher.get(z.nach)![s]!)) return;
         const h = z.l.halter;
         if (h !== "A" && last(z.l)[s]! > 0) {
           if (nach.get(h)![s]! < Math.min(soll(h) - toleranz, vorher.get(h)![s]!)) return;
@@ -202,7 +202,12 @@ function durchprobieren(personen: MiniPerson[], lgs: MiniLg[], toleranz = 100) {
       }
       if (
         z.l.halter !== "A" &&
-        ![0, 1].some((s) => last(z.l)[s]! > 0 && nach.get(z.l.halter)![s]! + last(z.l)[s]! > soll(z.l.halter) + toleranz)
+        ![0, 1].some(
+          (s) =>
+            last(z.l)[s]! > 0 &&
+            nach.get(z.l.halter)![s]! + last(z.l)[s]! >
+              Math.max(soll(z.l.halter) + toleranz, vorher.get(z.l.halter)![s]!),
+        )
       ) {
         return;
       }
@@ -391,7 +396,9 @@ describe("Ausfall durchrechnen: Regeln an der Musterschule", () => {
           }
           for (const p of f.personen) {
             if (p.faellt_aus) continue;
-            expect(p.saldo_nachher_ch[0]!).toBeLessThanOrEqual(obergrenze === "toleranz" ? 100 : 300);
+            expect(p.saldo_nachher_ch[0]!).toBeLessThanOrEqual(
+              Math.max(obergrenze === "toleranz" ? 100 : 300, p.saldo_vorher_ch[0]!),
+            );
             const uv = f.halbjahre[0]!.uv_salden.find((u) => u.person_id === p.person_id)!;
             expect(uv.nachher_ch).toBe(p.saldo_nachher_ch[0]);
             expect(uv.durchschnitt_ch).toBe(p.saldo_nachher_ch[0]);
@@ -1047,5 +1054,154 @@ describe("Ausfall durchrechnen: Variante anlegen und übernehmen", () => {
     expect(uvP002.nachher_ch).toBe(150);
     expect(uvP002.durchschnitt_vorher_ch).toBe(-375);
     expect(uvP002.durchschnitt_ch).toBe(-275);
+  });
+
+  it("Runde 2 (1): Epochenausgleich im unberührten 1. HJ blockiert weder Direktübernahme im 2. HJ noch Folgen und erzwingt keinen 1.-HJ-Folgetausch", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 200, faecher: ["X"] },
+        { id: "B", soll: 400, faecher: ["X", "Y"] },
+        { id: "C", soll: 400, faecher: ["Y"] },
+      ],
+      [
+        { id: "LA_HJ2", fach: "X", std: 200, halter: "A", gilt_in: "nur 2. HJ" },
+        { id: "LB_HJ1_A", fach: "Y", std: 400, halter: "B", gilt_in: "nur 1. HJ" },
+        { id: "LB_HJ1_B", fach: "Y", std: 200, halter: "B", gilt_in: "nur 1. HJ" },
+      ],
+    );
+
+    const r = berechneAusfall(abzug, mini);
+    const lg = r.lerngruppen.find((l) => l.lerngruppe_id === "LA_HJ2")!;
+    expect(lg.ausgeschlossen).toEqual([]);
+    expect(lg.direkt.map((k) => k.person_id)).toEqual(["B"]);
+    expect(lg.direkt[0]!.saldo_vorher_ch).toEqual([200, -400]);
+    expect(lg.direkt[0]!.saldo_nachher_ch).toEqual([200, -200]);
+
+    expect(r.moeglichkeiten).toHaveLength(1);
+    expect(r.moeglichkeiten[0]!).toMatchObject({ offen_ch: 0, zusatzwechsel: 0 });
+    expect(r.moeglichkeiten[0]!.wechsel.map((w) => [w.lerngruppe_id, w.von_kuerzel, w.nach_kuerzel])).toEqual([
+      ["LA_HJ2", "A", "B"],
+    ]);
+
+    const folgen = berechneAusfallFolgen(abzug, mini, [{ lerngruppe_id: "LA_HJ2", person_id: "B" }]);
+    expect(folgen.offene).toEqual([]);
+    expect(folgen.moeglichkeit.zusatzwechsel).toBe(0);
+    const personB = folgen.personen.find((p) => p.person_id === "B")!;
+    expect(personB.saldo_vorher_ch).toEqual([200, -400]);
+    expect(personB.saldo_nachher_ch).toEqual([200, -200]);
+
+    // Sachfremder Folgetausch im unberührten 1. HJ bleibt als unnötig abgewiesen.
+    expect(() =>
+      berechneAusfallFolgen(abzug, mini, [
+        { lerngruppe_id: "LA_HJ2", person_id: "B" },
+        { lerngruppe_id: "LB_HJ1_B", person_id: "C" },
+      ]),
+    ).toThrow(/nicht nötig/);
+
+    // Gegenprobe: Eine zusätzliche 1.-HJ-Lerngruppe von A erhöht den bereits überzogenen 1. HJ aktiv und verlangt Abgabe.
+    const abzugMitHj1 = miniAbzug(
+      [
+        { id: "A", soll: 400, faecher: ["X"] },
+        { id: "B", soll: 400, faecher: ["X", "Y"] },
+        { id: "C", soll: 400, faecher: ["Y"] },
+      ],
+      [
+        { id: "LA_HJ1", fach: "X", std: 200, halter: "A", gilt_in: "nur 1. HJ" },
+        { id: "LB_HJ1_A", fach: "Y", std: 400, halter: "B", gilt_in: "nur 1. HJ" },
+        { id: "LB_HJ1_B", fach: "Y", std: 200, halter: "B", gilt_in: "nur 1. HJ" },
+      ],
+    );
+    const rHj1 = berechneAusfall(abzugMitHj1, mini);
+    const lgHj1 = rHj1.lerngruppen.find((l) => l.lerngruppe_id === "LA_HJ1")!;
+    expect(lgHj1.direkt).toEqual([]);
+    expect(lgHj1.ausgeschlossen).toEqual([
+      { person_id: "B", kuerzel: "B", grund: "ohne Abgabe 3,0 Std. über der Obergrenze" },
+    ]);
+    expect(() => berechneAusfallFolgen(abzugMitHj1, mini, [{ lerngruppe_id: "LA_HJ1", person_id: "B" }])).toThrow(
+      /über der Obergrenze/,
+    );
+    const folgenTausch = berechneAusfallFolgen(abzugMitHj1, mini, [
+      { lerngruppe_id: "LA_HJ1", person_id: "B" },
+      { lerngruppe_id: "LB_HJ1_B", person_id: "C" },
+    ]);
+    expect(folgenTausch.moeglichkeit.offen_ch).toBe(0);
+    expect(folgenTausch.moeglichkeit.zusatzwechsel).toBe(1);
+    expect(folgenTausch.personen.find((p) => p.person_id === "B")!.saldo_nachher_ch).toEqual([200, -400]);
+
+    // Runde 2 (4): Entfernte ungenutzte Felder erscheinen nicht mehr im Ergebnis.
+    expect("rahmen_ab" in r).toBe(false);
+    expect("rahmen_bis" in r).toBe(false);
+    expect("halbjahr_tage" in r.abschnitte[0]!).toBe(false);
+  });
+
+  it("Runde 2 (2): Weitere Aufgaben berücksichtigen einsatz.detail und Einsatzzeiträume (beginnt_am/endet_am)", () => {
+    const basis = ladePlanAbzugAusDb(musterDb(true).db);
+    const params: AusfallParams = {
+      plan_id: "2026/27-1",
+      person_id: "P_030",
+      gilt_ab: "2026-08-01",
+      gilt_bis: "2027-01-31",
+      max_schritte: 20_000,
+    };
+
+    const r = berechneAusfall(basis, params);
+    const kl5a = r.aufgaben.find(
+      (a) => a.bezeichnung === "Klassenleitung (Sekundarstufe I)" && a.detail === "5a",
+    );
+    expect(kl5a).toEqual({
+      bezeichnung: "Klassenleitung (Sekundarstufe I)",
+      detail: "5a",
+      rolle: "Leitung",
+      anrechnung_ch: 0,
+      weitere_traeger: ["ROT"],
+    });
+    const kl10a = r.aufgaben.find(
+      (a) => a.bezeichnung === "Klassenleitung (Sekundarstufe I)" && a.detail === "10a",
+    );
+    expect(kl10a).toEqual({
+      bezeichnung: "Klassenleitung (Sekundarstufe I)",
+      detail: "10a",
+      rolle: "Stellvertretung",
+      anrechnung_ch: 0,
+      weitere_traeger: ["ROT"],
+    });
+
+    // Nach Entfernen von P_052 (ROT) aus Klasse 5a ist weitere_traeger leer (Warnung „keine Vertretung eingetragen“).
+    const ohneP52In5a: PlanAbzug = {
+      ...basis,
+      einsaetze: basis.einsaetze.filter(
+        (e) => !(e.plan_id === "2026/27-1" && e.aufgabe_id === "A_GVP_KL" && e.detail === "5a" && e.person_id === "P_052"),
+      ),
+    };
+    const rAllein = berechneAusfall(ohneP52In5a, params);
+    expect(
+      rAllein.aufgaben.find((a) => a.bezeichnung === "Klassenleitung (Sekundarstufe I)" && a.detail === "5a")
+        ?.weitere_traeger,
+    ).toEqual([]);
+    expect(
+      rAllein.aufgaben.find((a) => a.bezeichnung === "Klassenleitung (Sekundarstufe I)" && a.detail === "10a")
+        ?.weitere_traeger,
+    ).toEqual(["ROT"]);
+
+    // Einsatz mit endet_am = 2026-09-30 erscheint bei Ausfall 2026-11-01..2027-01-31 weder als Aufgabe noch als weiterer Träger.
+    const mitBefristetenEinsaetzen: PlanAbzug = {
+      ...basis,
+      einsaetze: basis.einsaetze.map((e) => {
+        if (e.plan_id === "2026/27-1" && e.aufgabe_id === "A_GVP_KL" && e.detail === "5a" && e.person_id === "P_030") {
+          return { ...e, endet_am: "2026-09-30" };
+        }
+        if (e.plan_id === "2026/27-1" && e.aufgabe_id === "A_GVP_KL" && e.detail === "10a" && e.person_id === "P_052") {
+          return { ...e, endet_am: "2026-09-30" };
+        }
+        return e;
+      }),
+    };
+    const rSpaeter = berechneAusfall(mitBefristetenEinsaetzen, {
+      ...params,
+      gilt_ab: "2026-11-01",
+      gilt_bis: "2027-01-31",
+    });
+    expect(rSpaeter.aufgaben.find((a) => a.detail === "5a")).toBeUndefined();
+    expect(rSpaeter.aufgaben.find((a) => a.detail === "10a")?.weitere_traeger).toEqual([]);
   });
 });
