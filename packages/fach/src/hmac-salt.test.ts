@@ -494,4 +494,87 @@ describe("Z3 – Schulspezifischer HMAC-Salt im Importpaket & Import-Service", (
       conn.sqlite.close();
     }
   });
+
+  it("gemischte Bestands-Salts (fpA + fpB, z. B. durch zeilenart='geplant') setzen Jaccard-Matching für die gesamte Basis aus", () => {
+    const conn = openFachwerkDb(":memory:");
+    try {
+      const saltA = "SchulSalt-Gemischt-Alpha-2026!";
+      const saltB = "SchulSalt-Gemischt-Bravo-2026!";
+      const fpA = saltFingerabdruck(saltA);
+      const fpB = saltFingerabdruck(saltB);
+
+      // 1. Erstimport mit Salt A (HOF -> TG_1, DEM -> TG_2)
+      uebernehmeImportPaket(
+        conn,
+        bauePaket({
+          tg1: { lehrerId: 101, bf: hmacBloom(301, 3, [10, 11, 12], saltA), sus: 3 },
+          tg2: { lehrerId: 102, bf: hmacBloom(301, 3, [20, 21, 22], saltA), sus: 3 },
+          bfVersion: "hmac-v1",
+          saltFingerprint: fpA,
+        }),
+        { uebungsdaten: true },
+      );
+
+      const stand1 = ladeZuordnung(conn);
+      const lgHof = stand1.find((r) => r.person_id === "P_SVWS_101")!.lerngruppe_id;
+      const lgDem = stand1.find((r) => r.person_id === "P_SVWS_102")!.lerngruppe_id;
+
+      // TG_1 (HOF) wird lokal als geplant markiert -> bleibt beim Folgeimport geschützt und behält fpA
+      conn.sqlite.prepare(`UPDATE lerngruppe SET zeilenart = 'geplant' WHERE lerngruppe_id = ?`).run(lgHof);
+
+      // 2. Folgeimport mit Salt B und unveränderten Lehrkräften:
+      //    TG_1 bleibt durch zeilenart='geplant' auf fpA; TG_2 (DEM) wird auf fpB aktualisiert.
+      const bfBAltDem = "0000000000000000000000000000000f"; // 4 gesetzte Bits (0x0f)
+      uebernehmeImportPaket(
+        conn,
+        bauePaket({
+          tg1: { lehrerId: 101, bf: "0000000000000000000000000000f000", sus: 3 },
+          tg2: { lehrerId: 102, bf: bfBAltDem, sus: 3 },
+          bfVersion: "hmac-v1",
+          saltFingerprint: fpB,
+        }),
+        { uebungsdaten: true },
+      );
+
+      const standGemischt = conn.sqlite
+        .prepare(`SELECT lerngruppe_id, svws_lerngruppe_id FROM lerngruppe WHERE plan_id = ? ORDER BY lerngruppe_id`)
+        .all(PLAN_ID) as Array<{ lerngruppe_id: string; svws_lerngruppe_id: string }>;
+      expect(standGemischt.find((r) => r.lerngruppe_id === lgHof)?.svws_lerngruppe_id).toContain(`|BF1:${fpA}:`);
+      expect(standGemischt.find((r) => r.lerngruppe_id === lgDem)?.svws_lerngruppe_id).toBe(
+        `${BASIS}_TG_2|BF1:${fpB}:${bfBAltDem}`,
+      );
+
+      // 3. Drittimport mit Salt B, Lehrkraftwechsel (KRA=103, NOV=104 -> kein Lehrkraft-Match)
+      //    und 1-Bit-Rauschüberlappung zwischen tg1 und lgDem (Bit 0: 0x0f & 0xf1 = 0x01 -> Jaccard 1/8 > 0).
+      //    Weil alleAltKompatibel === false (lgHof hat noch fpA), darf diese 1-Bit-Überlappung
+      //    tg1 NICHT fälschlich an lgDem binden!
+      const pktGemischtNeu = bauePaket({
+        tg1: { key: `${BASIS}_TG_1`, lehrerId: 103, bf: "000000000000000000000000000000f1", sus: 3 },
+        tg2: { key: `${BASIS}_TG_2`, lehrerId: 104, bf: "00000000000000000000000000000f00", sus: 3 },
+        bfVersion: "hmac-v1",
+        saltFingerprint: fpB,
+      });
+
+      const pruef = erstelleImportPruefliste(conn.db, pktGemischtNeu);
+      const saltWarn = pruef.zur_kenntnis.find((w) => w.code === "TEILGRUPPEN_SALT_GEWECHSELT");
+      expect(saltWarn).toBeDefined();
+      expect(saltWarn?.text).toContain(fpA);
+      expect(saltWarn?.text).toContain(fpB);
+      expect(pruef.zu_entscheiden.some((w) => w.code === "TEILGRUPPEN_ZUORDNUNG_UNKLAR")).toBe(true);
+
+      uebernehmeImportPaket(conn, pktGemischtNeu, { uebungsdaten: true });
+      const standNach = ladeZuordnung(conn);
+      const lgKra = standNach.find((r) => r.person_id === "P_SVWS_103")?.lerngruppe_id;
+      const lgNov = standNach.find((r) => r.person_id === "P_SVWS_104")?.lerngruppe_id;
+      expect(lgKra).toBeDefined();
+      expect(lgNov).toBeDefined();
+      expect(lgKra).not.toBe(lgDem);
+      expect(lgKra).not.toBe(lgHof);
+      expect(lgNov).not.toBe(lgDem);
+      expect(lgNov).not.toBe(lgHof);
+      expect(lgKra).not.toBe(lgNov);
+    } finally {
+      conn.sqlite.close();
+    }
+  });
 });

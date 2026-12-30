@@ -1013,7 +1013,7 @@ export async function extrahiereImportPaket(
         grp.fachId,
         grp.schuelerIds,
         trimmedSalt || undefined,
-      ).bf;
+      );
       hatTeilgruppenBf = true;
     }
 

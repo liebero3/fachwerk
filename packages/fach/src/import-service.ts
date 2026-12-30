@@ -239,12 +239,11 @@ function loeseTeilgruppenZuordnung(
       }
     }
 
-    // Score-Matrix (Jaccard nur bei kompatiblen Filtern + Lehrkraft-Matching)
+    // Score-Matrix (Jaccard nur, wenn alle Altfilter der Basis kompatibel sind + Lehrkraft-Matching)
     const pairs: Array<{
       neuIdx: number;
       altIdx: number;
       jaccard: number;
-      bfKompatibel: boolean;
       lehrerMatch: number;
     }> = [];
     for (let ni = 0; ni < neuList.length; ni++) {
@@ -257,10 +256,9 @@ function loeseTeilgruppenZuordnung(
       );
       for (let ai = 0; ai < altMitBf.length; ai++) {
         const alt = altMitBf[ai]!;
-        const bfKompatibel = sindBloomFilterKompatibel(paketBfMeta, alt.bf!);
-        const jaccard = bfKompatibel ? bloomJaccard(neu.teilgruppen_bf!, alt.bf!.hex) : 0;
+        const jaccard = alleAltKompatibel ? bloomJaccard(neu.teilgruppen_bf!, alt.bf!.hex) : 0;
         const lehrerMatch = [...neuHauptPids].some((pid) => alt.hauptPersonIds.has(pid)) ? 1 : 0;
-        pairs.push({ neuIdx: ni, altIdx: ai, jaccard, bfKompatibel, lehrerMatch });
+        pairs.push({ neuIdx: ni, altIdx: ai, jaccard, lehrerMatch });
       }
     }
 

@@ -9,14 +9,6 @@
 
 export const MIN_TEILGRUPPEN_SALT_LAENGE = 16;
 
-export type TeilgruppenBfVersion = "v0" | "hmac-v1";
-
-export interface TeilgruppenBloomErgebnis {
-  bf: string;
-  version: TeilgruppenBfVersion;
-  saltFingerprint?: string;
-}
-
 const UTF8 = new TextEncoder();
 
 const SHA256_K = new Uint32Array([
@@ -186,15 +178,15 @@ function fnvBit(seed: number, str: string): number {
  * Berechnet den pseudonymen 128-Bit-Bloom-Filter (32 Hex-Zeichen) einer Teilgruppe:
  * - Mit gesetztem `salt` (getrimmt, nicht leer, mind. 16 Zeichen): `hmac-v1` über
  *   `HMAC-SHA256(saltBytes, "fachwerk-tg-v1|" + klassenId + "|" + fachId + "|" + sid)`
- *   mit 4 unabhängigen 7-Bit-Positionen aus den ersten 4 Bytes des Digests + Salt-Fingerabdruck.
- * - Ohne `salt`: abwärtskompatible FNV-1a-Berechnung als `v0` (ohne Fingerabdruck).
+ *   mit 4 unabhängigen 7-Bit-Positionen aus den ersten 4 Bytes des Digests.
+ * - Ohne `salt`: abwärtskompatible FNV-1a-Berechnung als `v0`.
  */
 export function berechneTeilgruppenBloomFilter(
   klassenId: number,
   fachId: number,
   schuelerIds: Iterable<number>,
   salt?: string,
-): TeilgruppenBloomErgebnis {
+): string {
   const trimmedSalt = salt?.trim() ?? "";
   const bytes = new Uint8Array(16);
 
@@ -208,11 +200,7 @@ export function berechneTeilgruppenBloomFilter(
         bytes[bit >> 3]! |= 1 << (bit & 7);
       }
     }
-    return {
-      bf: bytesToHex(bytes),
-      version: "hmac-v1",
-      saltFingerprint: berechneSaltFingerabdruck(trimmedSalt),
-    };
+    return bytesToHex(bytes);
   }
 
   for (const sid of schuelerIds) {
@@ -222,8 +210,5 @@ export function berechneTeilgruppenBloomFilter(
       bytes[bit >> 3]! |= 1 << (bit & 7);
     }
   }
-  return {
-    bf: bytesToHex(bytes),
-    version: "v0",
-  };
+  return bytesToHex(bytes);
 }

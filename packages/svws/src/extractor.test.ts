@@ -557,13 +557,28 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       const rawBytes = new Uint8Array(fs.readFileSync(sqlitePath));
 
       // Zu kurzer Salt (< 16 Zeichen) wird abgewiesen, ohne den Klartext-Salt in der Fehlermeldung zu nennen
-      expect(() => berechneTeilgruppenBloomFilter(301, 3, [1, 2], "zu-kurz-15zeich")).toThrow(/mindestens 16 Zeichen/);
-      await expect(extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit, teilgruppenSalt: "kurz1234567890" })).rejects.toThrow(
-        /mindestens 16 Zeichen/,
-      );
-      await expect(
-        extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit, teilgruppenSalt: "   123456789012345   " }),
-      ).rejects.toThrow(/mindestens 16 Zeichen/);
+      for (const kurzerSalt of ["zu-kurz-15zeich", "kurz1234567890", "   123456789012345   "]) {
+        const kernSalt = kurzerSalt.trim();
+        let syncErr: unknown;
+        try {
+          berechneTeilgruppenBloomFilter(301, 3, [1, 2], kurzerSalt);
+        } catch (err) {
+          syncErr = err;
+        }
+        expect(syncErr).toBeInstanceOf(Error);
+        expect((syncErr as Error).message).toMatch(/mindestens 16 Zeichen/);
+        expect((syncErr as Error).message).not.toContain(kernSalt);
+
+        let asyncErr: unknown;
+        try {
+          await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit, teilgruppenSalt: kurzerSalt });
+        } catch (err) {
+          asyncErr = err;
+        }
+        expect(asyncErr).toBeInstanceOf(Error);
+        expect((asyncErr as Error).message).toMatch(/mindestens 16 Zeichen/);
+        expect((asyncErr as Error).message).not.toContain(kernSalt);
+      }
 
       // Ohne Salt -> v0 + Empfehlungshinweis in paket.warnungen
       const pktV0 = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: fixZeit });
@@ -598,7 +613,7 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       expect(tgB).not.toEqual(tgA);
       expect(JSON.stringify(pktNodeB)).not.toContain(saltB);
 
-      // CLI-Prüfung: Priorität (--salt > --salt-file > FACHWERK_BF_SALT), Konflikt-Fehler, kein Salt auf stdout/stderr
+      // CLI-Prüfung: Vorrang (--salt / --salt-file vor FACHWERK_BF_SALT), Konflikt-Fehler, kein Salt auf stdout/stderr
       const cliPath = path.resolve(import.meta.dirname, "../../../apps/extraktor/src/cli.ts");
       const saltFilePath = path.join(tmpDir, "salt.txt");
       fs.writeFileSync(saltFilePath, `${saltB}\n`, "utf-8");
@@ -677,20 +692,174 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       expect(runBoth.stderr).not.toContain(saltB);
 
       // 5. Fehlende --salt-file -> Fehler
-      const runMissing = spawnSync(
-        process.execPath,
-        [
-          "--experimental-strip-types",
-          cliPath,
-          "extract",
-          sqlitePath,
-          "--salt-file",
-          path.join(tmpDir, "existiert-nicht.txt"),
-        ],
-        { encoding: "utf-8" },
-      );
+      const runCli = (cliArgs: string[], envOverrides: Record<string, string | undefined> = {}) => {
+        const env: NodeJS.ProcessEnv = { ...process.env };
+        delete env.FACHWERK_BF_SALT;
+        for (const [k, v] of Object.entries(envOverrides)) {
+          if (v === undefined) delete env[k];
+          else env[k] = v;
+        }
+        return spawnSync(process.execPath, ["--experimental-strip-types", cliPath, ...cliArgs], {
+          encoding: "utf-8",
+          env,
+        });
+      };
+
+      const runMissing = runCli(["extract", sqlitePath, "--salt-file", path.join(tmpDir, "existiert-nicht.txt")]);
       expect(runMissing.status).not.toBe(0);
       expect(runMissing.stderr).toContain("nicht lesbar");
+
+      // 6. Optionen vor inputPath funktionieren ohne Klartext-Leak (inkl. --salt=<wert>)
+      const outBefore = path.join(tmpDir, "out-before.json");
+      const runBefore = runCli(["extract", "--salt", saltA, "-o", outBefore, sqlitePath]);
+      expect(runBefore.status).toBe(0);
+      expect(runBefore.stdout).not.toContain(saltA);
+      expect(runBefore.stderr).not.toContain(saltA);
+      expect(JSON.parse(fs.readFileSync(outBefore, "utf-8")).teilgruppen_bf_salt_fingerprint).toBe(
+        berechneSaltFingerabdruck(saltA),
+      );
+
+      const outEq = path.join(tmpDir, "out-eq.json");
+      const runEq = runCli(["extract", `--salt=${saltB}`, `-o=${outEq}`, sqlitePath]);
+      expect(runEq.status).toBe(0);
+      expect(runEq.stdout).not.toContain(saltB);
+      expect(runEq.stderr).not.toContain(saltB);
+      expect(JSON.parse(fs.readFileSync(outEq, "utf-8")).teilgruppen_bf_salt_fingerprint).toBe(
+        berechneSaltFingerabdruck(saltB),
+      );
+
+      // 7. Regressionstests gegen Klartext-Salt-Leak bei CLI-Bedienfehlern
+      const leakSecret = "STRENG-GEHEIMER-SALT-LEAK-TEST-2026";
+      const dummyPath = path.join(tmpDir, "dummy.sqlite");
+
+      // 7a) extract --salt SECRET dummy.sqlite (nicht-existierende Datei & auch kurzer Salt)
+      const runLeak1 = runCli(["extract", "--salt", leakSecret, dummyPath]);
+      expect(runLeak1.status).not.toBe(0);
+      expect(runLeak1.stdout).not.toContain(leakSecret);
+      expect(runLeak1.stderr).not.toContain(leakSecret);
+
+      const kurzLeakSecret = "KURZ-SECRET-12";
+      const runLeak1Short = runCli(["extract", "--salt", kurzLeakSecret, dummyPath]);
+      expect(runLeak1Short.status).not.toBe(0);
+      expect(runLeak1Short.stderr).toMatch(/mindestens 16 Zeichen/);
+      expect(runLeak1Short.stdout).not.toContain(kurzLeakSecret);
+      expect(runLeak1Short.stderr).not.toContain(kurzLeakSecret);
+
+      // 7b) extract --salt=SECRET (fehlendes Positionsargument, niemals an fs/SQLite durchreichen)
+      const runLeak2 = runCli(["extract", `--salt=${leakSecret}`]);
+      expect(runLeak2.status).not.toBe(0);
+      expect(runLeak2.stdout).not.toContain(leakSecret);
+      expect(runLeak2.stderr).not.toContain(leakSecret);
+
+      // 7c) extract dummy.sqlite --slat=SECRET (Tippfehler mit = darf Wert nicht ausgeben)
+      const runLeak3 = runCli(["extract", dummyPath, `--slat=${leakSecret}`]);
+      expect(runLeak3.status).not.toBe(0);
+      expect(runLeak3.stderr).toContain("--slat");
+      expect(runLeak3.stdout).not.toContain(leakSecret);
+      expect(runLeak3.stderr).not.toContain(leakSecret);
+
+      // 7d) extract dummy.sqlite --slat SECRET & mehrfache Positionsargumente ohne Klartext-Leak
+      const runLeak4 = runCli(["extract", dummyPath, "--slat", leakSecret]);
+      expect(runLeak4.status).not.toBe(0);
+      expect(runLeak4.stderr).toContain("--slat");
+      expect(runLeak4.stdout).not.toContain(leakSecret);
+      expect(runLeak4.stderr).not.toContain(leakSecret);
+
+      const runExtraPos = runCli(["extract", dummyPath, leakSecret]);
+      expect(runExtraPos.status).not.toBe(0);
+      expect(runExtraPos.stdout).not.toContain(leakSecret);
+      expect(runExtraPos.stderr).not.toContain(leakSecret);
+
+      const runGluedSaltFlag = runCli(["extract", dummyPath, `--salt${leakSecret}`]);
+      expect(runGluedSaltFlag.status).not.toBe(0);
+      expect(runGluedSaltFlag.stdout).not.toContain(leakSecret);
+      expect(runGluedSaltFlag.stderr).not.toContain(leakSecret);
+
+      // 8. diagnose weist --salt und --salt-file explizit ab (ohne Klartext-Leak)
+      const runDiagSalt = runCli(["diagnose", sqlitePath, "--salt", leakSecret]);
+      expect(runDiagSalt.status).not.toBe(0);
+      expect(runDiagSalt.stderr).toContain("extract");
+      expect(runDiagSalt.stdout).not.toContain(leakSecret);
+      expect(runDiagSalt.stderr).not.toContain(leakSecret);
+
+      const runDiagSaltEq = runCli(["diagnose", sqlitePath, `--salt=${leakSecret}`]);
+      expect(runDiagSaltEq.status).not.toBe(0);
+      expect(runDiagSaltEq.stderr).toContain("extract");
+      expect(runDiagSaltEq.stdout).not.toContain(leakSecret);
+      expect(runDiagSaltEq.stderr).not.toContain(leakSecret);
+
+      const runDiagSaltFile = runCli(["diagnose", sqlitePath, "--salt-file", saltFilePath]);
+      expect(runDiagSaltFile.status).not.toBe(0);
+      expect(runDiagSaltFile.stderr).toContain("extract");
+      expect(runDiagSaltFile.stdout).not.toContain(saltB);
+      expect(runDiagSaltFile.stderr).not.toContain(saltB);
+
+      // diagnose funktioniert weiterhin, auch wenn FACHWERK_BF_SALT in der Umgebung gesetzt ist
+      const runDiagEnv = runCli(["diagnose", sqlitePath], { FACHWERK_BF_SALT: saltA });
+      expect(runDiagEnv.status).toBe(0);
+      expect(runDiagEnv.stdout).not.toContain(saltA);
+      expect(runDiagEnv.stderr).not.toContain(saltA);
+
+      // 9. CLI-Negativtests: zu kurzes FACHWERK_BF_SALT, --salt=, leeres --salt, leere/kurze/Verzeichnis---salt-file
+      const kurzerEnvSalt = "kurzEnvSalt123";
+      const runShortEnv = runCli(["extract", sqlitePath, "-o", path.join(tmpDir, "out-short-env.json")], {
+        FACHWERK_BF_SALT: kurzerEnvSalt,
+      });
+      expect(runShortEnv.status).not.toBe(0);
+      expect(runShortEnv.stderr).toMatch(/mindestens 16 Zeichen/);
+      expect(runShortEnv.stdout).not.toContain(kurzerEnvSalt);
+      expect(runShortEnv.stderr).not.toContain(kurzerEnvSalt);
+
+      const runEmptySaltEq = runCli(["extract", sqlitePath, "--salt="], { FACHWERK_BF_SALT: saltA });
+      expect(runEmptySaltEq.status).not.toBe(0);
+      expect(runEmptySaltEq.stderr).toContain("darf nicht leer sein");
+      expect(runEmptySaltEq.stdout).not.toContain(saltA);
+      expect(runEmptySaltEq.stderr).not.toContain(saltA);
+
+      const runEmptySaltVal = runCli(["extract", sqlitePath, "--salt", "   "], { FACHWERK_BF_SALT: saltA });
+      expect(runEmptySaltVal.status).not.toBe(0);
+      expect(runEmptySaltVal.stderr).toContain("darf nicht leer sein");
+      expect(runEmptySaltVal.stdout).not.toContain(saltA);
+      expect(runEmptySaltVal.stderr).not.toContain(saltA);
+
+      const runMissingSaltVal = runCli(["extract", sqlitePath, "--salt"]);
+      expect(runMissingSaltVal.status).not.toBe(0);
+      expect(runMissingSaltVal.stderr).toContain("erfordert einen Wert");
+
+      const emptySaltFile = path.join(tmpDir, "empty-salt.txt");
+      fs.writeFileSync(emptySaltFile, "   \n", "utf-8");
+      const runEmptySaltFile = runCli(["extract", sqlitePath, "--salt-file", emptySaltFile], {
+        FACHWERK_BF_SALT: saltA,
+      });
+      expect(runEmptySaltFile.status).not.toBe(0);
+      expect(runEmptySaltFile.stderr).toContain("Salt-Datei ist leer");
+      expect(runEmptySaltFile.stdout).not.toContain(saltA);
+      expect(runEmptySaltFile.stderr).not.toContain(saltA);
+
+      const shortSaltFile = path.join(tmpDir, "short-salt.txt");
+      const kurzerDateiSalt = "kurzDateiSalt1";
+      fs.writeFileSync(shortSaltFile, `${kurzerDateiSalt}\n`, "utf-8");
+      const runShortSaltFile = runCli(["extract", sqlitePath, "--salt-file", shortSaltFile]);
+      expect(runShortSaltFile.status).not.toBe(0);
+      expect(runShortSaltFile.stderr).toMatch(/mindestens 16 Zeichen/);
+      expect(runShortSaltFile.stdout).not.toContain(kurzerDateiSalt);
+      expect(runShortSaltFile.stderr).not.toContain(kurzerDateiSalt);
+
+      const runDirSaltFile = runCli(["extract", sqlitePath, "--salt-file", tmpDir]);
+      expect(runDirSaltFile.status).not.toBe(0);
+      expect(runDirSaltFile.stderr).toContain("keine reguläre Datei");
+
+      const runEmptySaltFileArg = runCli(["extract", sqlitePath, "--salt-file="]);
+      expect(runEmptySaltFileArg.status).not.toBe(0);
+      expect(runEmptySaltFileArg.stderr).toContain("erfordert einen Dateipfad");
+
+      // 10. usage()-Dokumentation ohne widersprüchliche Priorität 1/2
+      const runUsage = runCli([]);
+      expect(runUsage.status).not.toBe(0);
+      expect(runUsage.stderr).not.toContain("Priorität 1");
+      expect(runUsage.stderr).not.toContain("Priorität 2");
+      expect(runUsage.stderr).toContain("schließen sich gegenseitig aus");
+      expect(runUsage.stderr).toContain("FACHWERK_BF_SALT");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

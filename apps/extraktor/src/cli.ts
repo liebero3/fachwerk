@@ -13,11 +13,20 @@ function usage(): never {
   fachwerk-extraktor extract <sicherung.sqlite|sicherung.zip> [-o paket.json] [--abschnitt ID] [--salt <wert> | --salt-file <pfad>]
   fachwerk-extraktor diagnose <sicherung.sqlite|sicherung.zip> [-o bericht.json] [--abschnitt ID]
 
-Optionen für Teilgruppen-Bloom-Filter (hmac-v1, empfohlen, mind. ${MIN_TEILGRUPPEN_SALT_LAENGE} Zeichen):
-  --salt <wert>        Schulspezifischer Salt direkt übergeben (Priorität 1)
-  --salt-file <pfad>   UTF-8-Datei mit schulspezifischem Salt lesen (Priorität 2, bevorzugt)
-  FACHWERK_BF_SALT     Umgebungsvariable als Rückfall (Priorität 3)`);
+Optionen für Teilgruppen-Bloom-Filter (hmac-v1, empfohlen, mind. ${MIN_TEILGRUPPEN_SALT_LAENGE} Zeichen; nur für extract):
+  --salt <wert>        Schulspezifischer Salt direkt übergeben (Vorrang vor FACHWERK_BF_SALT)
+  --salt-file <pfad>   UTF-8-Datei mit schulspezifischem Salt lesen (bevorzugt, Vorrang vor FACHWERK_BF_SALT)
+  FACHWERK_BF_SALT     Umgebungsvariable als Rückfall, wenn keine CLI-Salt-Option gesetzt ist
+  Hinweis: --salt und --salt-file schließen sich gegenseitig aus.`);
   process.exit(1);
+}
+
+function parseAbschnittId(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error("Option --abschnitt erfordert eine gültige Ganzzahl.");
+  }
+  return Number.parseInt(trimmed, 10);
 }
 
 function leseSaltDatei(saltFile: string): string {
@@ -54,6 +63,9 @@ function ermittleTeilgruppenSalt(
     return validiereTeilgruppenSalt(trimmed);
   }
   if (saltFile !== undefined) {
+    if (!saltFile.trim()) {
+      throw new Error("Option --salt-file erfordert einen Dateipfad.");
+    }
     const trimmed = leseSaltDatei(saltFile);
     if (!trimmed) {
       throw new Error(
@@ -72,38 +84,68 @@ function ermittleTeilgruppenSalt(
 async function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
-  const inputPath = args[1];
-  if (!cmd || !inputPath || (cmd !== "extract" && cmd !== "diagnose")) {
+  if (!cmd || (cmd !== "extract" && cmd !== "diagnose")) {
     usage();
   }
 
+  let inputPath: string | undefined;
   let outPath: string | null = null;
   let abschnittId: number | undefined;
   let saltArg: string | undefined;
   let saltFile: string | undefined;
 
-  for (let i = 2; i < args.length; i++) {
+  for (let i = 1; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "-o") {
-      if (i + 1 >= args.length) throw new Error("Option -o erfordert einen Ausgabepfad.");
+    if (arg === "-h" || arg === "--help") {
+      usage();
+    } else if (arg === "-o") {
+      if (i + 1 >= args.length || !args[i + 1]!.trim()) {
+        throw new Error("Option -o erfordert einen Ausgabepfad.");
+      }
       outPath = args[++i]!;
+    } else if (arg.startsWith("-o=")) {
+      outPath = arg.slice("-o=".length);
+      if (!outPath.trim()) throw new Error("Option -o erfordert einen Ausgabepfad.");
     } else if (arg === "--abschnitt") {
       if (i + 1 >= args.length) throw new Error("Option --abschnitt erfordert eine numerische ID.");
-      abschnittId = Number.parseInt(args[++i]!, 10);
-      if (Number.isNaN(abschnittId)) throw new Error("Option --abschnitt erfordert eine gültige Ganzzahl.");
+      abschnittId = parseAbschnittId(args[++i]!);
+    } else if (arg.startsWith("--abschnitt=")) {
+      abschnittId = parseAbschnittId(arg.slice("--abschnitt=".length));
     } else if (arg === "--salt") {
       if (i + 1 >= args.length) throw new Error("Option --salt erfordert einen Wert.");
+      if (saltArg !== undefined) throw new Error("Option --salt darf nur einmal angegeben werden.");
       saltArg = args[++i]!;
     } else if (arg.startsWith("--salt=")) {
+      if (saltArg !== undefined) throw new Error("Option --salt darf nur einmal angegeben werden.");
       saltArg = arg.slice("--salt=".length);
     } else if (arg === "--salt-file") {
       if (i + 1 >= args.length) throw new Error("Option --salt-file erfordert einen Dateipfad.");
+      if (saltFile !== undefined) throw new Error("Option --salt-file darf nur einmal angegeben werden.");
       saltFile = args[++i]!;
     } else if (arg.startsWith("--salt-file=")) {
+      if (saltFile !== undefined) throw new Error("Option --salt-file darf nur einmal angegeben werden.");
       saltFile = arg.slice("--salt-file=".length);
+    } else if (arg.startsWith("-")) {
+      const eqIdx = arg.indexOf("=");
+      const flagName = eqIdx >= 0 ? arg.slice(0, eqIdx) : arg;
+      if (flagName.startsWith("--salt") && flagName !== "--salt" && flagName !== "--salt-file") {
+        throw new Error("Unbekannte Option im --salt-Bereich (erwartet: --salt <wert> oder --salt-file <pfad>).");
+      }
+      throw new Error(`Unbekannte Option: ${flagName}`);
     } else {
-      throw new Error(`Unbekannte Option: ${arg}`);
+      if (inputPath !== undefined) {
+        throw new Error("Unerwartetes weiteres Positionsargument (es wird genau eine Eingabedatei erwartet).");
+      }
+      inputPath = arg;
     }
+  }
+
+  if (cmd === "diagnose" && (saltArg !== undefined || saltFile !== undefined)) {
+    throw new Error("Die Optionen --salt und --salt-file sind nur für den Befehl 'extract' zulässig.");
+  }
+
+  if (!inputPath || !inputPath.trim() || inputPath.startsWith("-")) {
+    throw new Error("Eingabedatei fehlt (erwartet: <sicherung.sqlite|sicherung.zip>).");
   }
 
   if (cmd === "diagnose") {
