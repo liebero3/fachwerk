@@ -241,8 +241,6 @@ export function AufgabenGvpWorkspace({
     aktiv: boolean;
     fuehrende_quelle: GvpAufgabeKnoten["fuehrende_quelle"];
   } | null>(null);
-  const editModeRef = useRef(editMode);
-  editModeRef.current = editMode;
   const af = useFormular(NEUE_AUFGABE);
   const bearbeitet = editMode === "edit" ? editZiel : null;
   const svwsGefuehrt = bearbeitet?.fuehrende_quelle === "SVWS";
@@ -262,8 +260,9 @@ export function AufgabenGvpWorkspace({
     modus: "new" | "edit",
     werte: typeof NEUE_AUFGABE,
     ziel: typeof editZiel = null,
+    ohneRueckfrage = false,
   ) {
-    if (!darfVerwerfen(formularOffen)) return;
+    if (!ohneRueckfrage && !darfVerwerfen(formularOffen)) return;
     setFokusZiel((alt) => ({ wohin: "formular", nr: (alt?.nr ?? 0) + 1 }));
     setAfStart(werte);
     af.setze(werte);
@@ -295,6 +294,9 @@ export function AufgabenGvpWorkspace({
     !selectedAufgabe?.besetzungsvorgang &&
       (bv.werte.notiz.trim() || bv.werte.ausschreibung_am || bv.werte.besetzt_ab || bv.werte.uebergabe_bis),
   );
+  const [nachweisOffen, setNachweisOffen] = useState(false);
+  const blattGesperrtRef = useRef(false);
+  blattGesperrtRef.current = editMode !== "none" || vorgangOffen;
   useUngespeichert(formularOffen || pasteOffen || vorgangOffen);
 
   async function reloadWorkspace(selectAufgabeId?: string) {
@@ -306,7 +308,7 @@ export function AufgabenGvpWorkspace({
     if (!r.ok || !r.data.workspace) throw new Error("Aufgaben konnten nicht neu geladen werden.");
     setWs(r.data.workspace);
     topf.setze(budgets(r.data.workspace.plan));
-    if (selectAufgabeId && editModeRef.current === "none") setSelectedId(selectAufgabeId);
+    if (selectAufgabeId && !blattGesperrtRef.current) setSelectedId(selectAufgabeId);
   }
 
   type Antwort = Record<string, unknown>;
@@ -389,8 +391,16 @@ export function AufgabenGvpWorkspace({
     return true;
   }
 
+  function wechsleTab(neu: TabId) {
+    if (neu === tab) return;
+    if (tab === "ausgabe" && nachweisOffen && !darfVerwerfen(true)) return;
+    setTab(neu);
+  }
+
   function zeigeAufgabe(aufgabeId: string, ohneRueckfrage = false) {
-    if (!waehleAufgabe(aufgabeId, ohneRueckfrage)) return;
+    const hatVerlust = formularOffen || vorgangOffen || (tab === "ausgabe" && nachweisOffen);
+    if (!ohneRueckfrage && !darfVerwerfen(hatVerlust)) return;
+    waehleAufgabe(aufgabeId, true);
     const inaktiv = ws.inaktive_aufgaben.some((a) => a.aufgabe_id === aufgabeId);
     setFilter(inaktiv ? "inaktiv" : "alle");
     setQuery("");
@@ -401,7 +411,7 @@ export function AufgabenGvpWorkspace({
   function filtere(neuerFilter: FilterId, neueSuche: string) {
     setFilter(neuerFilter);
     setQuery(neueSuche);
-    if (editMode !== "none") return;
+    if (editMode !== "none" || vorgangOffen) return;
     const sichtbar = filtereBereiche(ws, neuerFilter, neueSuche).flatMap((b) => b.aufgaben);
     if (sichtbar.some((a) => a.aufgabe_id === selectedId)) return;
     setSelectedId(sichtbar[0]?.aufgabe_id ?? null);
@@ -455,8 +465,11 @@ export function AufgabenGvpWorkspace({
   }, [tab, editMode, fokusZiel]);
 
   function openNewAufgabe() {
+    const hatVerlust = formularOffen || vorgangOffen || (tab === "ausgabe" && nachweisOffen);
+    if (!darfVerwerfen(hatVerlust)) return;
+    if (vorgangOffen) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
     setTab("baum");
-    oeffneFormular("new", NEUE_AUFGABE);
+    oeffneFormular("new", NEUE_AUFGABE, null, true);
   }
 
   function openEditAufgabe(a: GvpAufgabeKnoten) {
@@ -725,7 +738,7 @@ export function AufgabenGvpWorkspace({
               + Neue Aufgabe
             </Knopf>
           )}
-          <Knopf art="dunkel" mass="px-3.5 py-1.5 font-semibold" onClick={() => setTab("ausgabe")}>
+          <Knopf art="dunkel" mass="px-3.5 py-1.5 font-semibold" onClick={() => wechsleTab("ausgabe")}>
             GVP prüfen & ausgeben ({ws.vorab_pruefung.length})
           </Knopf>
         </div>
@@ -737,7 +750,7 @@ export function AufgabenGvpWorkspace({
       <Reiter
         mass="px-2.5 py-1.5"
         aktiv={tab}
-        onWahl={setTab}
+        onWahl={wechsleTab}
         eintraege={[
           ["baum", `GVP-Baum & Aufgabenblatt (${ws.zaehler.gesamt_aktiv})`],
           [
@@ -1990,6 +2003,7 @@ export function AufgabenGvpWorkspace({
           readOnly={readOnly}
           onSelectAufgabe={(id) => zeigeAufgabe(id)}
           onReload={() => reloadWorkspace()}
+          onNachweisOffen={setNachweisOffen}
           busy={busy}
           sende={sende}
         />

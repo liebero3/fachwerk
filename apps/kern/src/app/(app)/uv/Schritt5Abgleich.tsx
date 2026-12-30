@@ -52,17 +52,47 @@ export function Schritt5Abgleich({
   const [kStufeFilter, setKStufeFilter] = useState<"alle" | "blocker" | "entscheiden" | "hinweis">("alle");
   const [kStatusFilter, setKStatusFilter] = useState<StatusFilter>("offen_und_klaerung");
   const [editKonflikt, setEditKonflikt] = useState<Klaerung | null>(null);
+  const passtKonfliktFilter = useCallback(
+    (k: UvKonfliktErweitert, stufe: typeof kStufeFilter, status: StatusFilter) => {
+      if (stufe !== "alle" && k.stufe !== stufe) return false;
+      if (status === "offen_und_klaerung") return k.status !== "geklaert_bleibt_so";
+      return status === "alle" || k.status === status;
+    },
+    [],
+  );
+  const gefilterteKonflikte = useMemo(
+    () => ws.konflikte.filter((k) => passtKonfliktFilter(k, kStufeFilter, kStatusFilter)),
+    [ws.konflikte, kStufeFilter, kStatusFilter, passtKonfliktFilter],
+  );
   const aktiverKonflikt = editKonflikt
-    ? ws.konflikte.find((k) => k.konflikt_key === editKonflikt.key) ?? null
+    ? gefilterteKonflikte.find((k) => k.konflikt_key === editKonflikt.key) ?? null
     : null;
   const konfliktNotizOffen = Boolean(
-    editKonflikt && editKonflikt.notiz.trim() !== (aktiverKonflikt?.notiz ?? "").trim(),
+    kannSchreiben &&
+      activeSicht === "konflikte" &&
+      aktiverKonflikt &&
+      editKonflikt &&
+      editKonflikt.notiz.trim() !== (aktiverKonflikt.notiz ?? "").trim(),
   );
+  useEffect(() => {
+    if (editKonflikt && !aktiverKonflikt) setEditKonflikt(null);
+  }, [editKonflikt, aktiverKonflikt]);
   useUngespeichert(konfliktNotizOffen);
   useEffect(() => {
     onNotizOffen?.(konfliktNotizOffen);
     return () => onNotizOffen?.(false);
   }, [konfliktNotizOffen, onNotizOffen]);
+  const aendereKonfliktFilter = useCallback(
+    (neueStufe: typeof kStufeFilter, neuerStatus: StatusFilter) => {
+      if (aktiverKonflikt && !passtKonfliktFilter(aktiverKonflikt, neueStufe, neuerStatus)) {
+        if (konfliktNotizOffen && !darfVerwerfen(true)) return;
+        setEditKonflikt(null);
+      }
+      setKStufeFilter(neueStufe);
+      setKStatusFilter(neuerStatus);
+    },
+    [aktiverKonflikt, konfliktNotizOffen, passtKonfliktFilter],
+  );
   const wechsleSicht = useCallback(
     (neu: AbgleichSicht) => {
       if (neu === activeSicht) return;
@@ -95,11 +125,6 @@ export function Schritt5Abgleich({
 
   const personByKrz = useMemo(() => lehrkraefteNachKuerzel(ws), [ws]);
 
-  const gefilterteKonflikte = ws.konflikte.filter((k) => {
-    if (kStufeFilter !== "alle" && k.stufe !== kStufeFilter) return false;
-    if (kStatusFilter === "offen_und_klaerung") return k.status !== "geklaert_bleibt_so";
-    return kStatusFilter === "alle" || k.status === kStatusFilter;
-  });
   const anzahlStufe = (stufe: keyof typeof STUFEN_MARKE) => ws.konflikte.filter((k) => k.stufe === stufe).length;
 
   const kursJahrgaenge = useMemo(
@@ -252,7 +277,7 @@ export function Schritt5Abgleich({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <Umschalter
               wert={kStufeFilter}
-              onWert={setKStufeFilter}
+              onWert={(neu) => aendereKonfliktFilter(neu, kStatusFilter)}
               optionen={[
                 ["alle", `Alle (${ws.konflikte.length})`],
                 ["blocker", `🔴 Blocker (${anzahlStufe("blocker")})`],
@@ -268,7 +293,7 @@ export function Schritt5Abgleich({
             <Auswahl
               label="Statusfilter offene Punkte"
               wert={kStatusFilter}
-              onWert={setKStatusFilter}
+              onWert={(neu) => aendereKonfliktFilter(kStufeFilter, neu)}
               optionen={[
                 ["offen_und_klaerung", "Offen & in Klärung"],
                 ["offen", "Nur offen"],
