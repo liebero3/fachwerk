@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NEBEN_DIALOG } from "@/lib/dialog";
 import type { Statusmeldung } from "./ui";
 
@@ -22,7 +22,10 @@ export function Rueckmeldung({
   msg: RueckmeldungText | null;
   onSchliessen: () => void;
 }) {
-  const [gehalten, setGehalten] = useState(false);
+  const [hover, setHover] = useState(false);
+  const [fokus, setFokus] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const gehalten = hover || fokus;
   const fehler = msg?.type === "err";
 
   useEffect(() => {
@@ -31,40 +34,53 @@ export function Rueckmeldung({
     return () => clearTimeout(timer);
   }, [msg, fehler, gehalten, onSchliessen]);
 
-  // Mit der Meldung verschwindet auch ihr Knopf und damit das Ereignis, das `gehalten` zurücksetzt.
+  // Verschwindet eine Meldung oder ihr fokussierter Knopf, feuert kein `onMouseLeave`/`onBlur` zuverlässig.
   useEffect(() => {
-    if (!msg) setGehalten(false);
+    if (!msg) {
+      setHover(false);
+      setFokus(false);
+      return;
+    }
+    if (!boxRef.current?.contains(document.activeElement)) setFokus(false);
   }, [msg]);
 
   const knopf = "shrink-0 rounded border border-current px-2 py-1 font-semibold hover:bg-white/60";
+  const kasten = msg && (
+    <div
+      className={`flex items-start gap-3 rounded-lg border px-4 py-3 shadow-lg ${
+        fehler ? "border-red-400 bg-red-50 text-red-950" : "border-emerald-400 bg-emerald-50 text-emerald-950"
+      }`}
+    >
+      <span className="min-w-0 flex-1 break-words">{msg.text}</span>
+      {msg.rueckgaengig && (
+        <button type="button" onClick={() => void msg.rueckgaengig?.()} className={`${knopf} text-xs`}>
+          Rückgängig
+        </button>
+      )}
+      <button type="button" onClick={onSchliessen} aria-label="Meldung schließen" className={`${knopf} text-xs`}>
+        ×
+      </button>
+    </div>
+  );
+
   return (
     <div
+      ref={boxRef}
       {...{ [NEBEN_DIALOG]: "" }}
-      role="status"
-      onMouseEnter={() => setGehalten(true)}
-      onMouseLeave={() => setGehalten(false)}
-      onFocus={() => setGehalten(true)}
-      onBlur={() => setGehalten(false)}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setFokus(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFokus(false);
+      }}
       className="no-print fixed bottom-20 left-4 right-4 z-50 text-sm sm:bottom-4 sm:right-auto sm:max-w-md"
     >
-      {msg && (
-        <div
-          role={fehler ? "alert" : undefined}
-          className={`flex items-start gap-3 rounded-lg border px-4 py-3 shadow-lg ${
-            fehler ? "border-red-400 bg-red-50 text-red-950" : "border-emerald-400 bg-emerald-50 text-emerald-950"
-          }`}
-        >
-          <span className="min-w-0 flex-1 break-words">{msg.text}</span>
-          {msg.rueckgaengig && (
-            <button type="button" onClick={() => void msg.rueckgaengig?.()} className={`${knopf} text-xs`}>
-              Rückgängig
-            </button>
-          )}
-          <button type="button" onClick={onSchliessen} aria-label="Meldung schließen" className={`${knopf} text-xs`}>
-            ×
-          </button>
-        </div>
-      )}
+      <div role="status" aria-live="polite" aria-atomic="true">
+        {msg && !fehler ? kasten : null}
+      </div>
+      <div role="alert" aria-live="assertive" aria-atomic="true">
+        {msg && fehler ? kasten : null}
+      </div>
     </div>
   );
 }

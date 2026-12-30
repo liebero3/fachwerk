@@ -659,13 +659,14 @@ export function LerngruppenSchublade({
                 </span>
                 {darfBearbeiten && (
                   <Knopf
+                    disabled={busy}
                     onClick={() =>
                       entscheide("doppelbesetzung_entfernen", { person_id: d.person_id }, {
                         fehler: "Doppelbesetzung konnte nicht entfernt werden.",
                         erfolg: "Doppelbesetzung entfernt.",
                       })
                     }
-                    className="text-red-700 hover:underline"
+                    className="text-red-700 hover:underline disabled:opacity-40"
                   >
                     Entfernen
                   </Knopf>

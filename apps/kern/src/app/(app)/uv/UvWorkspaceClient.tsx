@@ -126,7 +126,8 @@ export function UvWorkspaceClient({
       if (wert === null) params.delete(name);
       else params.set(name, wert);
     }
-    const ziel = `${window.location.pathname}?${params}`;
+    const qs = params.toString();
+    const ziel = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     if (neuerEintrag) window.history.pushState(null, "", ziel);
     else window.history.replaceState(null, "", ziel);
   }, []);
@@ -377,7 +378,12 @@ export function UvWorkspaceClient({
           <Schritt3Vorlagen onRuecklauf={(fach) => setzeAdresse({ fach, schritt: "4" }, true)} />
         )}
         {schritt === 4 && <Schritt4Ruecklaeufe />}
-        {schritt === 5 && <Schritt5Abgleich activeSicht={sicht} onChangeSicht={(neu) => setzeAdresse({ schritt: "5", sicht: neu }, true)} />}
+        {schritt === 5 && (
+          <Schritt5Abgleich
+            activeSicht={sicht}
+            onChangeSicht={(neu) => setzeAdresse({ schritt: "5", sicht: neu }, neu !== sicht)}
+          />
+        )}
         {schritt === 6 && <Schritt6AbschlussExport />}
 
         {/* Schublade der Lerngruppe (Ort jeder Entscheidung) */}
