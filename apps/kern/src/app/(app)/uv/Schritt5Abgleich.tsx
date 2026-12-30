@@ -343,7 +343,7 @@ export function Schritt5Abgleich({
               onChange={(e) => setEditKonflikt({ ...editKonflikt, notiz: e.target.value })}
               placeholder="Sachliche Kurzbegründung (z. B. Ausgleich im 2. HJ; wird nach Planjahr gelöscht)"
               aria-label="Notiz zum Punkt"
-              className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs sm:min-w-52"
+              className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs sm:flex-1 sm:min-w-52"
             />
             <Knopf
               disabled={istBusy(k.konflikt_key)}

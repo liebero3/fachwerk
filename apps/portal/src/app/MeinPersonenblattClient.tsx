@@ -192,15 +192,19 @@ export function MeinPersonenblattClient({
         fallback: "Demo-Anmeldung fehlgeschlagen.",
       });
       if (fehler) return fehler;
-      const meRes = await fetch("/api/me");
-      const meJson = (await meRes.json()) as { ok?: boolean; blatt?: MeinPersonenblattAnsicht; error?: string };
-      router.refresh();
-      if (!meRes.ok || !meJson.ok || !meJson.blatt) {
-        return { type: "err", text: meJson.error || "Personenblatt konnte nicht geladen werden." };
+      try {
+        const meRes = await fetch("/api/me");
+        const meJson = (await meRes.json()) as { ok?: boolean; blatt?: MeinPersonenblattAnsicht; error?: string };
+        if (!meRes.ok || !meJson.ok || !meJson.blatt) {
+          return { type: "err", text: meJson.error || "Personenblatt konnte nicht geladen werden." };
+        }
+        setBlatt(meJson.blatt);
+        router.refresh();
+        const { kuerzel, name } = meJson.blatt.person;
+        return { type: "ok", text: `Demo-Ansicht gewechselt zu ${kuerzel} (${name}).` };
+      } catch {
+        return { type: "err", text: "Demo-Ansicht konnte nicht geladen werden." };
       }
-      setBlatt(meJson.blatt);
-      const { kuerzel, name } = meJson.blatt.person;
-      return { type: "ok", text: `Demo-Ansicht gewechselt zu ${kuerzel} (${name}).` };
     });
   }
 

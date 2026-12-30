@@ -442,7 +442,7 @@ export default async function LagebildPage({
                     key={v.id}
                     className="flex flex-wrap items-center justify-between gap-2 rounded border border-blue-200 bg-blue-50/60 px-3 py-2 text-sm"
                   >
-                    <div className="min-w-0 flex-1 break-words">
+                    <div className="min-w-0 grow basis-48 break-words">
                       <span className="font-medium text-slate-900">{v.titel}</span>
                       <div className="text-xs text-slate-600">{ersetzeIsoDatenDe(mitKomma(v.detail))}</div>
                     </div>
