@@ -1564,6 +1564,248 @@ describe("@fachwerk/fach – Stufe 2b (Weg 2: Untis GPU002.txt)", () => {
     expect(erzeugeUntisGpu002Export(abzug, "2027/28-1").zeilen[0]!.lehrerKuerzel).toBe("HOF");
   });
 
+  it("zerlegt zwei teilüberlappende Solo-Doppelbesetzungen unter nurBesetzte und ohnePlatzhalter ohne Doppelzählung von wochenstundenKlasse oder studentenZahl", () => {
+    const abzugBase = basisAbzug();
+    const personenMitMey = [
+      ...abzugBase.personen,
+      {
+        person_id: "P_3",
+        kuerzel: "MEY",
+        name: "Meyer",
+        vorname: "Clara",
+        personalgruppe: "Lehrkraft",
+        dienstherr: "Land",
+        status: "Lebenszeit",
+        amt: "StR",
+        befristet_bis: null,
+        abgang_voraussichtlich: null,
+        abgang_art: null,
+        abgang_sicherheit: null,
+        ist_platzhalter: false,
+      },
+    ];
+    const lg = {
+      lerngruppe_id: "LG_SOLO_OVERLAP",
+      plan_id: "2027/28-1",
+      aufgabe_id: "A_D_S1",
+      jahrgang: "5",
+      bezeichnung: "5a",
+      klassen_kuerzel: "05A",
+      kursart: "Klassenverband",
+      wochenstunden_ch: 400,
+      schuelerzahl: 28,
+      gilt_in: "beide",
+      kooperation: "nein",
+      schiene: null,
+      vorgaenger_id: null,
+    };
+    const doppelZuteilungen = [
+      {
+        lerngruppe_id: "LG_SOLO_OVERLAP",
+        person_id: "P_2", // KLE Ganzjahr
+        ebene: EBENE_ENTSCHEIDUNG,
+        gilt_ab: "2027-08-01",
+        gilt_bis: "2028-07-31",
+        wochenstunden_ch: 200,
+        deputat_stunden_ch: 200,
+        doppelbesetzung: true,
+      },
+      {
+        lerngruppe_id: "LG_SOLO_OVERLAP",
+        person_id: "P_3", // MEY 1. HJ
+        ebene: EBENE_ENTSCHEIDUNG,
+        gilt_ab: "2027-08-01",
+        gilt_bis: "2028-01-31",
+        wochenstunden_ch: 200,
+        deputat_stunden_ch: 200,
+        doppelbesetzung: true,
+      },
+    ];
+
+    // Fall 1: unbesetzte Hauptstelle unter nurBesetzte: true
+    const resUnbesetzt = erzeugeUntisGpu002Export(
+      basisAbzug({ personen: personenMitMey, lerngruppen: [lg], zuteilungen: doppelZuteilungen }),
+      "2027/28-1",
+      { nurBesetzte: true },
+    );
+
+    // Fall 2: ausgeblendete Platzhalter-Hauptstelle unter ohnePlatzhalter: true
+    const resPlatzhalter = erzeugeUntisGpu002Export(
+      basisAbzug({
+        personen: personenMitMey,
+        lerngruppen: [lg],
+        zuteilungen: [
+          {
+            lerngruppe_id: "LG_SOLO_OVERLAP",
+            person_id: "P_NN",
+            ebene: EBENE_VORBELEGUNG,
+            gilt_ab: "2027-08-01",
+            gilt_bis: "2028-07-31",
+            wochenstunden_ch: 400,
+            deputat_stunden_ch: 400,
+            doppelbesetzung: false,
+          },
+          ...doppelZuteilungen,
+        ],
+      }),
+      "2027/28-1",
+      { ohnePlatzhalter: true },
+    );
+
+    for (const res of [resUnbesetzt, resPlatzhalter]) {
+      expect(res.zeilen).toHaveLength(3);
+      const hj1 = res.zeilen.filter((z) => z.datumVon === "20270801" && z.datumBis === "20280131");
+      const hj2 = res.zeilen.filter((z) => z.datumVon === "20280201" && z.datumBis === "20280731");
+
+      // 1. HJ: KLE + MEY teilen genau eine idUnterricht, wochenstundenKlasse & studentenZahl nur einmalig!
+      expect(hj1).toHaveLength(2);
+      expect(hj1[0]!.idUnterricht).toBe(hj1[1]!.idUnterricht);
+      expect(hj1[0]!.lehrerKuerzel).toBe("KLE");
+      expect(hj1[0]!.wochenstundenKlasse).toBe(2);
+      expect(hj1[0]!.studentenZahl).toBe(28);
+      expect(hj1[1]!.lehrerKuerzel).toBe("MEY");
+      expect(hj1[1]!.wochenstundenKlasse).toBe(0);
+      expect(hj1[1]!.studentenZahl).toBeNull();
+      expect(hj1.reduce((s, z) => s + z.wochenstundenKlasse, 0)).toBe(2);
+      expect(hj1.filter((z) => z.studentenZahl !== null)).toHaveLength(1);
+
+      // 2. HJ: nur KLE mit eigener idUnterricht, wochenstundenKlasse = 2 & studentenZahl = 28
+      expect(hj2).toHaveLength(1);
+      expect(hj2[0]!.idUnterricht).not.toBe(hj1[0]!.idUnterricht);
+      expect(hj2[0]!.lehrerKuerzel).toBe("KLE");
+      expect(hj2[0]!.wochenstundenKlasse).toBe(2);
+      expect(hj2[0]!.studentenZahl).toBe(28);
+    }
+  });
+
+  it("zerlegt zwei teilüberlappende Hauptbesetzungen mit zusätzlicher Doppelbesetzung in disjunkte Anker ohne Stunden-Verdoppelung", () => {
+    const abzugBase = basisAbzug();
+    const abzug = basisAbzug({
+      personen: [
+        ...abzugBase.personen,
+        {
+          person_id: "P_3",
+          kuerzel: "MEY",
+          name: "Meyer",
+          vorname: "Clara",
+          personalgruppe: "Lehrkraft",
+          dienstherr: "Land",
+          status: "Lebenszeit",
+          amt: "StR",
+          befristet_bis: null,
+          abgang_voraussichtlich: null,
+          abgang_art: null,
+          abgang_sicherheit: null,
+          ist_platzhalter: false,
+        },
+      ],
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_HAUPT_OVERLAP",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          klassen_kuerzel: "05A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 28,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_HAUPT_OVERLAP",
+          person_id: "P_1", // HOF Ganzjahr (Haupt)
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_HAUPT_OVERLAP",
+          person_id: "P_2", // KLE 1. HJ (Haupt)
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_HAUPT_OVERLAP",
+          person_id: "P_3", // MEY Aug–Apr (Doppel)
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-04-30",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: true,
+        },
+      ],
+    });
+
+    const res = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+    expect(res.zeilen).toHaveLength(5);
+
+    const hj1 = res.zeilen.filter((z) => z.datumVon === "20270801");
+    const hj2 = res.zeilen.filter((z) => z.datumVon === "20280201");
+
+    // 1. HJ: genau 1 idUnterricht für HOF (Primär), KLE (Folge) und MEY (Doppel — genau einmal!)
+    expect(hj1).toHaveLength(3);
+    expect(new Set(hj1.map((z) => z.idUnterricht)).size).toBe(1);
+    expect(hj1.reduce((s, z) => s + z.wochenstundenKlasse, 0)).toBe(4);
+    expect(hj1.filter((z) => z.studentenZahl !== null)).toHaveLength(1);
+    expect(hj1.find((z) => z.lehrerKuerzel === "HOF")).toMatchObject({
+      datumVon: "20270801",
+      datumBis: "20280131",
+      wochenstundenKlasse: 4,
+      studentenZahl: 28,
+      doppelbesetzung: false,
+    });
+    expect(hj1.find((z) => z.lehrerKuerzel === "KLE")).toMatchObject({
+      datumVon: "20270801",
+      datumBis: "20280131",
+      wochenstundenKlasse: 0,
+      studentenZahl: null,
+      doppelbesetzung: false,
+    });
+    const meyHj1 = hj1.filter((z) => z.lehrerKuerzel === "MEY");
+    expect(meyHj1).toHaveLength(1);
+    expect(meyHj1[0]).toMatchObject({
+      datumVon: "20270801",
+      datumBis: "20280131",
+      wochenstundenKlasse: 0,
+      wochenstundenLehrer: 2,
+      studentenZahl: null,
+      doppelbesetzung: true,
+    });
+
+    // 2. HJ: genau 1 eigene idUnterricht für HOF (Feb–Jul) + MEY (Feb–Apr, gekoppelt an denselben Anker)
+    expect(hj2).toHaveLength(2);
+    expect(new Set(hj2.map((z) => z.idUnterricht)).size).toBe(1);
+    expect(hj2[0]!.idUnterricht).not.toBe(hj1[0]!.idUnterricht);
+    expect(hj2.find((z) => z.lehrerKuerzel === "HOF")).toMatchObject({
+      datumVon: "20280201",
+      datumBis: "20280731",
+      wochenstundenKlasse: 4,
+      studentenZahl: 28,
+    });
+    expect(hj2.find((z) => z.lehrerKuerzel === "MEY")).toMatchObject({
+      datumVon: "20280201",
+      datumBis: "20280430",
+      wochenstundenKlasse: 0,
+      wochenstundenLehrer: 2,
+      studentenZahl: null,
+      doppelbesetzung: true,
+    });
+  });
+
   it("exportiert die volle Musterschule (78 Lehrkräfte) deterministisch, 46-spaltig und streng Klasse 1 ohne Geburts-/Kl.2-/Kl.3-Daten", () => {
     const conn = openFachwerkDb(":memory:");
     try {

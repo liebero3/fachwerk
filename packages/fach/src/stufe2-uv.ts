@@ -79,7 +79,7 @@ function klassenName(lg: LerngruppeRec): string {
   return (lg.klassen_kuerzel || (istKlassenverbandKursart(lg.kursart) ? lg.bezeichnung : "")).trim();
 }
 
-function istSek2Jahrgang(kanonisch: string): boolean {
+export function istSek2Jahrgang(kanonisch: string): boolean {
   return kanonisch === "EF" || kanonisch === "Q1" || kanonisch === "Q2";
 }
 
@@ -248,7 +248,7 @@ function sortKlassenNamen(a: string, b: string): number {
   return a.localeCompare(b, "de", { numeric: true });
 }
 
-function sortJahrgang(a: string, b: string): number {
+export function sortJahrgang(a: string, b: string): number {
   const order = (x: string) => {
     const k = kanonischerJahrgang(x);
     if (k === "EF") return 11;

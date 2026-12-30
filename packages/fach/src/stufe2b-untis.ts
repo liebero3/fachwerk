@@ -8,13 +8,15 @@
  * - Datenschutz streng Klasse 1: keine Geburtsdaten, keine Abgangsdaten, keine Wünsche (Kl. 2),
  *   keine Vereinbarungen (Kl. 3) und keine internen Freitext-Bemerkungen.
  */
-import type { Centihours } from "@fachwerk/schema";
+import { formatHours, type Centihours } from "@fachwerk/schema";
 import {
   berechneEffektiveZeitscheiben,
   ermittleJahrespaar,
   giltLerngruppeImPlan,
   holeJahrespaarLerngruppen,
   istKlassenverbandKursart,
+  istSek2Jahrgang,
+  sortJahrgang,
   standardZeitraumFuerLerngruppe,
 } from "./stufe2-uv.ts";
 import { anhaengen } from "./uv-helfer.ts";
@@ -135,28 +137,6 @@ function datumIsoZuUntis(iso: string): string {
   return iso.replace(/-/g, "");
 }
 
-function formatStundenDe(ch: Centihours): string {
-  const dezimal = (ch / 100).toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
-  return dezimal.replace(".", ",");
-}
-
-function sortJahrgang(a: string, b: string): number {
-  const rang = (x: string): number => {
-    const k = kanonischerJahrgang(x);
-    if (k === "EF") return 11;
-    if (k === "Q1") return 12;
-    if (k === "Q2") return 13;
-    const n = Number.parseInt(k, 10);
-    return Number.isNaN(n) ? 99 : n;
-  };
-  return rang(a) - rang(b) || a.localeCompare(b, "de", { numeric: true });
-}
-
-function istSek2Jahrgang(jahrgang: string): boolean {
-  const k = kanonischerJahrgang(jahrgang);
-  return k === "EF" || k === "Q1" || k === "Q2";
-}
-
 function bereinigeEinzeilig(wert: string): string {
   return wert.replace(/[\r\n\u2028\u2029]+/g, " ");
 }
@@ -234,6 +214,44 @@ function ermittleUnbesetzteLuecken(
     luecken.push({ gilt_ab: cursor, gilt_bis: zeitBis });
   }
   return luecken;
+}
+
+interface ZeitAbschnitt<T> {
+  gilt_ab: string;
+  gilt_bis: string;
+  eintraege: T[];
+}
+
+/**
+ * Zerlegt potenziell teilüberlappende Zeitscheiben an allen gemeinsamen Kalender-Grenzen
+ * (`gilt_ab` und `addDaysIso(gilt_bis, 1)`) in paarweise disjunkte, chronologisch sortierte Teilintervalle.
+ * So existiert für jeden Kalendertag höchstens ein Abschnitt (keine Doppelzählung von `wochenstundenKlasse`
+ * oder Mehrfachzuordnung von Doppelbesetzungen).
+ */
+function zerlegeInDisjunkteAbschnitte<T extends { gilt_ab: string; gilt_bis: string }>(
+  scheiben: readonly T[],
+): Array<ZeitAbschnitt<T>> {
+  const gueltig = scheiben.filter((s) => s.gilt_ab <= s.gilt_bis);
+  if (gueltig.length === 0) return [];
+
+  const punkteSet = new Set<string>();
+  for (const s of gueltig) {
+    punkteSet.add(s.gilt_ab);
+    punkteSet.add(addDaysIso(s.gilt_bis, 1));
+  }
+  const punkte = [...punkteSet].sort();
+
+  const abschnitte: Array<ZeitAbschnitt<T>> = [];
+  for (let i = 0; i < punkte.length - 1; i++) {
+    const ab = punkte[i]!;
+    const bis = addDaysIso(punkte[i + 1]!, -1);
+    if (ab > bis) continue;
+    const aktiv = gueltig.filter((s) => s.gilt_ab <= ab && s.gilt_bis >= bis);
+    if (aktiv.length > 0) {
+      abschnitte.push({ gilt_ab: ab, gilt_bis: bis, eintraege: aktiv });
+    }
+  }
+  return abschnitte;
 }
 
 /** Löst je `fach_id` die zugeordneten SVWS-Fachkürzel aus `fach_extern` (bevorzugt Quelle „SVWS“) auf. */
@@ -386,7 +404,9 @@ export function erzeugeUntisGpu002Export(
     if (!fach) continue;
 
     const istKlassenverband =
-      istKlassenverbandKursart(lg.kursart) && aufgabe.stufe !== "Sek II" && !istSek2Jahrgang(lg.jahrgang);
+      istKlassenverbandKursart(lg.kursart) &&
+      aufgabe.stufe !== "Sek II" &&
+      !istSek2Jahrgang(kanonischerJahrgang(lg.jahrgang));
 
     const klasseKuerzel = istKlassenverband
       ? (lg.klassen_kuerzel?.trim() || lg.bezeichnung.trim() || lg.jahrgang.trim())
@@ -456,10 +476,10 @@ export function erzeugeUntisGpu002Export(
   ) => {
     const teile: string[] = [];
     if (wsCh % 100 !== 0) {
-      teile.push(`Wochenstunden ${formatStundenDe(wsCh)} Std. → gerundet auf ${Math.round(wsCh / 100)} Std.`);
+      teile.push(`Wochenstunden ${formatHours(wsCh)} Std. → gerundet auf ${Math.round(wsCh / 100)} Std.`);
     }
     if (depCh !== null && depCh % 100 !== 0) {
-      teile.push(`Deputat ${formatStundenDe(depCh)} Std. → gerundet auf ${Math.round(depCh / 100)} Std.`);
+      teile.push(`Deputat ${formatHours(depCh)} Std. → gerundet auf ${Math.round(depCh / 100)} Std.`);
     }
     if (teile.length > 0) {
       warnungen.push({
@@ -487,24 +507,33 @@ export function erzeugeUntisGpu002Export(
 
     const hauptScheiben = berechneEffektiveZeitscheiben(allZ, lgZr.gilt_ab, lgZr.gilt_bis, false);
     const doppelScheiben = berechneEffektiveZeitscheiben(allZ, lgZr.gilt_ab, lgZr.gilt_bis, true);
+    // Unbesetzte Lücken vor dem Platzhalter-Filter ermitteln, damit ausgeblendete Platzhalter nicht als „unbesetzt“ erscheinen
     const luecken = ermittleUnbesetzteLuecken(hauptScheiben, lgZr.gilt_ab, lgZr.gilt_bis);
 
-    // Hauptbesetzungen nach Zeitabschnitt gruppieren (chronologisch)
-    const hauptNachZeitraum = new Map<string, { gilt_ab: string; gilt_bis: string; zuteilungen: ZuteilungRec[] }>();
+    const aktiveHauptScheiben: ZuteilungRec[] = [];
     for (const z of hauptScheiben) {
-      const key = `${z.gilt_ab}|${z.gilt_bis}`;
-      const gruppe = hauptNachZeitraum.get(key) ?? { gilt_ab: z.gilt_ab, gilt_bis: z.gilt_bis, zuteilungen: [] };
-      gruppe.zuteilungen.push(z);
-      hauptNachZeitraum.set(key, gruppe);
+      if (ohnePlatzhalter && personById.get(z.person_id)?.ist_platzhalter) {
+        ausgelassenPlatzhalter += 1;
+        continue;
+      }
+      aktiveHauptScheiben.push(z);
     }
 
-    // Chronologische Ereignisse (besetzte Hauptzeiträume + unbesetzte Lücken)
+    // Hauptbesetzungen an gemeinsamen Kalender-Grenzen in paarweise disjunkte Abschnitte zerlegen
+    const hauptAbschnitte = zerlegeInDisjunkteAbschnitte(aktiveHauptScheiben);
+
+    // Chronologische, paarweise disjunkte Ereignisse (besetzte Hauptabschnitte + unbesetzte Lücken)
     type BasisAbschnitt =
       | { art: "haupt"; gilt_ab: string; gilt_bis: string; zuteilungen: ZuteilungRec[] }
       | { art: "unbesetzt"; gilt_ab: string; gilt_bis: string };
 
     const basisAbschnitte: BasisAbschnitt[] = [
-      ...[...hauptNachZeitraum.values()].map((g) => ({ art: "haupt" as const, ...g })),
+      ...hauptAbschnitte.map((g) => ({
+        art: "haupt" as const,
+        gilt_ab: g.gilt_ab,
+        gilt_bis: g.gilt_bis,
+        zuteilungen: g.eintraege,
+      })),
       ...luecken.map((l) => ({ art: "unbesetzt" as const, ...l })),
     ].sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab) || a.gilt_bis.localeCompare(b.gilt_bis));
 
@@ -546,22 +575,11 @@ export function erzeugeUntisGpu002Export(
         continue;
       }
 
-      const sortierteZ = [...abschnitt.zuteilungen].sort((a, b) => {
+      const aktiveZ = [...abschnitt.zuteilungen].sort((a, b) => {
         const ka = personById.get(a.person_id)?.kuerzel ?? a.person_id;
         const kb = personById.get(b.person_id)?.kuerzel ?? b.person_id;
         return ka.localeCompare(kb, "de") || a.person_id.localeCompare(b.person_id, "de");
       });
-
-      const aktiveZ: ZuteilungRec[] = [];
-      for (const z of sortierteZ) {
-        const pers = personById.get(z.person_id);
-        if (pers?.ist_platzhalter && ohnePlatzhalter) {
-          ausgelassenPlatzhalter += 1;
-          continue;
-        }
-        aktiveZ.push(z);
-      }
-      if (aktiveZ.length === 0) continue;
 
       const idUnterricht = nextIdUnterricht++;
       const gruppenZeilen: UntisGpu002Zeile[] = [];
@@ -583,8 +601,8 @@ export function erzeugeUntisGpu002Export(
           lehrerKuerzel,
           fachKuerzel: item.fachKuerzel,
           studentenZahl: istFolgeZeile ? null : item.schuelerzahl,
-          datumVon: datumIsoZuUntis(z.gilt_ab),
-          datumBis: datumIsoZuUntis(z.gilt_bis),
+          datumVon: datumIsoZuUntis(abschnitt.gilt_ab),
+          datumBis: datumIsoZuUntis(abschnitt.gilt_bis),
           text: item.text,
           beschreibung: item.beschreibung,
           lerngruppe_id: lg.lerngruppe_id,
@@ -596,7 +614,7 @@ export function erzeugeUntisGpu002Export(
             typ: "platzhalter",
             lerngruppe_id: lg.lerngruppe_id,
             bezeichnung: item.warnBezeichnung,
-            hinweis: `Platzhalter-Lehrkraft „${lehrerKuerzel}“ im Zeitraum ${z.gilt_ab} bis ${z.gilt_bis} zugeteilt.`,
+            hinweis: `Platzhalter-Lehrkraft „${lehrerKuerzel}“ im Zeitraum ${abschnitt.gilt_ab} bis ${abschnitt.gilt_bis} zugeteilt.`,
           });
         }
         pruefeGebrocheneStunden(lg, item.warnBezeichnung, wsCh, depCh, `Besetzung ${lehrerKuerzel}`);
@@ -610,8 +628,9 @@ export function erzeugeUntisGpu002Export(
       });
     }
 
-    // Doppelbesetzungen an passende Haupt-Anker (gleiche idUnterricht, wochenstundenKlasse = 0) hängen;
-    // nicht von einem Anker abgedeckte Restzeiträume (z. B. unter nurBesetzte / ohnePlatzhalter) konsistent als eigene Zeilen führen.
+    // Doppelbesetzungen an die paarweise disjunkten Haupt-Anker (gleiche idUnterricht, wochenstundenKlasse = 0) hängen;
+    // nicht von einem Anker abgedeckte Restzeiträume (z. B. unter nurBesetzte / ohnePlatzhalter) ebenfalls in
+    // paarweise disjunkte Abschnitte zerlegen und konsistent als eigene Zeilen führen.
     const sortierteDoppel = [...doppelScheiben].sort((a, b) => {
       const ka = personById.get(a.person_id)?.kuerzel ?? a.person_id;
       const kb = personById.get(b.person_id)?.kuerzel ?? b.person_id;
@@ -623,7 +642,41 @@ export function erzeugeUntisGpu002Export(
       );
     });
 
-    const soloDoppelGruppen = new Map<string, AnkerGruppe>();
+    interface SoloDoppelEintrag {
+      gilt_ab: string;
+      gilt_bis: string;
+      personId: string;
+      lehrerKuerzel: string;
+      wsGanz: number;
+      depGanz: number;
+    }
+
+    const baueDoppelZeile = (
+      idUnterricht: number,
+      ab: string,
+      bis: string,
+      lehrerKuerzel: string,
+      wsGanz: number,
+      depGanz: number,
+      alsPrimaerZeile: boolean,
+    ): UntisGpu002Zeile => ({
+      idUnterricht,
+      wochenstunden: wsGanz,
+      wochenstundenKlasse: alsPrimaerZeile ? wsGanz : 0,
+      wochenstundenLehrer: depGanz,
+      klasseKuerzel: item.klasseKuerzel,
+      lehrerKuerzel,
+      fachKuerzel: item.fachKuerzel,
+      studentenZahl: alsPrimaerZeile ? item.schuelerzahl : null,
+      datumVon: datumIsoZuUntis(ab),
+      datumBis: datumIsoZuUntis(bis),
+      text: item.text,
+      beschreibung: item.beschreibung,
+      lerngruppe_id: lg.lerngruppe_id,
+      doppelbesetzung: true,
+    });
+
+    const soloDoppelEintraege: SoloDoppelEintrag[] = [];
 
     for (const d of sortierteDoppel) {
       const pers = personById.get(d.person_id);
@@ -637,56 +690,25 @@ export function erzeugeUntisGpu002Export(
       const wsGanz = Math.round(wsCh / 100);
       const depGanz = Math.round(depCh / 100);
 
-      const baueDoppelZeile = (
-        idUnterricht: number,
-        ab: string,
-        bis: string,
-        alsPrimaerZeile: boolean,
-      ): UntisGpu002Zeile => ({
-        idUnterricht,
-        wochenstunden: wsGanz,
-        wochenstundenKlasse: alsPrimaerZeile ? wsGanz : 0,
-        wochenstundenLehrer: depGanz,
-        klasseKuerzel: item.klasseKuerzel,
-        lehrerKuerzel,
-        fachKuerzel: item.fachKuerzel,
-        studentenZahl: alsPrimaerZeile ? item.schuelerzahl : null,
-        datumVon: datumIsoZuUntis(ab),
-        datumBis: datumIsoZuUntis(bis),
-        text: item.text,
-        beschreibung: item.beschreibung,
-        lerngruppe_id: lg.lerngruppe_id,
-        doppelbesetzung: true,
-      });
-
-      const exakterAnker = ankerGruppen.find((a) => a.gilt_ab === d.gilt_ab && a.gilt_bis === d.gilt_bis);
-      if (exakterAnker) {
-        exakterAnker.zeilen.push(baueDoppelZeile(exakterAnker.idUnterricht, d.gilt_ab, d.gilt_bis, false));
-      } else {
-        const ueberlappend = ankerGruppen.filter((a) => a.gilt_ab <= d.gilt_bis && a.gilt_bis >= d.gilt_ab);
-        for (const anker of ueberlappend) {
-          const ab = d.gilt_ab > anker.gilt_ab ? d.gilt_ab : anker.gilt_ab;
-          const bis = d.gilt_bis < anker.gilt_bis ? d.gilt_bis : anker.gilt_bis;
-          if (ab <= bis) {
-            anker.zeilen.push(baueDoppelZeile(anker.idUnterricht, ab, bis, false));
-          }
+      // Da alle ankerGruppen paarweise disjunkt sind, trifft jeder Kalendertag von d höchstens einen Anker
+      const ueberlappend = ankerGruppen.filter((a) => a.gilt_ab <= d.gilt_bis && a.gilt_bis >= d.gilt_ab);
+      for (const anker of ueberlappend) {
+        const ab = d.gilt_ab > anker.gilt_ab ? d.gilt_ab : anker.gilt_ab;
+        const bis = d.gilt_bis < anker.gilt_bis ? d.gilt_bis : anker.gilt_bis;
+        if (ab <= bis) {
+          anker.zeilen.push(baueDoppelZeile(anker.idUnterricht, ab, bis, lehrerKuerzel, wsGanz, depGanz, false));
         }
-        const restLuecken = ermittleUnbesetzteLuecken(ueberlappend, d.gilt_ab, d.gilt_bis);
-        for (const rest of restLuecken) {
-          const key = `${rest.gilt_ab}|${rest.gilt_bis}`;
-          let solo = soloDoppelGruppen.get(key);
-          if (!solo) {
-            solo = {
-              idUnterricht: nextIdUnterricht++,
-              gilt_ab: rest.gilt_ab,
-              gilt_bis: rest.gilt_bis,
-              zeilen: [],
-            };
-            soloDoppelGruppen.set(key, solo);
-          }
-          const istPrimaerZeile = solo.zeilen.length === 0;
-          solo.zeilen.push(baueDoppelZeile(solo.idUnterricht, rest.gilt_ab, rest.gilt_bis, istPrimaerZeile));
-        }
+      }
+      const restLuecken = ermittleUnbesetzteLuecken(ueberlappend, d.gilt_ab, d.gilt_bis);
+      for (const rest of restLuecken) {
+        soloDoppelEintraege.push({
+          gilt_ab: rest.gilt_ab,
+          gilt_bis: rest.gilt_bis,
+          personId: d.person_id,
+          lehrerKuerzel,
+          wsGanz,
+          depGanz,
+        });
       }
 
       if (pers?.ist_platzhalter) {
@@ -700,10 +722,28 @@ export function erzeugeUntisGpu002Export(
       pruefeGebrocheneStunden(lg, item.warnBezeichnung, wsCh, depCh, `Doppelbesetzung ${lehrerKuerzel}`);
     }
 
-    const lgZeilen = [
-      ...ankerGruppen.flatMap((g) => g.zeilen),
-      ...[...soloDoppelGruppen.values()].flatMap((g) => g.zeilen),
-    ];
+    const soloDoppelZeilen: UntisGpu002Zeile[] = [];
+    for (const abschnitt of zerlegeInDisjunkteAbschnitte(soloDoppelEintraege)) {
+      const sortierteSolo = [...abschnitt.eintraege].sort(
+        (a, b) => a.lehrerKuerzel.localeCompare(b.lehrerKuerzel, "de") || a.personId.localeCompare(b.personId, "de"),
+      );
+      const idUnterricht = nextIdUnterricht++;
+      sortierteSolo.forEach((e, idx) => {
+        soloDoppelZeilen.push(
+          baueDoppelZeile(
+            idUnterricht,
+            abschnitt.gilt_ab,
+            abschnitt.gilt_bis,
+            e.lehrerKuerzel,
+            e.wsGanz,
+            e.depGanz,
+            idx === 0,
+          ),
+        );
+      });
+    }
+
+    const lgZeilen = [...ankerGruppen.flatMap((g) => g.zeilen), ...soloDoppelZeilen];
     if (lgZeilen.length > 0) {
       exportierteLgIds.add(lg.lerngruppe_id);
       if (item.fachWarnung) warnungen.push(item.fachWarnung);
