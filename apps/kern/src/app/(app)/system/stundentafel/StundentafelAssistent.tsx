@@ -45,8 +45,9 @@ export function StundentafelAssistent({
       uebernehmen: true,
     })),
   );
-  const [gespeichert, setGespeichert] = useState(rows);
-  useUngespeichert(rows !== gespeichert);
+  const aktuellerStand = JSON.stringify({ rows, gueltigAb });
+  const [gespeichert, setGespeichert] = useState(aktuellerStand);
+  useUngespeichert(aktuellerStand !== gespeichert);
 
   const visibleRows = nurUneinheitlich ? rows.filter((r) => r.uneinheitlich) : rows;
   const uneinheitlichCount = rows.filter((r) => r.uneinheitlich).length;
@@ -95,7 +96,7 @@ export function StundentafelAssistent({
             ? ` und ${data.bedarfe_aktualisiert} veränderte Sek-I-Fachbedarfe (inkl. Partner-HJ) neu berechnet.`
             : " (bestehende Sollbedarfe blieben unverändert)."),
         danach: () => {
-          setGespeichert(rows);
+          setGespeichert(aktuellerStand);
           router.refresh();
         },
       },

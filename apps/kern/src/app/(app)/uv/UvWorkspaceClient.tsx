@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { UvWorkspaceDaten } from "@fachwerk/fach";
 import { Rueckmeldung } from "@/components/Rueckmeldung";
-import { useUngespeichert } from "@/lib/ungespeichert";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { Schritt1Ausgangslage } from "./Schritt1Ausgangslage";
 import { Schritt2Vorbelegung } from "./Schritt2Vorbelegung";
 import { Schritt3Vorlagen, Schritt4Ruecklaeufe } from "./Schritt3Und4Vorlagen";
@@ -126,7 +126,8 @@ export function UvWorkspaceClient({
       if (wert === null) params.delete(name);
       else params.set(name, wert);
     }
-    const ziel = `${window.location.pathname}?${params}`;
+    const qs = params.toString();
+    const ziel = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     if (neuerEintrag) window.history.pushState(null, "", ziel);
     else window.history.replaceState(null, "", ziel);
   }, []);
@@ -144,24 +145,57 @@ export function UvWorkspaceClient({
 
   const [entwuerfe, setEntwuerfe] = useState<UvEntwuerfe>({ raster: {}, kuerzel: {} });
   useUngespeichert(Object.values(entwuerfe).some((art) => Object.keys(art).length > 0));
+  const schubladeUngespeichertRef = useRef(false);
+  const setzeSchubladeUngespeichert = useCallback((wert: boolean) => {
+    schubladeUngespeichertRef.current = wert;
+  }, []);
+  const setzeEntwuerfe = useCallback(
+    <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null> | null) =>
+      setEntwuerfe((alt) => ({
+        ...alt,
+        [art]:
+          teil === null
+            ? {}
+            : Object.fromEntries(Object.entries({ ...alt[art], ...teil }).filter(([, wert]) => wert !== null)),
+      })),
+    [],
+  );
 
   // Aktionsleiste: Rückmeldung, Sicherungspunkt, Variante anlegen, neues Planungsjahr
-  const [msg, setMsg] = useState<Parameters<Melde>[0] | null>(null);
+  const [msg, setMsg] = useState<Parameters<Melde>[0]>(null);
   const schliesseMeldung = useCallback(() => setMsg(null), []);
-  const { busy: busyGlobal, sende } = useAktion(setMsg);
+  const aktion = useAktion(setMsg);
+  const { busy: busyGlobal, istBusyJetzt, sende } = aktion;
   const [offen, setOffen] = useState({ sicherung: false, variante: false, jahr: false });
   const klappe = (art: keyof typeof offen) => setOffen((alt) => ({ ...alt, [art]: !alt[art] }));
 
   const kannSchreiben = ws.ist_planung && !ws.ist_variante;
   const planId = ws.plan.plan_id;
+  const hatRueckgaengig = ws.hat_rueckgaengig;
 
-  async function handleUndo() {
-    if (!kannSchreiben || !ws.hat_rueckgaengig || busyGlobal) return;
-    await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
+  const handleUndo = useCallback(async () => {
+    if (!kannSchreiben || !hatRueckgaengig || istBusyJetzt()) return;
+    const hatKuerzelEntwuerfe = Object.keys(entwuerfe.kuerzel).length > 0;
+    const hatSchubladeEntwurf = schubladeUngespeichertRef.current;
+    if ((hatKuerzelEntwuerfe || hatSchubladeEntwurf) && !darfVerwerfen(true)) return;
+    const ok = await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
       fehler: "Rückgängig fehlgeschlagen.",
       erfolg: "Letzte Änderung zurückgenommen.",
     });
-  }
+    if (ok && hatKuerzelEntwuerfe) setzeEntwuerfe("kuerzel", null);
+  }, [kannSchreiben, hatRueckgaengig, istBusyJetzt, entwuerfe.kuerzel, sende, planId, setzeEntwuerfe]);
+
+  const rueckmeldung = useMemo(
+    () =>
+      msg
+        ? {
+            ...msg,
+            rueckgaengig:
+              msg.umkehrbar && kannSchreiben && hatRueckgaengig && !busyGlobal ? handleUndo : undefined,
+          }
+        : null,
+    [msg, kannSchreiben, hatRueckgaengig, busyGlobal, handleUndo],
+  );
 
   // Globales Strg+Z für die letzte UV-Handlung (nur außerhalb von Textfeldern)
   useEffect(() => {
@@ -169,7 +203,7 @@ export function UvWorkspaceClient({
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
-        if (kannSchreiben && ws.hat_rueckgaengig) {
+        if (kannSchreiben && hatRueckgaengig) {
           e.preventDefault();
           void handleUndo();
         }
@@ -177,7 +211,7 @@ export function UvWorkspaceClient({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [kannSchreiben, hatRueckgaengig, handleUndo]);
 
   /** Aktionen der drei Kurzformulare; `true` leert die Eingabe und klappt das Formular zu. */
   const anlegen = {
@@ -191,6 +225,7 @@ export function UvWorkspaceClient({
       return daten !== null;
     },
     async variante(bezeichnung: string) {
+      if (!darfVerwerfen()) return false;
       const daten = await sende<{ variante_plan_id: string }>(
         "/api/varianten",
         { basis_plan_id: planId, bezeichnung },
@@ -204,6 +239,7 @@ export function UvWorkspaceClient({
       return true;
     },
     async jahr(zielSchuljahr: string) {
+      if (!darfVerwerfen()) return false;
       const daten = await sende<{ plan_hj1_id: string }>(
         "/api/uv",
         { aktion: "planungsjahr_anlegen", quell_plan_id: planId, ziel_schuljahr: zielSchuljahr },
@@ -230,12 +266,10 @@ export function UvWorkspaceClient({
     oeffnePerson: (personId: string) => oeffne({ personId }),
     oeffneLerngruppe: (lgId: string) => oeffne({ lgId }),
     melde: setMsg,
+    aktion,
     entwuerfe,
-    setzeEntwuerfe: <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null>) =>
-      setEntwuerfe((alt) => ({
-        ...alt,
-        [art]: Object.fromEntries(Object.entries({ ...alt[art], ...teil }).filter(([, wert]) => wert !== null)),
-      })),
+    setzeEntwuerfe,
+    setzeSchubladeUngespeichert,
   };
 
   return (
@@ -330,10 +364,7 @@ export function UvWorkspaceClient({
         />
       ))}
 
-      <Rueckmeldung
-        msg={msg && { ...msg, rueckgaengig: msg.umkehrbar && ws.hat_rueckgaengig ? handleUndo : undefined }}
-        onSchliessen={schliesseMeldung}
-      />
+      <Rueckmeldung msg={rueckmeldung} onSchliessen={schliesseMeldung} />
 
       {/* 6-Schritte-Stepper (jederzeit frei anspringbar!) */}
       <nav aria-label="Unterrichtsverteilung 6 Schritte" className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
@@ -367,7 +398,12 @@ export function UvWorkspaceClient({
           <Schritt3Vorlagen onRuecklauf={(fach) => setzeAdresse({ fach, schritt: "4" }, true)} />
         )}
         {schritt === 4 && <Schritt4Ruecklaeufe />}
-        {schritt === 5 && <Schritt5Abgleich activeSicht={sicht} onChangeSicht={(neu) => setzeAdresse({ schritt: "5", sicht: neu }, true)} />}
+        {schritt === 5 && (
+          <Schritt5Abgleich
+            activeSicht={sicht}
+            onChangeSicht={(neu) => setzeAdresse({ schritt: "5", sicht: neu }, neu !== sicht)}
+          />
+        )}
         {schritt === 6 && <Schritt6AbschlussExport />}
 
         {/* Schublade der Lerngruppe (Ort jeder Entscheidung) */}
