@@ -7,9 +7,7 @@ import {
   istGueltigesIsoDatum,
   ladePlanAbzugAusDb,
 } from "@fachwerk/fach";
-import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
-import { requireSchulleitungApi } from "@/lib/session";
+import { ersteMeldung, schreibRoute } from "@/lib/api-route";
 
 export const dynamic = "force-dynamic";
 
@@ -43,51 +41,29 @@ const schema = z.discriminatedUnion("aktion", [
 ]);
 
 /** Ausfall durchrechnen (nur lesend) und eine ausgewählte Möglichkeit als Variante anlegen. */
-export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  const bodyRes = await readLimitedBody(req, 64 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiges JSON." }, { status: 400 });
-  }
-
-  const parsed = schema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message || "Ungültige Eingaben." },
-      { status: 400 },
-    );
-  }
-  const eingabe = parsed.data;
-
-  try {
-    const conn = getKernConnection();
-    if (eingabe.aktion === "berechnen") {
-      return NextResponse.json({ ok: true, ergebnis: berechneAusfall(ladePlanAbzugAusDb(conn.db), eingabe) });
+export const POST = schreibRoute(
+  {
+    maxBytes: 64 * 1024,
+    jsonFehler: "Ungültiges JSON.",
+    schema,
+    schemaFehler: ersteMeldung("Ungültige Eingaben."),
+    fehler: "Der Ausfall konnte nicht durchgerechnet werden.",
+  },
+  ({ conn, data, benutzer }) => {
+    if (data.aktion === "berechnen") {
+      return { ergebnis: berechneAusfall(ladePlanAbzugAusDb(conn.db), data) };
     }
-    if (eingabe.aktion === "folgen") {
-      const folgen = berechneAusfallFolgen(ladePlanAbzugAusDb(conn.db), eingabe, eingabe.auswahl);
-      return NextResponse.json({ ok: true, folgen });
+    if (data.aktion === "folgen") {
+      return { folgen: berechneAusfallFolgen(ladePlanAbzugAusDb(conn.db), data, data.auswahl) };
     }
     const res = erstelleDeltaVarianteMitAenderungen(conn, {
-      basis_plan_id: eingabe.plan_id,
-      bezeichnung: eingabe.bezeichnung,
-      benutzer_kennung: authCheck.session.user.email || authCheck.session.user.name,
-      erwartete_basis_version: eingabe.plan_version,
+      basis_plan_id: data.plan_id,
+      bezeichnung: data.bezeichnung,
+      benutzer_kennung: benutzer,
+      erwartete_basis_version: data.plan_version,
       // Die Auswahl aus dem Browser wird hier noch einmal vollständig gegen den Bestand geprüft.
-      ermittleAenderungen: (abzug) => berechneAusfallFolgen(abzug, eingabe, eingabe.auswahl).aenderungen,
+      ermittleAenderungen: (abzug) => berechneAusfallFolgen(abzug, data, data.auswahl).aenderungen,
     });
     return NextResponse.json({ ok: true, ...res }, { status: 201 });
-  } catch (err) {
-    return fachErrorResponse(err, "Der Ausfall konnte nicht durchgerechnet werden.");
-  }
-}
+  },
+);

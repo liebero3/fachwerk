@@ -17,6 +17,7 @@ import {
   sortiereAusfallMoeglichkeiten,
   uebernehmeDeltaVariante,
   vergleicheVarianteMitHauptplan,
+  wendeAusfallAenderungenAn,
   type AusfallErgebnis,
   type AusfallMoeglichkeit,
   type AusfallParams,
@@ -193,7 +194,7 @@ function durchprobieren(personen: MiniPerson[], lgs: MiniLg[], toleranz = 100) {
     const soll = (id: string) => personen.find((p) => p.id === id)!.soll;
     for (const z of zuege) {
       for (const s of [0, 1]) {
-        if (nach.get(z.nach)![s]! > soll(z.nach) + toleranz) return;
+        if (nach.get(z.nach)![s]! > Math.max(soll(z.nach) + toleranz, vorher.get(z.nach)![s]!)) return;
         const h = z.l.halter;
         if (h !== "A" && last(z.l)[s]! > 0) {
           if (nach.get(h)![s]! < Math.min(soll(h) - toleranz, vorher.get(h)![s]!)) return;
@@ -201,7 +202,12 @@ function durchprobieren(personen: MiniPerson[], lgs: MiniLg[], toleranz = 100) {
       }
       if (
         z.l.halter !== "A" &&
-        ![0, 1].some((s) => last(z.l)[s]! > 0 && nach.get(z.l.halter)![s]! + last(z.l)[s]! > soll(z.l.halter) + toleranz)
+        ![0, 1].some(
+          (s) =>
+            last(z.l)[s]! > 0 &&
+            nach.get(z.l.halter)![s]! + last(z.l)[s]! >
+              Math.max(soll(z.l.halter) + toleranz, vorher.get(z.l.halter)![s]!),
+        )
       ) {
         return;
       }
@@ -390,7 +396,9 @@ describe("Ausfall durchrechnen: Regeln an der Musterschule", () => {
           }
           for (const p of f.personen) {
             if (p.faellt_aus) continue;
-            expect(p.saldo_nachher_ch[0]!).toBeLessThanOrEqual(obergrenze === "toleranz" ? 100 : 300);
+            expect(p.saldo_nachher_ch[0]!).toBeLessThanOrEqual(
+              Math.max(obergrenze === "toleranz" ? 100 : 300, p.saldo_vorher_ch[0]!),
+            );
             const uv = f.halbjahre[0]!.uv_salden.find((u) => u.person_id === p.person_id)!;
             expect(uv.nachher_ch).toBe(p.saldo_nachher_ch[0]);
             expect(uv.durchschnitt_ch).toBe(p.saldo_nachher_ch[0]);
@@ -833,5 +841,697 @@ describe("Ausfall durchrechnen: Variante anlegen und übernehmen", () => {
         ermittleAenderungen: () => aenderungen,
       }),
     ).toThrow(/Planung/);
+  });
+
+  it("Befund H1 (1): verdeckter Fachschaftsvorschlag von abwesender 2.-HJ-Lehrkraft P_007 auf LG_0620 rückt nicht nach, parallele Doppelbesetzung bleibt erhalten", () => {
+    const basis = ladePlanAbzugAusDb(musterDb(false).db);
+    // P_001 führt LG_0620 im 1. HJ als SL-Entscheidung; darunter liegt ein verdeckter Vorschlag der im 1. HJ
+    // abwesenden P_007 (die LG_0620 regulär erst im 2. HJ führt). Außerdem hat P_055 im 1. HJ sowohl eine
+    // wirksame Doppelbesetzung als auch einen verdeckten Hauptbesetzungs-Vorschlag auf LG_0620.
+    const abzug: PlanAbzug = {
+      ...basis,
+      kapazitaeten: basis.kapazitaeten.map((k) =>
+        k.person_id === "P_007" && k.plan_id === "2027/28-1" ? { ...k, abwesenheit_ch: k.umfang_ch } : k,
+      ),
+      zuteilungen: [
+        ...basis.zuteilungen.map((z) =>
+          z.lerngruppe_id === "LG_0620" && z.person_id === "P_001"
+            ? { ...z, ebene: "Entscheidung der Schulleitung" }
+            : z,
+        ),
+        {
+          lerngruppe_id: "LG_0620",
+          person_id: "P_007",
+          ebene: "Vorschlag der Fachschaft",
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_0620",
+          person_id: "P_055",
+          ebene: "Entscheidung der Schulleitung",
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: true,
+        },
+        {
+          lerngruppe_id: "LG_0620",
+          person_id: "P_055",
+          ebene: "Vorschlag der Fachschaft",
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+      ],
+    };
+
+    const params: AusfallParams = {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-07-31",
+    };
+    // Nur eine andere Lerngruppe von P_001 vergeben, sodass LG_0620 im 1. HJ offen bleibt.
+    const folgen = berechneAusfallFolgen(abzug, params, [{ lerngruppe_id: "LG_0616", person_id: "P_002" }]);
+    expect(folgen.offene.map((o) => o.lerngruppe_id)).toContain("LG_0620");
+    expect(
+      folgen.aenderungen.some(
+        (a) =>
+          a.aktion === "delete" &&
+          a.lerngruppe_id === "LG_0620" &&
+          a.person_id === "P_007" &&
+          a.gilt_ab === "2027-08-01" &&
+          a.gilt_bis === "2028-01-31" &&
+          a.doppelbesetzung === false,
+      ),
+    ).toBe(true);
+    expect(
+      folgen.aenderungen.some(
+        (a) =>
+          a.aktion === "delete" &&
+          a.lerngruppe_id === "LG_0620" &&
+          a.person_id === "P_055" &&
+          a.doppelbesetzung === false,
+      ),
+    ).toBe(true);
+
+    const nachher = wendeAusfallAenderungenAn(abzug, folgen.aenderungen);
+    const hj1 = ermittleWirksameZuteilungen(abzug, "2027/28-1", nachher).filter(
+      (w) => w.lerngruppe.lerngruppe_id === "LG_0620",
+    );
+    // Keine Hauptbesetzung im 1. HJ (weder P_007 noch P_055 rücken nach), parallele Doppelbesetzung P_055 bleibt!
+    expect(hj1.filter((w) => !w.zuteilung.doppelbesetzung)).toEqual([]);
+    expect(hj1.filter((w) => w.zuteilung.doppelbesetzung).map((w) => w.zuteilung.person_id)).toEqual(["P_055"]);
+    // Im 2. HJ bleibt P_007 unverändert wirksame Hauptbesetzung auf LG_0620.
+    const hj2 = ermittleWirksameZuteilungen(abzug, "2027/28-2", nachher).filter(
+      (w) => w.lerngruppe.lerngruppe_id === "LG_0620" && !w.zuteilung.doppelbesetzung,
+    );
+    expect(hj2.map((w) => w.zuteilung.person_id)).toEqual(["P_007"]);
+    // Kein PERSON_ABWESEND-Konflikt durch ein nachgerücktes P_007 im 1. HJ.
+    expect(
+      folgen.halbjahre[0]!.neue_konflikte.some((k) => k.code === "PERSON_ABWESEND" && k.person_id === "P_007"),
+    ).toBe(false);
+  });
+
+  it("Befund H1 (2): P_007 wird bei ganzjährigem Ausfall von P_001 für LG_0620 im 1. HJ nicht fälschlich ausgeschlossen", () => {
+    const abzug = ladePlanAbzugAusDb(musterDb(false).db);
+    const params: AusfallParams = {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-07-31",
+    };
+    const r = berechneAusfall(abzug, params);
+    const lg0620 = r.lerngruppen.find((l) => l.lerngruppe_id === "LG_0620")!;
+    expect(lg0620.ausgeschlossen.find((a) => a.person_id === "P_007")).toBeUndefined();
+    expect(lg0620.direkt.some((k) => k.person_id === "P_007")).toBe(true);
+
+    // Auch in berechneAusfallFolgen darf P_007 LG_0620 für das 1. HJ übernehmen.
+    const f = berechneAusfallFolgen(abzug, params, [{ lerngruppe_id: "LG_0620", person_id: "P_007" }]);
+    expect(f.moeglichkeit.wechsel[0]).toMatchObject({ lerngruppe_id: "LG_0620", nach_person_id: "P_007" });
+
+    // Gegenprobe: Wer im selben Zeitabschnitt bereits Doppelbesetzung ist (P_060 auf LG_0053), bleibt ausgeschlossen.
+    const abzug26 = ladePlanAbzugAusDb(musterDb(true).db);
+    const r55 = berechneAusfall(abzug26, {
+      plan_id: "2026/27-1",
+      person_id: "P_055",
+      gilt_ab: "2026-08-01",
+      gilt_bis: "2027-01-31",
+      max_schritte: 20_000,
+    });
+    const lg0053 = r55.lerngruppen.find((l) => l.lerngruppe_id === "LG_0053")!;
+    expect(lg0053.ausgeschlossen.find((a) => a.person_id === "P_060")).toMatchObject({
+      grund: "bereits in dieser Lerngruppe eingesetzt",
+    });
+  });
+
+  it("Befund M1: Doppelbesetzung der ausfallenden Person (P_060 / LG_0053) wird aus Änderungen, Saldo, Umbesetzungsliste und Variante entfernt", () => {
+    const params: AusfallParams = {
+      plan_id: "2026/27-1",
+      person_id: "P_060",
+      gilt_ab: "2026-08-01",
+      gilt_bis: "2027-01-31",
+      max_schritte: 40_000,
+    };
+    const { r, folgen, vergleich, nachher } = uebernimm(true, params, (erg) => erg.moeglichkeiten[0]!);
+    expect(r.hinweise.some((h) => h.includes("Doppelbesetzung") && h.includes("5a"))).toBe(true);
+    expect(
+      folgen.aenderungen.some(
+        (a) =>
+          a.aktion === "delete" &&
+          a.lerngruppe_id === "LG_0053" &&
+          a.person_id === "P_060" &&
+          a.doppelbesetzung === true &&
+          a.deputat_stunden_ch === 200,
+      ),
+    ).toBe(true);
+    expect(folgen.entfallende_doppelbesetzungen).toEqual([
+      {
+        lerngruppe_id: "LG_0053",
+        fach_kuerzel: "M",
+        klasse: "5a",
+        bezeichnung: "5a",
+        stunden_ch: 200,
+        gilt_ab: "2026-08-01",
+        gilt_bis: "2027-01-31",
+      },
+    ]);
+
+    const p60 = folgen.personen.find((p) => p.person_id === "P_060")!;
+    const p60Uv = folgen.halbjahre[0]!.uv_salden.find((u) => u.person_id === "P_060")!;
+    // P_060 hatte 25,5 Std. Soll und 25,0 Std. Ist (23 Haupt + 2 Doppel); nach vollständigem Wegfall bleibt 0 Ist → -25,5 Std.
+    expect(p60.saldo_vorher_ch).toEqual([-50]);
+    expect(p60.saldo_nachher_ch).toEqual([-2550]);
+    expect(p60Uv.nachher_ch).toBe(-2550);
+    expect(p60Uv.durchschnitt_ch).toBe(-2550);
+
+    // Nach Übernahme der Variante: P_060 hat keine Doppelbesetzung mehr auf LG_0053, Hauptbesetzung P_055 bleibt.
+    expect(vergleich.hauptplan_konflikte_anzahl).toBe(0);
+    const wirksamLg53 = ermittleWirksameZuteilungen(nachher, "2026/27-1").filter(
+      (w) => w.lerngruppe.lerngruppe_id === "LG_0053",
+    );
+    expect(wirksamLg53.map((w) => [w.zuteilung.person_id, w.zuteilung.doppelbesetzung])).toEqual([["P_055", false]]);
+    const uv = berechneErweiterteUvKonflikte(nachher, "2026/27-1");
+    expect(uv.saldenAktiv.get("P_060")!.saldo_ch).toBe(-2550);
+    expect(uv.konflikte.some((k) => k.code === "UNBESETZTE_LERNGRUPPE" && k.lerngruppe_id === "LG_0053")).toBe(false);
+  });
+
+  it("Befund M2: Halbjahresdurchschnitt bei unterjährigem Kapazitätswechsel von P_002 wird tagesgewichtet über alle Zeitscheiben berechnet", () => {
+    const basis = ladePlanAbzugAusDb(musterDb(false).db);
+    // P_002 wechselt in 2027/28-1 zum 01.11. von 15,0 auf 25,5 Std. Umfang (Anrechnung 0,5 Std., Ist 16,0 Std.):
+    // 01.08.–31.10. (92 Tage): Soll 14,5 → Saldo +1,5 Std. (+150 ch)
+    // 01.11.–31.01. (92 Tage): Soll 25,0 → Saldo −9,0 Std. (−900 ch)
+    // Echter Halbjahresdurchschnitt vorher: (92 × 150 + 92 × −900) / 184 = −375 ch (−3,75 Std.)
+    // Nach Übernahme von LG_0620 (+2,0 Std.) ab 01.11.: (92 × 150 + 92 × −700) / 184 = −275 ch (−2,75 Std.)
+    const kapP002 = basis.kapazitaeten.find((k) => k.person_id === "P_002" && k.plan_id === "2027/28-1")!;
+    const abzug: PlanAbzug = {
+      ...basis,
+      kapazitaeten: [
+        ...basis.kapazitaeten.filter((k) => !(k.person_id === "P_002" && k.plan_id === "2027/28-1")),
+        { ...kapP002, gilt_ab: "2027-08-01", gilt_bis: "2027-10-31", umfang_ch: 1500 },
+        { ...kapP002, gilt_ab: "2027-11-01", gilt_bis: "2028-01-31", umfang_ch: 2550 },
+      ],
+    };
+    const folgen = berechneAusfallFolgen(
+      abzug,
+      { plan_id: "2027/28-1", person_id: "P_001", gilt_ab: "2027-11-01", gilt_bis: "2028-01-31" },
+      [{ lerngruppe_id: "LG_0620", person_id: "P_002" }],
+    );
+    const p002 = folgen.personen.find((p) => p.person_id === "P_002")!;
+    expect(p002.saldo_vorher_ch).toEqual([-900]);
+    expect(p002.saldo_nachher_ch).toEqual([-700]);
+
+    const uvP002 = folgen.halbjahre[0]!.uv_salden.find((u) => u.person_id === "P_002")!;
+    // UV-Stand zum Halbjahresbeginn bleibt +1,5 Std. (unverändert), tagesgewichteter Halbjahresdurchschnitt −3,75 → −2,75 Std.
+    expect(uvP002.vorher_ch).toBe(150);
+    expect(uvP002.nachher_ch).toBe(150);
+    expect(uvP002.durchschnitt_vorher_ch).toBe(-375);
+    expect(uvP002.durchschnitt_ch).toBe(-275);
+  });
+
+  it("Runde 2 (1): Epochenausgleich im unberührten 1. HJ blockiert weder Direktübernahme im 2. HJ noch Folgen und erzwingt keinen 1.-HJ-Folgetausch", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 200, faecher: ["X"] },
+        { id: "B", soll: 400, faecher: ["X", "Y"] },
+        { id: "C", soll: 400, faecher: ["Y"] },
+      ],
+      [
+        { id: "LA_HJ2", fach: "X", std: 200, halter: "A", gilt_in: "nur 2. HJ" },
+        { id: "LB_HJ1_A", fach: "Y", std: 400, halter: "B", gilt_in: "nur 1. HJ" },
+        { id: "LB_HJ1_B", fach: "Y", std: 200, halter: "B", gilt_in: "nur 1. HJ" },
+      ],
+    );
+
+    const r = berechneAusfall(abzug, mini);
+    const lg = r.lerngruppen.find((l) => l.lerngruppe_id === "LA_HJ2")!;
+    expect(lg.ausgeschlossen).toEqual([]);
+    expect(lg.direkt.map((k) => k.person_id)).toEqual(["B"]);
+    expect(lg.direkt[0]!.saldo_vorher_ch).toEqual([200, -400]);
+    expect(lg.direkt[0]!.saldo_nachher_ch).toEqual([200, -200]);
+
+    expect(r.moeglichkeiten).toHaveLength(1);
+    expect(r.moeglichkeiten[0]!).toMatchObject({ offen_ch: 0, zusatzwechsel: 0 });
+    expect(r.moeglichkeiten[0]!.wechsel.map((w) => [w.lerngruppe_id, w.von_kuerzel, w.nach_kuerzel])).toEqual([
+      ["LA_HJ2", "A", "B"],
+    ]);
+
+    const folgen = berechneAusfallFolgen(abzug, mini, [{ lerngruppe_id: "LA_HJ2", person_id: "B" }]);
+    expect(folgen.offene).toEqual([]);
+    expect(folgen.moeglichkeit.zusatzwechsel).toBe(0);
+    const personB = folgen.personen.find((p) => p.person_id === "B")!;
+    expect(personB.saldo_vorher_ch).toEqual([200, -400]);
+    expect(personB.saldo_nachher_ch).toEqual([200, -200]);
+
+    // Sachfremder Folgetausch im unberührten 1. HJ bleibt als unnötig abgewiesen.
+    expect(() =>
+      berechneAusfallFolgen(abzug, mini, [
+        { lerngruppe_id: "LA_HJ2", person_id: "B" },
+        { lerngruppe_id: "LB_HJ1_B", person_id: "C" },
+      ]),
+    ).toThrow(/nicht nötig/);
+
+    // Gegenprobe: Eine zusätzliche 1.-HJ-Lerngruppe von A erhöht den bereits überzogenen 1. HJ aktiv und verlangt Abgabe.
+    const abzugMitHj1 = miniAbzug(
+      [
+        { id: "A", soll: 400, faecher: ["X"] },
+        { id: "B", soll: 400, faecher: ["X", "Y"] },
+        { id: "C", soll: 400, faecher: ["Y"] },
+      ],
+      [
+        { id: "LA_HJ1", fach: "X", std: 200, halter: "A", gilt_in: "nur 1. HJ" },
+        { id: "LB_HJ1_A", fach: "Y", std: 400, halter: "B", gilt_in: "nur 1. HJ" },
+        { id: "LB_HJ1_B", fach: "Y", std: 200, halter: "B", gilt_in: "nur 1. HJ" },
+      ],
+    );
+    const rHj1 = berechneAusfall(abzugMitHj1, mini);
+    const lgHj1 = rHj1.lerngruppen.find((l) => l.lerngruppe_id === "LA_HJ1")!;
+    expect(lgHj1.direkt).toEqual([]);
+    expect(lgHj1.ausgeschlossen).toEqual([
+      { person_id: "B", kuerzel: "B", grund: "ohne Abgabe 3,0 Std. über der Obergrenze" },
+    ]);
+    expect(() => berechneAusfallFolgen(abzugMitHj1, mini, [{ lerngruppe_id: "LA_HJ1", person_id: "B" }])).toThrow(
+      /über der Obergrenze/,
+    );
+    const folgenTausch = berechneAusfallFolgen(abzugMitHj1, mini, [
+      { lerngruppe_id: "LA_HJ1", person_id: "B" },
+      { lerngruppe_id: "LB_HJ1_B", person_id: "C" },
+    ]);
+    expect(folgenTausch.moeglichkeit.offen_ch).toBe(0);
+    expect(folgenTausch.moeglichkeit.zusatzwechsel).toBe(1);
+    expect(folgenTausch.personen.find((p) => p.person_id === "B")!.saldo_nachher_ch).toEqual([200, -400]);
+
+    // Runde 2 (4): Entfernte ungenutzte Felder erscheinen nicht mehr im Ergebnis.
+    expect("rahmen_ab" in r).toBe(false);
+    expect("rahmen_bis" in r).toBe(false);
+    expect("halbjahr_tage" in r.abschnitte[0]!).toBe(false);
+  });
+
+  it("Runde 2 (2): Weitere Aufgaben berücksichtigen einsatz.detail und Einsatzzeiträume (beginnt_am/endet_am)", () => {
+    const basis = ladePlanAbzugAusDb(musterDb(true).db);
+    const params: AusfallParams = {
+      plan_id: "2026/27-1",
+      person_id: "P_030",
+      gilt_ab: "2026-08-01",
+      gilt_bis: "2027-01-31",
+      max_schritte: 20_000,
+    };
+
+    const r = berechneAusfall(basis, params);
+    const kl5a = r.aufgaben.find(
+      (a) => a.bezeichnung === "Klassenleitung (Sekundarstufe I)" && a.detail === "5a",
+    );
+    expect(kl5a).toEqual({
+      bezeichnung: "Klassenleitung (Sekundarstufe I)",
+      detail: "5a",
+      rolle: "Leitung",
+      anrechnung_ch: 0,
+      weitere_traeger: ["ROT"],
+    });
+    const kl10a = r.aufgaben.find(
+      (a) => a.bezeichnung === "Klassenleitung (Sekundarstufe I)" && a.detail === "10a",
+    );
+    expect(kl10a).toEqual({
+      bezeichnung: "Klassenleitung (Sekundarstufe I)",
+      detail: "10a",
+      rolle: "Stellvertretung",
+      anrechnung_ch: 0,
+      weitere_traeger: ["ROT"],
+    });
+
+    // Nach Entfernen von P_052 (ROT) aus Klasse 5a ist weitere_traeger leer (Warnung „keine Vertretung eingetragen“).
+    const ohneP52In5a: PlanAbzug = {
+      ...basis,
+      einsaetze: basis.einsaetze.filter(
+        (e) => !(e.plan_id === "2026/27-1" && e.aufgabe_id === "A_GVP_KL" && e.detail === "5a" && e.person_id === "P_052"),
+      ),
+    };
+    const rAllein = berechneAusfall(ohneP52In5a, params);
+    expect(
+      rAllein.aufgaben.find((a) => a.bezeichnung === "Klassenleitung (Sekundarstufe I)" && a.detail === "5a")
+        ?.weitere_traeger,
+    ).toEqual([]);
+    expect(
+      rAllein.aufgaben.find((a) => a.bezeichnung === "Klassenleitung (Sekundarstufe I)" && a.detail === "10a")
+        ?.weitere_traeger,
+    ).toEqual(["ROT"]);
+
+    // Einsatz mit endet_am = 2026-09-30 erscheint bei Ausfall 2026-11-01..2027-01-31 weder als Aufgabe noch als weiterer Träger.
+    const mitBefristetenEinsaetzen: PlanAbzug = {
+      ...basis,
+      einsaetze: basis.einsaetze.map((e) => {
+        if (e.plan_id === "2026/27-1" && e.aufgabe_id === "A_GVP_KL" && e.detail === "5a" && e.person_id === "P_030") {
+          return { ...e, endet_am: "2026-09-30" };
+        }
+        if (e.plan_id === "2026/27-1" && e.aufgabe_id === "A_GVP_KL" && e.detail === "10a" && e.person_id === "P_052") {
+          return { ...e, endet_am: "2026-09-30" };
+        }
+        return e;
+      }),
+    };
+    const rSpaeter = berechneAusfall(mitBefristetenEinsaetzen, {
+      ...params,
+      gilt_ab: "2026-11-01",
+      gilt_bis: "2027-01-31",
+    });
+    expect(rSpaeter.aufgaben.find((a) => a.detail === "5a")).toBeUndefined();
+    expect(rSpaeter.aufgaben.find((a) => a.detail === "10a")?.weitere_traeger).toEqual([]);
+  });
+
+  it("Runde 3 (1): gesperrte und abgewählte Lerngruppen ignorieren Vorgaben konsistent und gesperrte liefern keine Einzelkandidaten", () => {
+    const basis = ladePlanAbzugAusDb(musterDb(false).db);
+    const lg616 = basis.lerngruppen.find((l) => l.lerngruppe_id === "LG_0616")!;
+    const aufgabe616 = basis.aufgaben.find((a) => a.aufgabe_id === lg616.aufgabe_id)!;
+
+    // 1) Abgewählte Lerngruppe mit gesetzter Vorgabe: einbezogen=false, vorgabe_person_id=null.
+    const rAbgewaehlt = berechneAusfall(basis, {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-01-31",
+      abgewaehlt: ["LG_0616"],
+      vorgaben: [{ lerngruppe_id: "LG_0616", person_id: "P_002" }],
+    });
+    const entryAbg = rAbgewaehlt.lerngruppen.find((l) => l.lerngruppe_id === "LG_0616")!;
+    expect(entryAbg.einbezogen).toBe(false);
+    expect(entryAbg.vorgabe_person_id).toBeNull();
+
+    // 2) Gesperrtes Fach („entschieden“) mit gesetzter Vorgabe: einbezogen=false, direkt/ketten/ausgeschlossen leer, vorgabe_person_id=null.
+    const mitGesperrt: PlanAbzug = {
+      ...basis,
+      fachschaftsstatus: [
+        ...(basis.fachschaftsstatus ?? []).filter(
+          (f) => !(f.plan_id === "2027/28-1" && f.fach_id === aufgabe616.fach_id),
+        ),
+        {
+          plan_id: "2027/28-1",
+          fach_id: aufgabe616.fach_id!,
+          status: "entschieden",
+          quelle_formular: null,
+          eingereicht_am: null,
+        },
+      ],
+    };
+    const rGesperrt = berechneAusfall(mitGesperrt, {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-01-31",
+      vorgaben: [{ lerngruppe_id: "LG_0616", person_id: "P_002" }],
+    });
+    const entryGesp = rGesperrt.lerngruppen.find((l) => l.lerngruppe_id === "LG_0616")!;
+    expect(entryGesp.einbezogen).toBe(false);
+    expect(entryGesp.gesperrt_grund).toBeTruthy();
+    expect(entryGesp.vorgabe_person_id).toBeNull();
+    expect(entryGesp.direkt).toEqual([]);
+    expect(entryGesp.ketten).toEqual([]);
+    expect(entryGesp.ausgeschlossen).toEqual([]);
+  });
+
+  it("Runde 4 (1 & 4): P_006 (KRA) in 2026/27-1 meldet nachgewiesene Vollabdeckung (vollstaendig_bis = max_zusatzwechsel) und entfernte Felder fehlen", () => {
+    const abzug = ladePlanAbzugAusDb(musterDb(false).db);
+    const r = berechneAusfall(abzug, {
+      plan_id: "2026/27-1",
+      person_id: "P_006",
+      gilt_ab: "2026-08-01",
+      gilt_bis: "2027-01-31",
+    });
+    expect(r.person.kuerzel).toBe("KRA");
+    expect(r.moeglichkeiten.length).toBeGreaterThan(0);
+    expect(r.moeglichkeiten[0]!.offen_ch).toBe(0);
+    expect(r.moeglichkeiten[0]!.fachfremd_ch).toBe(0);
+    expect(r.suche.vollstaendig_bis).toBe(r.suche.max_zusatzwechsel);
+    // Runde 4 (4): vier entfernte ungenutzte Felder erscheinen nicht mehr im Ergebnis.
+    expect("max_schritte" in r.suche).toBe(false);
+    expect("jahrgang" in r.lerngruppen[0]!).toBe(false);
+    expect("kursart" in r.lerngruppen[0]!).toBe(false);
+    expect("gilt_in" in r.lerngruppen[0]!).toBe(false);
+  });
+
+  it("Runde 4 (2): unnötige zyklische Folgetausche werden in berechneAusfallFolgen abgewiesen, echte Ringtausche bleiben erlaubt", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 200, faecher: ["X"] },
+        { id: "B", soll: 600, faecher: ["X", "Y", "Z"] },
+        { id: "C", soll: 400, faecher: ["Y", "Z"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 200, halter: "A" },
+        { id: "LB", fach: "Y", std: 400, halter: "B" },
+        { id: "LC", fach: "Z", std: 400, halter: "C" },
+      ],
+    );
+    // B liegt nach LA→B bei 6,0 Std. <= 7,0 Std. (max); der geschlossene Zyklus LB→C, LC→B ist unnötig.
+    expect(berechneAusfallFolgen(abzug, mini, [{ lerngruppe_id: "LA", person_id: "B" }]).moeglichkeit).toMatchObject({
+      offen_ch: 0,
+      zusatzwechsel: 0,
+    });
+    let fehler: unknown;
+    try {
+      berechneAusfallFolgen(abzug, mini, [
+        { lerngruppe_id: "LA", person_id: "B" },
+        { lerngruppe_id: "LB", person_id: "C" },
+        { lerngruppe_id: "LC", person_id: "B" },
+      ]);
+    } catch (e) {
+      fehler = e;
+    }
+    expect(fehler).toMatchObject({
+      status: 409,
+      code: "AUSFALL_NICHT_MOEGLICH",
+      message: expect.stringMatching(/nicht nötig/),
+    });
+
+    // Gegenprobe 1: Echter Ringtausch bei tatsächlicher Überlastung von B (LA = 4 Std. -> B wäre 8 > 7; C gibt 3 Std. zurück -> B=7, C=5).
+    const echterRing = miniAbzug(
+      [
+        { id: "A", soll: 400, faecher: ["X"] },
+        { id: "B", soll: 600, faecher: ["X", "Y", "Z"] },
+        { id: "C", soll: 400, faecher: ["Y", "Z"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 400, halter: "A" },
+        { id: "LB", fach: "Y", std: 400, halter: "B" },
+        { id: "LC", fach: "Z", std: 300, halter: "C" },
+        { id: "LC_REST", fach: "Z", std: 100, halter: "C" },
+      ],
+    );
+    const fRing = berechneAusfallFolgen(echterRing, mini, [
+      { lerngruppe_id: "LA", person_id: "B" },
+      { lerngruppe_id: "LB", person_id: "C" },
+      { lerngruppe_id: "LC", person_id: "B" },
+    ]);
+    expect(fRing.moeglichkeit).toMatchObject({ offen_ch: 0, zusatzwechsel: 2 });
+
+    // Gegenprobe 2: Auch bei echter Überlastung von B wird ein angehängter unnötiger 2er-Zyklus abgewiesen.
+    const mitExtraZyklus = miniAbzug(
+      [
+        { id: "A", soll: 200, faecher: ["X"] },
+        { id: "B", soll: 400, faecher: ["X", "Y", "Z"] },
+        { id: "C", soll: 400, faecher: ["Y", "Z"] },
+        { id: "D", soll: 400, faecher: ["Y"] },
+      ],
+      [
+        { id: "LA", fach: "X", std: 200, halter: "A" },
+        { id: "LB1", fach: "Y", std: 200, halter: "B" },
+        { id: "LB2", fach: "Y", std: 200, halter: "B" },
+        { id: "LC", fach: "Z", std: 200, halter: "C" },
+        { id: "LC_REST", fach: "Z", std: 200, halter: "C" },
+      ],
+    );
+    let extraFehler: unknown;
+    try {
+      berechneAusfallFolgen(mitExtraZyklus, mini, [
+        { lerngruppe_id: "LA", person_id: "B" },
+        { lerngruppe_id: "LB1", person_id: "C" },
+        { lerngruppe_id: "LC", person_id: "B" },
+        { lerngruppe_id: "LB2", person_id: "D" },
+      ]);
+    } catch (e) {
+      extraFehler = e;
+    }
+    expect(extraFehler).toMatchObject({
+      status: 409,
+      code: "AUSFALL_NICHT_MOEGLICH",
+      message: expect.stringMatching(/nicht nötig/),
+    });
+  });
+
+  it("Runde 4 (3): Vorbereitungsdienst-Obergrenze deckelt nur selbstständigen Unterricht (ohne Doppelbesetzung)", () => {
+    const baueLaaSchule = (ausfallStd: number) => {
+      const abzug = miniAbzug(
+        [
+          { id: "A", soll: ausfallStd, faecher: ["X"] },
+          { id: "B", soll: 1000, faecher: ["X"] },
+          { id: "C", soll: 1000, faecher: ["Y"] },
+        ],
+        [
+          { id: "LA", fach: "X", std: ausfallStd, halter: "A" },
+          { id: "LB_HAUPT", fach: "X", std: 600, halter: "B" },
+          { id: "LC_MAIN", fach: "Y", std: 200, halter: "C" },
+        ],
+      );
+      abzug.personen.find((p) => p.person_id === "B")!.status = "Vorbereitungsdienst";
+      // 2,0 Std. Doppelbesetzung für LAA B (zählt zum Gesamtsaldo 8,0 Std., nicht zum selbstständigen Unterricht 6,0 Std.)
+      abzug.zuteilungen.push({
+        lerngruppe_id: "LC_MAIN",
+        person_id: "B",
+        ebene: "Entscheidung der Schulleitung",
+        gilt_ab: HJ[0]!.ab,
+        gilt_bis: HJ[1]!.bis,
+        wochenstunden_ch: 200,
+        deputat_stunden_ch: 200,
+        doppelbesetzung: true,
+      });
+      return abzug;
+    };
+
+    // 3,0-Std.-Lerngruppe: selbstständig 6,0 + 3,0 = 9,0 <= 10,0; Gesamt 8,0 + 3,0 = 11,0 (Saldo +1,0 <= Toleranz).
+    const schule3 = baueLaaSchule(300);
+    const r3 = berechneAusfall(schule3, mini);
+    expect(r3.lerngruppen[0]!.direkt.map((k) => k.person_id)).toEqual(["B"]);
+    expect(r3.moeglichkeiten[0]).toMatchObject({ offen_ch: 0, zusatzwechsel: 0 });
+    const f3 = berechneAusfallFolgen(schule3, mini, [{ lerngruppe_id: "LA", person_id: "B" }]);
+    expect(f3.personen.find((p) => p.person_id === "B")).toMatchObject({
+      saldo_vorher_ch: [-200, -200],
+      saldo_nachher_ch: [100, 100],
+    });
+    expect(f3.halbjahre.flatMap((h) => h.neue_konflikte).map((k) => k.code)).not.toContain("VORBEREITUNGSDIENST_LIMIT");
+
+    // 5,0-Std.-Lerngruppe: selbstständig 6,0 + 5,0 = 11,0 > 10,0 -> sowohl bei Toleranz als auch bei Blocker-Obergrenze blockiert.
+    const schule5 = baueLaaSchule(500);
+    expect(berechneAusfall(schule5, mini).lerngruppen[0]!.direkt).toEqual([]);
+    const r5Blocker = berechneAusfall(schule5, { ...mini, obergrenze: "blocker" });
+    expect(r5Blocker.lerngruppen[0]!.direkt).toEqual([]);
+    expect(r5Blocker.lerngruppen[0]!.ausgeschlossen).toEqual([
+      { person_id: "B", kuerzel: "B", grund: "ohne Abgabe 1,0 Std. über der Obergrenze" },
+    ]);
+    let laaFehler: unknown;
+    try {
+      berechneAusfallFolgen(schule5, { ...mini, obergrenze: "blocker" }, [{ lerngruppe_id: "LA", person_id: "B" }]);
+    } catch (e) {
+      laaFehler = e;
+    }
+    expect(laaFehler).toMatchObject({
+      status: 409,
+      code: "AUSFALL_NICHT_MOEGLICH",
+      message: expect.stringMatching(/über der Obergrenze/),
+    });
+
+    // Auch wenn die LAA B selbst ausfällt, läuft die Berechnung sauber und die Doppelbesetzung entfällt.
+    const rLaaAusfall = berechneAusfall(schule3, { ...mini, person_id: "B" });
+    expect(rLaaAusfall.lerngruppen.map((l) => l.lerngruppe_id)).toEqual(["LB_HAUPT"]);
+    expect(rLaaAusfall.hinweise.some((h) => h.includes("Doppelbesetzung"))).toBe(true);
+  });
+
+  it("Runde 6 (1): Ausfall ab Halbjahresbeginn bis mitten ins Halbjahr meldet Unterjährigkeits-Hinweis und Teilhalbjahr", () => {
+    const abzug = ladePlanAbzugAusDb(musterDb(false).db);
+
+    // Fall A: 01.08. bis 31.10. (nur erster Teil des 1. HJ; 1 Wechsel, restliche Lerngruppen bleiben offen)
+    const pTeilHj1: AusfallParams = {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2027-10-31",
+    };
+    const rTeilHj1 = berechneAusfall(abzug, pTeilHj1);
+    expect(rTeilHj1.hinweise.some((h) => h.includes("beginnt, endet oder wechselt mitten im Halbjahr"))).toBe(true);
+    const erstDirektA = rTeilHj1.lerngruppen.find((l) => l.einbezogen && l.direkt.length > 0)!;
+    const fTeilHj1 = berechneAusfallFolgen(abzug, pTeilHj1, [
+      { lerngruppe_id: erstDirektA.lerngruppe_id, person_id: erstDirektA.direkt[0]!.person_id },
+    ]);
+    expect(fTeilHj1.halbjahre).toHaveLength(1);
+    expect(fTeilHj1.halbjahre[0]!.ganzes_halbjahr).toBe(false);
+    expect(fTeilHj1.offene.length).toBeGreaterThan(0);
+    // Alle Deltas greifen nur für 01.08.–31.10., die Rückkehr ab 01.11. bleibt bestehen
+    expect(fTeilHj1.aenderungen.every((a) => a.gilt_ab === "2027-08-01" && a.gilt_bis === "2027-10-31")).toBe(true);
+    const saldoP1Hj1 = fTeilHj1.halbjahre[0]!.uv_salden.find((s) => s.person_id === "P_001")!;
+    expect(saldoP1Hj1.durchschnitt_ch).toBeLessThan(saldoP1Hj1.durchschnitt_vorher_ch);
+
+    // Fall B: 9-monatige Abwesenheit 01.08.–30.04. (ganzes 1. HJ + Teil des 2. HJ)
+    const pElternzeit: AusfallParams = {
+      plan_id: "2027/28-1",
+      person_id: "P_001",
+      gilt_ab: "2027-08-01",
+      gilt_bis: "2028-04-30",
+    };
+    const rElternzeit = berechneAusfall(abzug, pElternzeit);
+    expect(rElternzeit.hinweise.some((h) => h.includes("beginnt, endet oder wechselt mitten im Halbjahr"))).toBe(true);
+    const erstDirektB = rElternzeit.lerngruppen.find((l) => l.einbezogen && l.direkt.length > 0)!;
+    const fElternzeit = berechneAusfallFolgen(abzug, pElternzeit, [
+      { lerngruppe_id: erstDirektB.lerngruppe_id, person_id: erstDirektB.direkt[0]!.person_id },
+    ]);
+    expect(fElternzeit.halbjahre).toHaveLength(2);
+    expect(fElternzeit.halbjahre[0]!.ganzes_halbjahr).toBe(true);
+    expect(fElternzeit.halbjahre[1]!.ganzes_halbjahr).toBe(false);
+    expect(fElternzeit.offene.length).toBeGreaterThan(0);
+    expect(fElternzeit.halbjahre[0]!.neue_konflikte.some((k) => k.code === "UNBESETZTE_LERNGRUPPE")).toBe(true);
+    const saldoP1Hj2 = fElternzeit.halbjahre[1]!.uv_salden.find((s) => s.person_id === "P_001")!;
+    expect(saldoP1Hj2.durchschnitt_ch).toBeLessThan(saldoP1Hj2.durchschnitt_vorher_ch);
+  });
+
+  it("Runde 6 (2): vorbelegt prüft Zeitraumüberschneidung und schließt Doppelbesetzungen aus", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 600, faecher: ["X"] },
+        { id: "B", soll: 600, faecher: ["X"] },
+      ],
+      [
+        { id: "LG_HJ1_VORB", fach: "X", std: 200, halter: "A" },
+        { id: "LG_DOPPEL_VORB", fach: "X", std: 200, halter: "A" },
+        { id: "LG_ECHT_VORB", fach: "X", std: 200, halter: "A" },
+      ],
+    );
+    // 1) Vorbelegung nur im 1. HJ -> bei Ausfall im 2. HJ nicht vorbelegt
+    abzug.zuteilungen.push({
+      lerngruppe_id: "LG_HJ1_VORB",
+      person_id: "A",
+      ebene: "Vorbelegung der Schulleitung",
+      gilt_ab: HJ[0]!.ab,
+      gilt_bis: HJ[0]!.bis,
+      wochenstunden_ch: 200,
+      deputat_stunden_ch: 200,
+      doppelbesetzung: false,
+    });
+    // 2) Vorbelegung im 2. HJ als Doppelbesetzung -> nicht Haupt-vorbelegt
+    abzug.zuteilungen.push({
+      lerngruppe_id: "LG_DOPPEL_VORB",
+      person_id: "A",
+      ebene: "Vorbelegung der Schulleitung",
+      gilt_ab: HJ[1]!.ab,
+      gilt_bis: HJ[1]!.bis,
+      wochenstunden_ch: 200,
+      deputat_stunden_ch: 200,
+      doppelbesetzung: true,
+    });
+    // 3) Reguläre Vorbelegung im 2. HJ -> vorbelegt = true
+    abzug.zuteilungen.push({
+      lerngruppe_id: "LG_ECHT_VORB",
+      person_id: "A",
+      ebene: "Vorbelegung der Schulleitung",
+      gilt_ab: HJ[1]!.ab,
+      gilt_bis: HJ[1]!.bis,
+      wochenstunden_ch: 200,
+      deputat_stunden_ch: 200,
+      doppelbesetzung: false,
+    });
+
+    const erg = berechneAusfall(abzug, {
+      plan_id: "H1",
+      person_id: "A",
+      gilt_ab: HJ[1]!.ab,
+      gilt_bis: HJ[1]!.bis,
+    });
+    const byId = new Map(erg.lerngruppen.map((l) => [l.lerngruppe_id, l]));
+    expect(byId.get("LG_HJ1_VORB")!.vorbelegt).toBe(false);
+    expect(byId.get("LG_DOPPEL_VORB")!.vorbelegt).toBe(false);
+    expect(byId.get("LG_ECHT_VORB")!.vorbelegt).toBe(true);
   });
 });

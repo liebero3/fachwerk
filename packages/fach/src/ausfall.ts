@@ -1,6 +1,5 @@
 import type { Centihours } from "@fachwerk/schema";
 import {
-  berechneAbgangsvorschau,
   berechneUnterrichtssollMap,
   ermittleWirksameZuteilungen,
   pruefeUnterrichtsQualifikation,
@@ -76,8 +75,6 @@ export interface AusfallAbschnitt {
   gilt_ab: string;
   gilt_bis: string;
   tage: number;
-  /** Tage des ganzen Halbjahrs, für den Halbjahresdurchschnitt. */
-  halbjahr_tage: number;
 }
 
 export interface AusfallAusschluss {
@@ -102,10 +99,7 @@ export interface AusfallLerngruppe {
   fach_kuerzel: string;
   fach_bezeichnung: string;
   bezeichnung: string;
-  jahrgang: string;
   klasse: string;
-  kursart: string;
-  gilt_in: string;
   stunden_ch: Centihours;
   gilt_ab: string;
   gilt_bis: string;
@@ -158,6 +152,7 @@ export interface AusfallMoeglichkeit {
 
 export interface AusfallAufgabeHinweis {
   bezeichnung: string;
+  detail: string;
   rolle: string;
   anrechnung_ch: Centihours;
   weitere_traeger: string[];
@@ -173,8 +168,6 @@ export interface AusfallErgebnis {
   person: { person_id: string; kuerzel: string; name: string; vorname: string };
   gilt_ab: string;
   gilt_bis: string;
-  rahmen_ab: string;
-  rahmen_bis: string;
   abschnitte: AusfallAbschnitt[];
   obergrenze: AusfallObergrenze;
   obergrenze_ch: Centihours;
@@ -188,10 +181,10 @@ export interface AusfallErgebnis {
   reihenfolge: Record<AusfallSortierung, string[]>;
   suche: {
     schritte: number;
-    max_schritte: number;
     /** Bis zu dieser Zahl zusätzlicher Wechsel ist die geringste offene Stundenzahl nachgewiesen (−1 = gar nicht). */
     vollstaendig_bis: number;
     max_zusatzwechsel: number;
+    /** Rechenschritt-Grenze im ersten Durchgang erreicht (bei `vollstaendig_bis === max_zusatzwechsel` fehlen höchstens Saldo-Alternativen). */
     abgebrochen: boolean;
   };
 }
@@ -224,6 +217,16 @@ interface Posten {
   schiene: string | null;
 }
 
+/** Eine Doppelbesetzung der ausfallenden Person, soweit sie in den Ausfallzeitraum fällt. */
+interface DoppelPosten {
+  lg: LerngruppeRec;
+  fach_id: string | null;
+  last: number[];
+  teile: Teilstueck[];
+  gilt_ab: string;
+  gilt_bis: string;
+}
+
 interface Modell {
   abzug: PlanAbzug;
   params: AusfallParams;
@@ -246,13 +249,15 @@ interface Modell {
   posten: Posten[];
   betroffen: Posten[];
   gesperrt: Map<string, string>;
-  /** Personen, die im Zeitraum bereits in der Lerngruppe eingesetzt sind. */
-  inLerngruppe: Map<string, Set<number>>;
+  /** Wirksame Hauptbesetzungen je Lerngruppe und Zeitabschnitt. */
+  hauptInLerngruppe: Map<string, Array<Set<number>>>;
+  /** Wirksame Doppelbesetzungen je Lerngruppe und Zeitabschnitt. */
+  doppelInLerngruppe: Map<string, Array<Set<number>>>;
   /** Belegte Schienen als „Person|Abschnitt|Schiene“, Doppelbesetzungen zählen wie in der UV nicht. */
   schienenBelegt: Set<string>;
   klassenJePerson: Array<Set<string>>;
   abgebbar: Posten[][];
-  doppelbesetzungen: LerngruppeRec[];
+  doppelbesetzungen: DoppelPosten[];
   rang: (person: number, posten: Posten) => QualifikationsRang;
 }
 
@@ -323,7 +328,6 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
         gilt_ab: start,
         gilt_bis: ende,
         tage: tageInklusiv(start, ende),
-        halbjahr_tage: tageInklusiv(p.gilt_ab, p.gilt_bis),
       });
     });
   }
@@ -343,19 +347,21 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
 
   const soll = new Array<number>(P * S).fill(0);
   const ist = new Array<number>(P * S).fill(0);
+  const doppelIst = new Array<number>(P * S).fill(0);
   const max = new Array<number>(P * S).fill(0);
   const min = new Array<number>(P * S).fill(0);
   const umfang = new Array<number>(P * S).fill(0);
   const verfuegbar = new Array<boolean>(P * S).fill(false);
-  const inLerngruppe = new Map<string, Set<number>>();
+  const hauptInLerngruppe = new Map<string, Array<Set<number>>>();
+  const doppelInLerngruppe = new Map<string, Array<Set<number>>>();
   const schienenBelegt = new Set<string>();
   const klassenJePerson = personen.map(() => new Set<string>());
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const planById = new Map(plaene.map((p) => [p.plan_id, p]));
 
-  // lerngruppe → Abschnitt → Hauptbesetzungen
+  // lerngruppe → Abschnitt → Hauptbesetzungen bzw. Doppelbesetzungen der ausfallenden Person
   const haupt = new Map<string, ZuteilungRec[][]>();
-  const doppelAusfall = new Map<string, LerngruppeRec>();
+  const doppelAusfall = new Map<string, ZuteilungRec[][]>();
 
   abschnitte.forEach((a, s) => {
     const kapImAbschnitt = abzug.kapazitaeten.filter(
@@ -381,14 +387,22 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
       if (nr === undefined) continue;
       ist[nr * S + s]! += w.zuteilung.deputat_stunden_ch;
       const lgId = w.lerngruppe.lerngruppe_id;
-      const drin = inLerngruppe.get(lgId) ?? new Set<number>();
-      drin.add(nr);
-      inLerngruppe.set(lgId, drin);
       klassenJePerson[nr]!.add(klasseVon(w.lerngruppe));
       if (w.zuteilung.doppelbesetzung) {
-        if (nr === ausfallNr) doppelAusfall.set(lgId, w.lerngruppe);
+        doppelIst[nr * S + s]! += w.zuteilung.deputat_stunden_ch;
+        const jeDoppel = doppelInLerngruppe.get(lgId) ?? abschnitte.map(() => new Set<number>());
+        jeDoppel[s]!.add(nr);
+        doppelInLerngruppe.set(lgId, jeDoppel);
+        if (nr === ausfallNr) {
+          const je = doppelAusfall.get(lgId) ?? abschnitte.map(() => []);
+          je[s]!.push(w.zuteilung);
+          doppelAusfall.set(lgId, je);
+        }
         continue;
       }
+      const jeHaupt = hauptInLerngruppe.get(lgId) ?? abschnitte.map(() => new Set<number>());
+      jeHaupt[s]!.add(nr);
+      hauptInLerngruppe.set(lgId, jeHaupt);
       const schiene = w.lerngruppe.schiene?.trim();
       if (schiene) schienenBelegt.add(`${nr}|${s}|${schiene}`);
       const je = haupt.get(lgId) ?? abschnitte.map(() => []);
@@ -402,8 +416,9 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
       const i = p * S + s;
       max[i] = soll[i]! + grenze;
       if (personen[p]!.status === "Vorbereitungsdienst") {
-        // Gleiche Grenze wie VORBEREITUNGSDIENST_LIMIT in der UV.
-        max[i] = Math.min(max[i]!, umfang[i]! > 0 ? umfang[i]! : 1000, 1000);
+        // Gleiche Grenze wie VORBEREITUNGSDIENST_LIMIT in der UV: deckelt nur den selbstständigen Unterricht.
+        const laaLimit = umfang[i]! > 0 ? Math.min(umfang[i]!, 1000) : 1000;
+        max[i] = Math.min(max[i]!, doppelIst[i]! + laaLimit);
       }
       min[i] = Math.min(soll[i]! - toleranz, ist[i]!);
     }
@@ -422,6 +437,34 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
   const abgebbar: Posten[][] = personen.map(() => []);
   const betroffen: Posten[] = [];
 
+  const baueTeilstuecke = (je: ZuteilungRec[][], nr: number) => {
+    const last = abschnitte.map((_, s) =>
+      je[s]!.filter((z) => personNr.get(z.person_id) === nr).reduce((a, z) => a + z.deputat_stunden_ch, 0),
+    );
+    const teile: Teilstueck[] = [];
+    abschnitte.forEach((a, s) => {
+      const z = je[s]!.find((x) => personNr.get(x.person_id) === nr);
+      if (!z) return;
+      const vor = teile[teile.length - 1];
+      if (
+        vor &&
+        addDaysIso(vor.gilt_bis, 1) === a.gilt_ab &&
+        vor.deputat_stunden_ch === last[s] &&
+        vor.wochenstunden_ch === z.wochenstunden_ch
+      ) {
+        vor.gilt_bis = a.gilt_bis;
+      } else {
+        teile.push({
+          gilt_ab: a.gilt_ab,
+          gilt_bis: a.gilt_bis,
+          wochenstunden_ch: z.wochenstunden_ch,
+          deputat_stunden_ch: last[s]!,
+        });
+      }
+    });
+    return { last, teile };
+  };
+
   for (const lgId of [...haupt.keys()].sort()) {
     const lg = lgById.get(lgId)!;
     const je = haupt.get(lgId)!;
@@ -431,30 +474,7 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
     }
     const halter = new Set(je.flat().map((z) => personNr.get(z.person_id)!));
     for (const nr of halter) {
-      const last = abschnitte.map((_, s) =>
-        je[s]!.filter((z) => personNr.get(z.person_id) === nr).reduce((a, z) => a + z.deputat_stunden_ch, 0),
-      );
-      const teile: Teilstueck[] = [];
-      abschnitte.forEach((a, s) => {
-        const z = je[s]!.find((x) => personNr.get(x.person_id) === nr);
-        if (!z) return;
-        const vor = teile[teile.length - 1];
-        if (
-          vor &&
-          addDaysIso(vor.gilt_bis, 1) === a.gilt_ab &&
-          vor.deputat_stunden_ch === last[s] &&
-          vor.wochenstunden_ch === z.wochenstunden_ch
-        ) {
-          vor.gilt_bis = a.gilt_bis;
-        } else {
-          teile.push({
-            gilt_ab: a.gilt_ab,
-            gilt_bis: a.gilt_bis,
-            wochenstunden_ch: z.wochenstunden_ch,
-            deputat_stunden_ch: last[s]!,
-          });
-        }
-      });
+      const { last, teile } = baueTeilstuecke(je, nr);
       const gewicht = last.reduce((sum, l, s) => sum + l * tage[s]!, 0);
       if (gewicht <= 0) continue;
       const pos: Posten = {
@@ -485,6 +505,25 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
         abgebbar[nr]!.push(pos);
       }
     }
+  }
+
+  const doppelbesetzungen: DoppelPosten[] = [];
+  for (const lgId of [...doppelAusfall.keys()].sort()) {
+    const lg = lgById.get(lgId)!;
+    const aufg = aufgabeById.get(lg.aufgabe_id);
+    if (aufg?.fach_id && entschieden.has(aufg.fach_id)) {
+      gesperrt.set(lgId, "Fach ist als „entschieden“ festgeschrieben (UV, Schritt 6).");
+    }
+    const { last, teile } = baueTeilstuecke(doppelAusfall.get(lgId)!, ausfallNr);
+    if (teile.length === 0) continue;
+    doppelbesetzungen.push({
+      lg,
+      fach_id: aufg?.fach_id ?? null,
+      last,
+      teile,
+      gilt_ab: teile[0]!.gilt_ab,
+      gilt_bis: teile[teile.length - 1]!.gilt_bis,
+    });
   }
 
   const ausgenommen = new Set((params.ausgenommen ?? []).map((id) => personNr.get(id)));
@@ -528,11 +567,12 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
         a.lg.lerngruppe_id.localeCompare(b.lg.lerngruppe_id),
     ),
     gesperrt,
-    inLerngruppe,
+    hauptInLerngruppe,
+    doppelInLerngruppe,
     schienenBelegt,
     klassenJePerson,
     abgebbar,
-    doppelbesetzungen: [...doppelAusfall.values()],
+    doppelbesetzungen,
     rang,
   };
 }
@@ -552,7 +592,15 @@ function ausschlussGrund(m: Modell, person: number, pos: Posten): string | null 
   for (let s = 0; s < S; s++) {
     if (pos.last[s]! > 0 && !m.verfuegbar[person * S + s]) return "im Zeitraum abwesend oder ohne Stunden";
   }
-  if (m.inLerngruppe.get(pos.lg.lerngruppe_id)?.has(person)) return "bereits in dieser Lerngruppe eingesetzt";
+  for (let s = 0; s < S; s++) {
+    if (
+      pos.last[s]! > 0 &&
+      (m.hauptInLerngruppe.get(pos.lg.lerngruppe_id)?.[s]?.has(person) ||
+        m.doppelInLerngruppe.get(pos.lg.lerngruppe_id)?.[s]?.has(person))
+    ) {
+      return "bereits in dieser Lerngruppe eingesetzt";
+    }
+  }
   for (let s = 0; pos.schiene && s < S; s++) {
     if (pos.last[s]! > 0 && m.schienenBelegt.has(`${person}|${s}|${pos.schiene}`)) {
       return `unterrichtet gleichzeitig in Schiene ${pos.schiene}`;
@@ -570,6 +618,12 @@ const qualifikationReicht = (m: Modell, person: number, pos: Posten) =>
   istQualifiziert(m.rang(person, pos)) || (pos.halter === m.ausfallNr && m.params.fachfremd === true);
 
 /**
+ * Effektive Obergrenze je Person × Abschnitt: Eine bereits vor dem Ausfall bestehende Überschreitung
+ * darf nicht weiter ansteigen, blockiert aber keine unveränderten Abschnitte und erzwingt dort keine Abgabe.
+ */
+const effektiveMax = (m: Modell, i: number) => Math.max(m.max[i]!, m.ist[i]!);
+
+/**
  * Prüft eine Abgabe am Endstand `last`: Sie muss nötig sein (sonst läge die Person über der Grenze) und darf sie
  * nicht unter die Toleranz bringen.
  */
@@ -580,10 +634,134 @@ function abgabeFehler(m: Modell, last: number[], pos: Posten): "unnoetig" | "unt
     const l = pos.last[s]!;
     if (l === 0) continue;
     const i = pos.halter * m.tage.length + s;
-    if (last[i]! + l > m.max[i]!) noetig = true;
+    if (last[i]! + l > effektiveMax(m, i)) noetig = true;
     if (last[i]! < m.min[i]!) return "unter";
   }
   return noetig ? null : "unnoetig";
+}
+
+/**
+ * Prüft, ob eine nicht-leere Teilmenge (≥ 2 Züge) der Folgetausche entfallen könnte, ohne dass irgendeine
+ * beteiligte Person über `effektiveMax` oder ein verbleibender Abgebender unter `min` gerät (z. B. unnötige
+ * geschlossene Tauschzyklen). Einer-Teilmengen prüft bereits `abgabeFehler`.
+ */
+function hatUnnoetigeFolgeTeilmenge(m: Modell, zuege: Zug[], last: number[]): boolean {
+  const folge: Zug[] = [];
+  for (const z of zuege) if (z.pos.halter !== m.ausfallNr) folge.push(z);
+  const k = folge.length;
+  if (k < 2) return false;
+  const S = m.tage.length;
+  const beteiligt = [...new Set(folge.flatMap((z) => [z.pos.halter, z.nach]))];
+  const rest = new Map<number, number[]>();
+  const gesamtMaske = 1 << k;
+  for (let mask = 1; mask < gesamtMaske; mask++) {
+    if ((mask & (mask - 1)) === 0) continue;
+    rest.clear();
+    for (const p of beteiligt) {
+      const basis = p * S;
+      const arr = new Array<number>(S);
+      for (let s = 0; s < S; s++) arr[s] = last[basis + s]!;
+      rest.set(p, arr);
+    }
+    for (let bit = 0; bit < k; bit++) {
+      if ((mask & (1 << bit)) === 0) continue;
+      const z = folge[bit]!;
+      const von = rest.get(z.pos.halter)!;
+      const nach = rest.get(z.nach)!;
+      for (let s = 0; s < S; s++) {
+        von[s]! += z.pos.last[s]!;
+        nach[s]! -= z.pos.last[s]!;
+      }
+    }
+    let gueltig = true;
+    for (const p of beteiligt) {
+      const arr = rest.get(p)!;
+      const basis = p * S;
+      for (let s = 0; s < S; s++) {
+        if (arr[s]! > effektiveMax(m, basis + s)) {
+          gueltig = false;
+          break;
+        }
+      }
+      if (!gueltig) break;
+    }
+    if (!gueltig) continue;
+    for (let bit = 0; bit < k; bit++) {
+      if ((mask & (1 << bit)) !== 0) continue;
+      const z = folge[bit]!;
+      const von = rest.get(z.pos.halter)!;
+      const basis = z.pos.halter * S;
+      for (let s = 0; s < S; s++) {
+        if (z.pos.last[s]! > 0 && von[s]! < m.min[basis + s]!) {
+          gueltig = false;
+          break;
+        }
+      }
+      if (!gueltig) break;
+    }
+    if (gueltig) return true;
+  }
+  return false;
+}
+
+/**
+ * Prüft, ob die Folgetausche kausal ausgehend von Stufe 1 ausführbar sind: Jeder Folgetausch geht von einer
+ * Person aus, die durch die vorangegangenen Züge über `effektiveMax` liegt und deren Kettenstufe unter
+ * `AUSFALL_MAX_STUFE` liegt (gleiche Ausführungsregel wie `Suche.laufe`).
+ */
+function istKausalAusfuehrbar(m: Modell, zuege: Zug[]): boolean {
+  const folge: Zug[] = [];
+  for (const z of zuege) if (z.pos.halter !== m.ausfallNr) folge.push(z);
+  const k = folge.length;
+  if (k === 0) return true;
+  const S = m.tage.length;
+  const cur = [...m.ist];
+  const stufe = new Array<number>(m.personen.length).fill(0);
+  for (const z of zuege) {
+    if (z.pos.halter !== m.ausfallNr) continue;
+    stufe[z.nach] = 1;
+    for (let s = 0; s < S; s++) cur[z.nach * S + s]! += z.pos.last[s]!;
+  }
+  const ueberlastet = (p: number) => {
+    const basis = p * S;
+    for (let s = 0; s < S; s++) {
+      if (cur[basis + s]! > effektiveMax(m, basis + s)) return true;
+    }
+    return false;
+  };
+  const ziel = (1 << k) - 1;
+  const beteiligt = [...new Set(folge.flatMap((z) => [z.pos.halter, z.nach]))];
+  const gesehen = new Set<string>();
+  const dfs = (mask: number): boolean => {
+    if (mask === ziel) return true;
+    const key = `${mask}|${beteiligt.map((p) => stufe[p]).join(",")}`;
+    if (gesehen.has(key)) return false;
+    gesehen.add(key);
+    for (let i = 0; i < k; i++) {
+      if ((mask & (1 << i)) !== 0) continue;
+      const z = folge[i]!;
+      const von = z.pos.halter;
+      const sVon = stufe[von]!;
+      if (sVon === 0 || sVon >= AUSFALL_MAX_STUFE || !ueberlastet(von)) continue;
+      const nach = z.nach;
+      const altStufe = stufe[nach]!;
+      const neuStufe = sVon + 1;
+      stufe[nach] = altStufe === 0 ? neuStufe : Math.min(altStufe, neuStufe);
+      for (let s = 0; s < S; s++) {
+        cur[von * S + s]! -= z.pos.last[s]!;
+        cur[nach * S + s]! += z.pos.last[s]!;
+      }
+      const ok = dfs(mask | (1 << i));
+      for (let s = 0; s < S; s++) {
+        cur[von * S + s]! += z.pos.last[s]!;
+        cur[nach * S + s]! -= z.pos.last[s]!;
+      }
+      stufe[nach] = altStufe;
+      if (ok) return true;
+    }
+    return false;
+  };
+  return dfs(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -718,7 +896,7 @@ class Suche {
     for (let s = 0; s < this.S; s++) {
       const i = p * this.S + s;
       const mehr = dazu ? dazu.last[s]! : 0;
-      const ueber = this.last[i]! + mehr - this.m.max[i]!;
+      const ueber = this.last[i]! + mehr - effektiveMax(this.m, i);
       if (ueber <= 0) continue;
       const summen = this.entlastung[p]![s]!;
       let r = 0;
@@ -753,7 +931,10 @@ class Suche {
   }
 
   private gueltigerEndstand(): boolean {
-    return this.zuege.every((z) => abgabeFehler(this.m, this.last, z.pos) === null);
+    return (
+      this.zuege.every((z) => abgabeFehler(this.m, this.last, z.pos) === null) &&
+      !hatUnnoetigeFolgeTeilmenge(this.m, this.zuege, this.last)
+    );
   }
 
   /**
@@ -941,27 +1122,32 @@ function sucheGesamt(
   };
 
   // 1. Durchgang: je Zahl zusätzlicher Wechsel die Möglichkeit mit den wenigsten offenen Stunden.
-  const stufen: Array<{ zusatz: number; vorige: Loesung | null; liste: Loesung[]; ok: boolean }> = [];
+  const stufen: Array<{ zusatz: number; vorige: Loesung | null; liste: Loesung[] }> = [];
   let vorige: Loesung | null = null;
   let vollstaendigBis = -1;
   let luecke = false;
+  let abgebrochen = false;
   for (let k = 0; k <= AUSFALL_MAX_ZUSATZWECHSEL; k++) {
     const anteil = Math.floor((suche.budget * 0.75 - suche.schritte) / 2);
     if (anteil <= 1000) {
       luecke = true;
+      abgebrochen = true;
       break;
     }
     const { best, vollstaendig } = beste(k, vorige, [], anteil);
-    if (vollstaendig && !luecke) vollstaendigBis = k;
-    if (!vollstaendig) luecke = true;
     if (best) {
-      stufen.push({ zusatz: k, vorige, liste: [best], ok: vollstaendig });
+      stufen.push({ zusatz: k, vorige, liste: [best] });
       vorige = best;
     }
+    if (!vollstaendig) abgebrochen = true;
     if (vorige && vorige.offenW <= unvermeidbar && vorige.fremdW === 0) {
+      // Alle Stufen < k waren vollständig, und weniger offene/fachfremde Stunden sind nicht möglich:
+      // geringste offene Stunden und Mindestzahl zusätzlicher Wechsel sind nachgewiesen.
       if (!luecke) vollstaendigBis = AUSFALL_MAX_ZUSATZWECHSEL;
       break;
     }
+    if (vollstaendig && !luecke) vollstaendigBis = k;
+    if (!vollstaendig) luecke = true;
   }
 
   // 2. Durchgang: Alternativen, die sich in mindestens zwei Besetzungen unterscheiden.
@@ -980,7 +1166,7 @@ function sucheGesamt(
     gesehen.add(key);
     loesungen.push(l);
   }
-  return { loesungen, vollstaendigBis, abgebrochen: luecke };
+  return { loesungen, vollstaendigBis, abgebrochen };
 }
 
 // ---------------------------------------------------------------------------
@@ -1105,33 +1291,37 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
     const fach = pos.fach_id ? fachById.get(pos.fach_id) : undefined;
     const direkt: AusfallKandidat[] = [];
     const ausgeschlossen: AusfallAusschluss[] = [];
-    for (let p = 0; p < m.personen.length; p++) {
-      const rang = m.rang(p, pos);
-      if (p === m.ausfallNr || (!istQualifiziert(rang) && !params.fachfremd)) continue;
-      const wer = { person_id: m.personen[p]!.person_id, kuerzel: m.personen[p]!.kuerzel };
-      const grund = ausschlussGrund(m, p, pos);
-      if (grund) {
-        if (istQualifiziert(rang)) ausgeschlossen.push({ ...wer, grund });
-        continue;
-      }
-      let ueber = 0;
-      for (let s = 0; s < S; s++) {
-        ueber = Math.max(ueber, m.ist[p * S + s]! + pos.last[s]! - m.max[p * S + s]!);
-      }
-      if (ueber > 0) {
-        if (istQualifiziert(rang)) {
-          ausgeschlossen.push({ ...wer, grund: `ohne Abgabe ${std(ueber)} Std. über der Obergrenze` });
+    const istEinbezogen = einbezogen(m, pos);
+    if (!m.gesperrt.has(lgId)) {
+      for (let p = 0; p < m.personen.length; p++) {
+        const rang = m.rang(p, pos);
+        if (p === m.ausfallNr || (!istQualifiziert(rang) && !params.fachfremd)) continue;
+        const wer = { person_id: m.personen[p]!.person_id, kuerzel: m.personen[p]!.kuerzel };
+        const grund = ausschlussGrund(m, p, pos);
+        if (grund) {
+          if (istQualifiziert(rang)) ausgeschlossen.push({ ...wer, grund });
+          continue;
         }
-        continue;
+        let ueber = 0;
+        for (let s = 0; s < S; s++) {
+          if (pos.last[s]! === 0) continue;
+          ueber = Math.max(ueber, m.ist[p * S + s]! + pos.last[s]! - m.max[p * S + s]!);
+        }
+        if (ueber > 0) {
+          if (istQualifiziert(rang)) {
+            ausgeschlossen.push({ ...wer, grund: `ohne Abgabe ${std(ueber)} Std. über der Obergrenze` });
+          }
+          continue;
+        }
+        direkt.push({
+          ...wer,
+          name: m.personen[p]!.name,
+          rang,
+          kennt_klasse: m.klassenJePerson[p]!.has(klasseVon(pos.lg)),
+          saldo_vorher_ch: saldoReihe(m, p),
+          saldo_nachher_ch: saldoReihe(m, p, pos.last),
+        });
       }
-      direkt.push({
-        ...wer,
-        name: m.personen[p]!.name,
-        rang,
-        kennt_klasse: m.klassenJePerson[p]!.has(klasseVon(pos.lg)),
-        saldo_vorher_ch: saldoReihe(m, p),
-        saldo_nachher_ch: saldoReihe(m, p, pos.last),
-      });
     }
     // Ketten: erst mit einem, und nur wenn es keine gibt, mit zwei zusätzlichen Wechseln.
     const ketten: AusfallMoeglichkeit[] = [];
@@ -1165,20 +1355,24 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
       fach_kuerzel: fach?.kuerzel ?? "?",
       fach_bezeichnung: fach?.bezeichnung ?? "",
       bezeichnung: pos.lg.bezeichnung,
-      jahrgang: pos.lg.jahrgang,
       klasse: klasseVon(pos.lg),
-      kursart: pos.lg.kursart,
-      gilt_in: pos.lg.gilt_in,
       stunden_ch: Math.max(...pos.last),
       gilt_ab: pos.gilt_ab,
       gilt_bis: pos.gilt_bis,
       vorbelegt: abzug.zuteilungen.some(
-        (z) => z.lerngruppe_id === lgId && z.ebene === EBENE_VORBELEGUNG && z.person_id === params.person_id,
+        (z) =>
+          z.lerngruppe_id === lgId &&
+          z.ebene === EBENE_VORBELEGUNG &&
+          !z.doppelbesetzung &&
+          z.person_id === params.person_id &&
+          pos.teile.some((t) => z.gilt_ab <= t.gilt_bis && z.gilt_bis >= t.gilt_ab),
       ),
       vorschlag_kuerzel: vorschlag ? kuerzelVon(vorschlag.person_id) : null,
       gesperrt_grund: m.gesperrt.get(lgId) ?? null,
-      einbezogen: einbezogen(m, pos),
-      vorgabe_person_id: (params.vorgaben ?? []).find((v) => v.lerngruppe_id === lgId)?.person_id ?? null,
+      einbezogen: istEinbezogen,
+      vorgabe_person_id: istEinbezogen
+        ? ((params.vorgaben ?? []).find((v) => v.lerngruppe_id === lgId)?.person_id ?? null)
+        : null,
       direkt,
       ketten: sortiereAusfallMoeglichkeiten(ketten, "saldo"),
       ketten_vollstaendig: kettenVollstaendig,
@@ -1186,21 +1380,68 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
     };
   });
 
-  // Aufgaben außerhalb des Unterrichts (ohne Wünsche, die berechneAbgangsvorschau mitliefert).
-  const aufgaben = new Map<string, AusfallAufgabeHinweis>();
-  const inaktiv = new Set(abzug.aufgaben.filter((a) => a.aktiv === false).map((a) => a.aufgabe_id));
-  for (const planId of new Set(m.abschnitte.map((a) => a.plan_id))) {
-    for (const a of berechneAbgangsvorschau(abzug, planId, params.person_id, { nurWennSelbstauskunftAktiv: true })
-      .aufgaben) {
-      const key = `${a.aufgabe_id}|${a.rolle}`;
-      if (aufgaben.has(key) || inaktiv.has(a.aufgabe_id)) continue;
-      aufgaben.set(key, {
-        bezeichnung: a.bezeichnung,
-        rolle: a.rolle,
-        anrechnung_ch: a.anrechnung_ch,
-        weitere_traeger: a.weitere_traeger.map(kuerzelVon).sort((x, y) => x.localeCompare(y, "de")),
-      });
+  // Aufgaben außerhalb des Unterrichts direkt aus den Einsätzen im Überschneidungszeitraum (ohne Wünsche).
+  const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
+  const planById = new Map(m.plaene.map((p) => [p.plan_id, p]));
+  const relevantePlanIds = new Set(m.abschnitte.map((a) => a.plan_id));
+  const schnitt = (a1: string, b1: string, a2: string, b2: string): [string, string] | null => {
+    const ab = a1 > a2 ? a1 : a2;
+    const bis = b1 < b2 ? b1 : b2;
+    return ab <= bis ? [ab, bis] : null;
+  };
+  const aufgaben = new Map<
+    string,
+    {
+      bezeichnung: string;
+      detail: string;
+      rollen: Set<string>;
+      anrechnungJePlan: Map<string, number>;
+      weitere: Set<string>;
     }
+  >();
+  for (const e of abzug.einsaetze) {
+    if (e.person_id !== params.person_id || !relevantePlanIds.has(e.plan_id)) continue;
+    const aufg = aufgabeById.get(e.aufgabe_id);
+    if (aufg?.aktiv === false || aufg?.art === "Unterricht") continue;
+    const plan = planById.get(e.plan_id)!;
+    const planAusfall = schnitt(plan.gilt_ab, plan.gilt_bis, params.gilt_ab, params.gilt_bis);
+    if (!planAusfall) continue;
+    const ueberlappung = schnitt(
+      e.beginnt_am || plan.gilt_ab,
+      e.endet_am || plan.gilt_bis,
+      planAusfall[0],
+      planAusfall[1],
+    );
+    if (!ueberlappung) continue;
+
+    const detail = (e.detail ?? "").trim();
+    const key = `${e.aufgabe_id}|${detail}`;
+    const eintrag = aufgaben.get(key) ?? {
+      bezeichnung: aufg?.bezeichnung ?? e.aufgabe_id,
+      detail,
+      rollen: new Set<string>(),
+      anrechnungJePlan: new Map<string, number>(),
+      weitere: new Set<string>(),
+    };
+    eintrag.rollen.add(e.rolle);
+    eintrag.anrechnungJePlan.set(
+      e.plan_id,
+      (eintrag.anrechnungJePlan.get(e.plan_id) ?? 0) + e.anrechnungsstunden_ch,
+    );
+    for (const x of abzug.einsaetze) {
+      if (
+        x.plan_id !== e.plan_id ||
+        x.aufgabe_id !== e.aufgabe_id ||
+        x.person_id === params.person_id ||
+        (x.detail ?? "").trim() !== detail
+      ) {
+        continue;
+      }
+      if (schnitt(x.beginnt_am || plan.gilt_ab, x.endet_am || plan.gilt_bis, ueberlappung[0], ueberlappung[1])) {
+        eintrag.weitere.add(kuerzelVon(x.person_id));
+      }
+    }
+    aufgaben.set(key, eintrag);
   }
 
   const hinweise: string[] = [];
@@ -1226,12 +1467,23 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
       `In dieser Planung sind noch ${unbesetzt} Lerngruppen unbesetzt. Freie Stunden erscheinen deshalb größer, als sie am Ende sein werden.`,
     );
   }
-  for (const lg of m.doppelbesetzungen) {
-    hinweise.push(`Doppelbesetzung in ${klasseVon(lg)} (${lg.bezeichnung}) entfällt und wird nicht ersetzt.`);
+  for (const d of m.doppelbesetzungen) {
+    if (m.gesperrt.has(d.lg.lerngruppe_id)) {
+      hinweise.push(
+        `Doppelbesetzung in ${klasseVon(d.lg)} (${d.lg.bezeichnung}) bleibt unverändert, weil das Fach als „entschieden“ festgeschrieben ist.`,
+      );
+    } else {
+      hinweise.push(`Doppelbesetzung in ${klasseVon(d.lg)} (${d.lg.bezeichnung}) entfällt und wird nicht ersetzt.`);
+    }
   }
-  if (m.abschnitte.some((a) => a.gilt_ab !== m.plaene.find((p) => p.plan_id === a.plan_id)!.gilt_ab)) {
+  if (
+    m.abschnitte.some((a) => {
+      const p = planById.get(a.plan_id)!;
+      return a.gilt_ab !== p.gilt_ab || a.gilt_bis !== p.gilt_bis;
+    })
+  ) {
     hinweise.push(
-      "Der Zeitraum beginnt oder wechselt mitten im Halbjahr. UV und Varianten zeigen den Saldo zum Halbjahresbeginn; dort ist der Wechsel nur als Zeitraum zu sehen.",
+      "Der Zeitraum beginnt, endet oder wechselt mitten im Halbjahr. UV und Varianten werten zum Halbjahresbeginn (oder zur frühesten verbleibenden Zuteilung im Halbjahr) aus; unterjährige Wechsel und zeitweise offene Lerngruppen sind dort nur über ihre Zeiträume zu sehen.",
     );
   }
 
@@ -1255,21 +1507,33 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
     },
     gilt_ab: params.gilt_ab,
     gilt_bis: params.gilt_bis,
-    rahmen_ab: m.plaene[0]!.gilt_ab,
-    rahmen_bis: m.plaene[m.plaene.length - 1]!.gilt_bis,
     abschnitte: m.abschnitte,
     obergrenze: params.obergrenze ?? "toleranz",
     obergrenze_ch: m.grenze,
     toleranz_ch: m.toleranz,
     lerngruppen,
-    aufgaben: [...aufgaben.values()].sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de")),
+    aufgaben: [...aufgaben.values()]
+      .map(
+        (a): AusfallAufgabeHinweis => ({
+          bezeichnung: a.bezeichnung,
+          detail: a.detail,
+          rolle: [...a.rollen].join(", "),
+          anrechnung_ch: Math.max(0, ...a.anrechnungJePlan.values()),
+          weitere_traeger: [...a.weitere].sort((x, y) => x.localeCompare(y, "de")),
+        }),
+      )
+      .sort(
+        (a, b) =>
+          a.bezeichnung.localeCompare(b.bezeichnung, "de") ||
+          a.detail.localeCompare(b.detail, "de", { numeric: true }) ||
+          a.rolle.localeCompare(b.rolle, "de"),
+      ),
     hinweise,
     betroffen_ch: Math.round(rechnen.reduce((a, p) => a + p.gewicht, 0) / m.gesamtTage),
     moeglichkeiten: sortiereAusfallMoeglichkeiten(moeglichkeiten, "offen"),
     reihenfolge: { offen: reihe("offen"), wechsel: reihe("wechsel"), saldo: reihe("saldo") },
     suche: {
       schritte: suche.schritte + einzel.schritte,
-      max_schritte: budget,
       vollstaendig_bis: gesamt.vollstaendigBis,
       max_zusatzwechsel: AUSFALL_MAX_ZUSATZWECHSEL,
       abgebrochen: gesamt.abgebrochen,
@@ -1291,6 +1555,7 @@ export interface AusfallAenderung {
   gilt_bis: string;
   wochenstunden_ch: Centihours;
   deputat_stunden_ch: Centihours;
+  doppelbesetzung?: boolean;
   begruendung: string;
 }
 
@@ -1307,13 +1572,14 @@ export interface AusfallFolgenPerson {
 export interface AusfallFolgenHalbjahr {
   plan_id: string;
   halbjahr: string;
-  /** Saldo, wie ihn UV und Varianten zeigen (Stand zum Halbjahresbeginn). */
+  /** Saldo je beteiligter Person: UV-Stand zum Halbjahresbeginn und tagesgewichteter Halbjahresdurchschnitt. */
   uv_salden: Array<{
     person_id: string;
     kuerzel: string;
     vorher_ch: Centihours;
     nachher_ch: Centihours;
-    /** Durchschnitt über alle Tage des Halbjahrs. */
+    /** Tagesgewichteter Durchschnitt über alle Tage des Halbjahrs (vorher / nachher). */
+    durchschnitt_vorher_ch: Centihours;
     durchschnitt_ch: Centihours;
   }>;
   /** Der Ausfall umfasst das ganze Halbjahr, UV-Saldo und Saldo im Zeitraum sind also dasselbe. */
@@ -1322,14 +1588,139 @@ export interface AusfallFolgenHalbjahr {
   geloeste_konflikte: UvKonfliktErweitert[];
 }
 
+export interface AusfallEntfallendeDoppelbesetzung {
+  lerngruppe_id: string;
+  fach_kuerzel: string;
+  klasse: string;
+  bezeichnung: string;
+  stunden_ch: Centihours;
+  gilt_ab: string;
+  gilt_bis: string;
+}
+
 export interface AusfallFolgen {
   moeglichkeit: AusfallMoeglichkeit;
   abschnitte: Array<{ gilt_ab: string; gilt_bis: string; halbjahr: string }>;
   personen: AusfallFolgenPerson[];
   klassen: string[];
   offene: Array<{ lerngruppe_id: string; fach_kuerzel: string; klasse: string; bezeichnung: string; stunden_ch: Centihours }>;
+  entfallende_doppelbesetzungen: AusfallEntfallendeDoppelbesetzung[];
   halbjahre: AusfallFolgenHalbjahr[];
   aenderungen: AusfallAenderung[];
+}
+
+/**
+ * Tagesgewichteter Halbjahresdurchschnitt des Saldos über alle Kapazitäts- und Zuteilungs-Zeitscheiben
+ * des gesamten Halbjahrs (`plan.gilt_ab..plan.gilt_bis`), vor und nach den Ausfall-Änderungen.
+ */
+function berechneHalbjahresDurchschnitte(
+  abzug: PlanAbzug,
+  plan: PlanstandRec,
+  nachher: ZuteilungRec[],
+  personIds: string[],
+): Map<string, { vorher_ch: Centihours; nachher_ch: Centihours }> {
+  const ergebnis = new Map<string, { vorher_ch: Centihours; nachher_ch: Centihours }>();
+  if (personIds.length === 0) return ergebnis;
+
+  const personSet = new Set(personIds);
+  const partner = plan.partner_plan_id
+    ? (abzug.planstaende.find((p) => p.plan_id === plan.partner_plan_id) ?? null)
+    : null;
+  const koppelMitPartner = partner !== null && plan.art === "Planung" && partner.art === "Planung";
+  const relevanteLgIds = new Set(
+    abzug.lerngruppen
+      .filter(
+        (l) =>
+          (l.plan_id === plan.plan_id || (koppelMitPartner && l.plan_id === partner!.plan_id)) &&
+          giltLerngruppeImPlan(l, plan),
+      )
+      .map((l) => l.lerngruppe_id),
+  );
+
+  const imHalbjahr = (t: { gilt_ab: string; gilt_bis: string }) =>
+    t.gilt_ab <= plan.gilt_bis && t.gilt_bis >= plan.gilt_ab;
+  const alleZ = [...abzug.zuteilungen, ...nachher].filter(
+    (z) => relevanteLgIds.has(z.lerngruppe_id) && imHalbjahr(z),
+  );
+  const beruehrteLgs = new Set(alleZ.filter((z) => personSet.has(z.person_id)).map((z) => z.lerngruppe_id));
+
+  const schnitte = new Set<string>([plan.gilt_ab]);
+  const merkeSchnitt = (t: { gilt_ab: string; gilt_bis: string }) => {
+    if (t.gilt_ab > plan.gilt_ab && t.gilt_ab <= plan.gilt_bis) schnitte.add(t.gilt_ab);
+    if (t.gilt_bis >= plan.gilt_ab && t.gilt_bis < plan.gilt_bis) schnitte.add(addDaysIso(t.gilt_bis, 1));
+  };
+  for (const k of abzug.kapazitaeten) {
+    if (k.plan_id === plan.plan_id && personSet.has(k.person_id)) merkeSchnitt(k);
+  }
+  for (const z of alleZ) {
+    if (beruehrteLgs.has(z.lerngruppe_id)) merkeSchnitt(z);
+  }
+
+  const punkte = [...schnitte].sort();
+  const halbjahrTage = tageInklusiv(plan.gilt_ab, plan.gilt_bis);
+  const sumVorher = new Map<string, number>(personIds.map((id) => [id, 0]));
+  const sumNachher = new Map<string, number>(personIds.map((id) => [id, 0]));
+
+  // Nur die von den Beteiligten berührten Lerngruppen/Kapazitäten/Einsätze auswerten (ergebnisgleich, aber ohne Volllauf).
+  const lerngruppenKlein = abzug.lerngruppen.filter((l) => beruehrteLgs.has(l.lerngruppe_id));
+  const zVorherKlein = abzug.zuteilungen.filter((z) => beruehrteLgs.has(z.lerngruppe_id) && imHalbjahr(z));
+  const zNachherKlein = nachher.filter((z) => beruehrteLgs.has(z.lerngruppe_id) && imHalbjahr(z));
+  const kapKlein = abzug.kapazitaeten.filter((k) => k.plan_id === plan.plan_id && personSet.has(k.person_id));
+  const einsaetzeKlein = abzug.einsaetze.filter((e) => e.plan_id === plan.plan_id && personSet.has(e.person_id));
+  const abzugKlein: PlanAbzug = {
+    ...abzug,
+    lerngruppen: lerngruppenKlein,
+    zuteilungen: zVorherKlein,
+    einsaetze: einsaetzeKlein,
+  };
+
+  for (let i = 0; i < punkte.length; i++) {
+    const start = punkte[i]!;
+    const ende = i + 1 < punkte.length ? addDaysIso(punkte[i + 1]!, -1) : plan.gilt_bis;
+    const tage = tageInklusiv(start, ende);
+
+    const kapImAbschnitt = kapKlein.filter((k) => k.gilt_ab <= start && k.gilt_bis >= start);
+    const sollMap = berechneUnterrichtssollMap({ ...abzugKlein, kapazitaeten: kapImAbschnitt }, plan.plan_id);
+    const abzugImAbschnitt: PlanAbzug = {
+      ...abzugKlein,
+      planstaende: abzug.planstaende.map((p) =>
+        p.plan_id === plan.plan_id ? { ...p, gilt_ab: start, gilt_bis: ende } : p,
+      ),
+    };
+
+    const istVorher = new Map<string, number>();
+    for (const w of ermittleWirksameZuteilungen(abzugImAbschnitt, plan.plan_id)) {
+      if (personSet.has(w.zuteilung.person_id)) {
+        istVorher.set(
+          w.zuteilung.person_id,
+          (istVorher.get(w.zuteilung.person_id) ?? 0) + w.zuteilung.deputat_stunden_ch,
+        );
+      }
+    }
+    const istNachher = new Map<string, number>();
+    for (const w of ermittleWirksameZuteilungen(abzugImAbschnitt, plan.plan_id, zNachherKlein)) {
+      if (personSet.has(w.zuteilung.person_id)) {
+        istNachher.set(
+          w.zuteilung.person_id,
+          (istNachher.get(w.zuteilung.person_id) ?? 0) + w.zuteilung.deputat_stunden_ch,
+        );
+      }
+    }
+
+    for (const pid of personIds) {
+      const soll = sollMap.get(pid)?.soll_ch ?? 0;
+      sumVorher.set(pid, sumVorher.get(pid)! + ((istVorher.get(pid) ?? 0) - soll) * tage);
+      sumNachher.set(pid, sumNachher.get(pid)! + ((istNachher.get(pid) ?? 0) - soll) * tage);
+    }
+  }
+
+  for (const pid of personIds) {
+    ergebnis.set(pid, {
+      vorher_ch: Math.round(sumVorher.get(pid)! / halbjahrTage) || 0,
+      nachher_ch: Math.round(sumNachher.get(pid)! / halbjahrTage) || 0,
+    });
+  }
+  return ergebnis;
 }
 
 /**
@@ -1400,12 +1791,17 @@ export function berechneAusfallFolgen(
   for (const z of zuege) {
     for (let s = 0; s < S; s++) {
       const i = z.nach * S + s;
-      if (last[i]! > m.max[i]!) throw nichtMoeglich(`${m.personen[z.nach]!.kuerzel} läge über der Obergrenze.`);
+      if (last[i]! > effektiveMax(m, i)) {
+        throw nichtMoeglich(`${m.personen[z.nach]!.kuerzel} läge über der Obergrenze.`);
+      }
     }
     const abgabe = abgabeFehler(m, last, z.pos);
     const von = m.personen[z.pos.halter]!.kuerzel;
     if (abgabe === "unter") throw nichtMoeglich(`${von} läge unter der Toleranz.`);
     if (abgabe === "unnoetig") throw nichtMoeglich(`Die Abgabe von ${z.pos.lg.bezeichnung} durch ${von} ist nicht nötig.`);
+  }
+  if (hatUnnoetigeFolgeTeilmenge(m, zuege, last) || !istKausalAusfuehrbar(m, zuege)) {
+    throw nichtMoeglich("Ein oder mehrere Folgetausche sind nicht nötig.");
   }
 
   const vergeben = new Set(zuege.map((z) => z.pos.nr));
@@ -1429,77 +1825,149 @@ export function berechneAusfallFolgen(
 
   const ausfall = m.personen[m.ausfallNr]!;
   const aenderungen: AusfallAenderung[] = [];
-  const fuege = (pos: Posten, aktion: "set" | "delete", person: string, ersetzt: string, text: string) => {
-    for (const t of pos.teile) {
+  const fuege = (
+    teile: Teilstueck[],
+    lgId: string,
+    aktion: "set" | "delete",
+    person: string,
+    ersetzt: string,
+    doppelbesetzung: boolean,
+    text: string,
+  ) => {
+    for (const t of teile) {
       aenderungen.push({
         aktion,
-        lerngruppe_id: pos.lg.lerngruppe_id,
+        lerngruppe_id: lgId,
         person_id: person,
         ersetzt_person_id: ersetzt,
         ...t,
+        doppelbesetzung,
         begruendung: text,
       });
     }
   };
+  const entferneVerdeckte = (
+    lgId: string,
+    aktivJeAbschnitt: boolean[],
+    doppelbesetzung: boolean,
+    wirksamJeAbschnitt: Array<Set<number>> | undefined,
+  ) => {
+    // Nur die im jeweiligen Abschnitt tatsächlich wirksame Besetzung derselben Art bleibt ausgenommen.
+    const teileJePerson = new Map<string, Teilstueck[]>();
+    m.abschnitte.forEach((a, s) => {
+      if (!aktivJeAbschnitt[s]) return;
+      const wirksam = wirksamJeAbschnitt?.[s];
+      const gesehen = new Set<string>();
+      for (const z of abzug.zuteilungen) {
+        if (
+          z.lerngruppe_id !== lgId ||
+          z.doppelbesetzung !== doppelbesetzung ||
+          z.gilt_ab > a.gilt_bis ||
+          z.gilt_bis < a.gilt_ab ||
+          gesehen.has(z.person_id)
+        ) {
+          continue;
+        }
+        const nr = m.personNr.get(z.person_id) ?? -1;
+        if (wirksam?.has(nr)) continue;
+        gesehen.add(z.person_id);
+        const liste = teileJePerson.get(z.person_id) ?? [];
+        const vor = liste[liste.length - 1];
+        if (
+          vor &&
+          addDaysIso(vor.gilt_bis, 1) === a.gilt_ab &&
+          vor.wochenstunden_ch === z.wochenstunden_ch &&
+          vor.deputat_stunden_ch === z.deputat_stunden_ch
+        ) {
+          vor.gilt_bis = a.gilt_bis;
+        } else {
+          liste.push({
+            gilt_ab: a.gilt_ab,
+            gilt_bis: a.gilt_bis,
+            wochenstunden_ch: z.wochenstunden_ch,
+            deputat_stunden_ch: z.deputat_stunden_ch,
+          });
+        }
+        teileJePerson.set(z.person_id, liste);
+      }
+    });
+    for (const pid of [...teileJePerson.keys()].sort()) {
+      fuege(
+        teileJePerson.get(pid)!,
+        lgId,
+        "delete",
+        pid,
+        pid,
+        doppelbesetzung,
+        "Vorschlag rückt nicht ungeprüft nach",
+      );
+    }
+  };
   for (const z of zuege) {
     fuege(
-      z.pos,
+      z.pos.teile,
+      z.pos.lg.lerngruppe_id,
       "set",
       m.personen[z.nach]!.person_id,
       m.personen[z.pos.halter]!.person_id,
+      false,
       z.stufe === 1 ? `Ausfall ${ausfall.kuerzel}` : `Folgetausch zum Ausfall ${ausfall.kuerzel}`,
     );
   }
   for (const pos of offen) {
-    fuege(pos, "delete", ausfall.person_id, ausfall.person_id, `Ausfall ${ausfall.kuerzel}: bleibt offen`);
-    // Überlagerte Vorschläge anderer Personen würden sonst nachrücken, ohne dass sie geprüft wurden.
-    const wirksam = m.inLerngruppe.get(pos.lg.lerngruppe_id)!;
-    const verdeckt = new Set(
-      abzug.zuteilungen
-        .filter(
-          (z) =>
-            z.lerngruppe_id === pos.lg.lerngruppe_id &&
-            !z.doppelbesetzung &&
-            !wirksam.has(m.personNr.get(z.person_id) ?? -1),
-        )
-        .map((z) => z.person_id),
+    fuege(
+      pos.teile,
+      pos.lg.lerngruppe_id,
+      "delete",
+      ausfall.person_id,
+      ausfall.person_id,
+      false,
+      `Ausfall ${ausfall.kuerzel}: bleibt offen`,
     );
-    for (const pid of [...verdeckt].sort()) {
-      for (const t of pos.teile) {
-        const beruehrt = abzug.zuteilungen.some(
-          (z) =>
-            z.lerngruppe_id === pos.lg.lerngruppe_id &&
-            z.person_id === pid &&
-            z.gilt_ab <= t.gilt_bis &&
-            z.gilt_bis >= t.gilt_ab,
-        );
-        if (!beruehrt) continue;
-        aenderungen.push({
-          aktion: "delete",
-          lerngruppe_id: pos.lg.lerngruppe_id,
-          person_id: pid,
-          ersetzt_person_id: pid,
-          ...t,
-          begruendung: "Vorschlag rückt nicht ungeprüft nach",
-        });
-      }
-    }
+    // Überlagerte Vorschläge anderer Personen würden sonst nachrücken, ohne dass sie geprüft wurden.
+    entferneVerdeckte(
+      pos.lg.lerngruppe_id,
+      pos.last.map((l) => l > 0),
+      false,
+      m.hauptInLerngruppe.get(pos.lg.lerngruppe_id),
+    );
+  }
+  const entfallendeDoppel = m.doppelbesetzungen.filter((d) => !m.gesperrt.has(d.lg.lerngruppe_id));
+  for (const d of entfallendeDoppel) {
+    fuege(
+      d.teile,
+      d.lg.lerngruppe_id,
+      "delete",
+      ausfall.person_id,
+      ausfall.person_id,
+      true,
+      `Ausfall ${ausfall.kuerzel}: Doppelbesetzung entfällt`,
+    );
+    entferneVerdeckte(
+      d.lg.lerngruppe_id,
+      m.abschnitte.map((a) => d.teile.some((t) => t.gilt_ab <= a.gilt_ab && t.gilt_bis >= a.gilt_bis)),
+      true,
+      m.doppelInLerngruppe.get(d.lg.lerngruppe_id),
+    );
   }
 
   const nachher = wendeAusfallAenderungenAn(abzug, aenderungen);
   const abschnittJePlan = new Map<string, AusfallAbschnitt[]>();
   for (const a of m.abschnitte) abschnittJePlan.set(a.plan_id, [...(abschnittJePlan.get(a.plan_id) ?? []), a]);
   const beteiligt = [m.ausfallNr, ...moeglichkeit.beteiligte.map((b) => m.personNr.get(b.person_id)!)];
-  // Offene Lerngruppen verlassen die ausfallende Person ebenfalls.
+  // Offene Lerngruppen und entfallende Doppelbesetzungen verlassen die ausfallende Person ebenfalls.
   for (const pos of offen) pos.last.forEach((l, s) => (last[m.ausfallNr * S + s]! -= l));
+  for (const d of entfallendeDoppel) d.last.forEach((l, s) => (last[m.ausfallNr * S + s]! -= l));
 
   const sig = (k: UvKonfliktErweitert) => `${k.stufe}|${k.konflikt_key}|${k.text}`;
+  const beteiligteIds = beteiligt.map((p) => m.personen[p]!.person_id);
   const halbjahre = [...abschnittJePlan.entries()].map(([planId, teile]): AusfallFolgenHalbjahr => {
     const plan = m.plaene.find((p) => p.plan_id === planId)!;
     const v = berechneErweiterteUvKonflikte(abzug, planId);
     const n = berechneErweiterteUvKonflikte(abzug, planId, { zuteilungenOverride: nachher });
     const vSet = new Set(v.konflikte.map(sig));
     const nSet = new Set(n.konflikte.map(sig));
+    const durchschnitte = berechneHalbjahresDurchschnitte(abzug, plan, nachher, beteiligteIds);
     return {
       plan_id: planId,
       halbjahr: plan.halbjahr,
@@ -1507,17 +1975,14 @@ export function berechneAusfallFolgen(
         teile[0]!.gilt_ab === plan.gilt_ab && teile[teile.length - 1]!.gilt_bis === plan.gilt_bis,
       uv_salden: beteiligt.map((p) => {
         const id = m.personen[p]!.person_id;
-        const vorher = v.saldenAktiv.get(id)?.saldo_ch ?? 0;
-        let summe = 0;
-        m.abschnitte.forEach((a, s) => {
-          if (a.plan_id === planId) summe += (last[p * S + s]! - m.ist[p * S + s]!) * a.tage;
-        });
+        const d = durchschnitte.get(id)!;
         return {
           person_id: id,
           kuerzel: m.personen[p]!.kuerzel,
-          vorher_ch: vorher,
+          vorher_ch: v.saldenAktiv.get(id)?.saldo_ch ?? 0,
           nachher_ch: n.saldenAktiv.get(id)?.saldo_ch ?? 0,
-          durchschnitt_ch: vorher + Math.round(summe / teile[0]!.halbjahr_tage),
+          durchschnitt_vorher_ch: d.vorher_ch,
+          durchschnitt_ch: d.nachher_ch,
         };
       }),
       neue_konflikte: n.konflikte.filter((k) => !vSet.has(sig(k))),
@@ -1551,9 +2016,11 @@ export function berechneAusfallFolgen(
       saldo_vorher_ch: spalten.map(({ s }) => m.ist[p * S + s]! - m.soll[p * S + s]!),
       saldo_nachher_ch: spalten.map(({ s }) => last[p * S + s]! - m.soll[p * S + s]!),
     })),
-    klassen: [...new Set([...zuege.map((z) => z.pos), ...offen].map((p) => klasseVon(p.lg)))].sort((a, b) =>
-      a.localeCompare(b, "de", { numeric: true }),
-    ),
+    klassen: [
+      ...new Set(
+        [...zuege.map((z) => z.pos.lg), ...offen.map((p) => p.lg), ...entfallendeDoppel.map((d) => d.lg)].map(klasseVon),
+      ),
+    ].sort((a, b) => a.localeCompare(b, "de", { numeric: true })),
     offene: offen.map((p) => ({
       lerngruppe_id: p.lg.lerngruppe_id,
       fach_kuerzel: abzug.faecher.find((f) => f.fach_id === p.fach_id)?.kuerzel ?? "?",
@@ -1561,6 +2028,17 @@ export function berechneAusfallFolgen(
       bezeichnung: p.lg.bezeichnung,
       stunden_ch: Math.max(...p.last),
     })),
+    entfallende_doppelbesetzungen: entfallendeDoppel.flatMap((d) =>
+      d.teile.map((t) => ({
+        lerngruppe_id: d.lg.lerngruppe_id,
+        fach_kuerzel: abzug.faecher.find((f) => f.fach_id === d.fach_id)?.kuerzel ?? "?",
+        klasse: klasseVon(d.lg),
+        bezeichnung: d.lg.bezeichnung,
+        stunden_ch: t.deputat_stunden_ch,
+        gilt_ab: t.gilt_ab,
+        gilt_bis: t.gilt_bis,
+      })),
+    ),
     halbjahre,
     aenderungen,
   };
@@ -1578,7 +2056,11 @@ export function wendeAusfallAenderungenAn(abzug: PlanAbzug, aenderungen: Ausfall
         ziel_tabelle: "zuteilung",
         ziel_id: a.lerngruppe_id,
         aktion: a.aktion,
-        payload_json: JSON.stringify(a.aktion === "set" ? { ...a, ebene: EBENE_ENTSCHEIDUNG } : a),
+        payload_json: JSON.stringify(
+          a.aktion === "set"
+            ? { ...a, ebene: EBENE_ENTSCHEIDUNG, doppelbesetzung: Boolean(a.doppelbesetzung) }
+            : { ...a, doppelbesetzung: Boolean(a.doppelbesetzung) },
+        ),
       })),
     },
     probe,
