@@ -209,6 +209,7 @@ export function Schritt4Ruecklaeufe() {
   async function handleExcelUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    melde(null);
     setGelesen(null);
     setLiestDatei(true);
     try {
@@ -237,7 +238,7 @@ export function Schritt4Ruecklaeufe() {
   }
 
   async function handleCommitExcel() {
-    if (!excelPruefung || excelPruefung.fehler_anzahl > 0) return;
+    if (!excelPruefung || excelPruefung.fehler_anzahl > 0 || !kannSchreiben || fachGesperrt) return;
     const eintraege: Vorschlagseintrag[] = excelPruefung.zeilen.map((z) => ({
       lerngruppe_id: z.lerngruppe_id,
       person_id: z.aufgeloest_person_id,
@@ -434,7 +435,7 @@ export function Schritt4Ruecklaeufe() {
                   </strong>
                 </div>
                 <Knopf
-                  disabled={busy || excelPruefung.fehler_anzahl > 0 || !kannSchreiben}
+                  disabled={busy || excelPruefung.fehler_anzahl > 0 || !kannSchreiben || fachGesperrt}
                   onClick={handleCommitExcel}
                   className="rounded bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
                 >

@@ -96,6 +96,8 @@ interface UvKontext {
     art: A,
     teil: Record<string, UvEntwuerfe[A][string] | null> | null,
   ) => void;
+  /** Meldet, ob eine geöffnete Schublade ungespeicherte Texteingaben hält (z. B. Kurzbegründung). */
+  setzeSchubladeUngespeichert: (offen: boolean) => void;
 }
 
 const Kontext = createContext<UvKontext | null>(null);
