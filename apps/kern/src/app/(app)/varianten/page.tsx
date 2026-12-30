@@ -2,8 +2,12 @@ import Link from "next/link";
 import { eq } from "drizzle-orm";
 import { planstand } from "@fachwerk/schema";
 import {
+  ermittleJahrespaar,
   ermittleWirksameZuteilungen,
+  holeJahrespaarLerngruppen,
+  istGekoppeltesPlanungsPaar,
   ladePlanAbzugAusDb,
+  standardZeitraumFuerLerngruppe,
   vergleicheVarianteMitHauptplan,
 } from "@fachwerk/fach";
 import { Kontexthinweis } from "@/components/AppShell";
@@ -74,8 +78,12 @@ export default async function VariantenPage({
   const { plan } = ctx;
   const basisVersion =
     db.select().from(planstand).where(eq(planstand.plan_id, plan.plan_id)).all()[0]?.version ?? 1;
-  const jahrespaar = abzug.planstaende.filter((p) => [plan.plan_id, plan.partner_plan_id].includes(p.plan_id));
-  const hj1Plan = jahrespaar.find((p) => p.halbjahr.endsWith("-1")) ?? plan;
+  const paar = ermittleJahrespaar(abzug, plan.plan_id);
+  const gekoppelt = Boolean(paar && istGekoppeltesPlanungsPaar(paar));
+  const jahrespaar = paar
+    ? [paar.plan, ...(gekoppelt && paar.partner ? [paar.partner] : [])]
+    : [plan];
+  const hj1Plan = jahrespaar.find((p) => p.halbjahr.endsWith("-1")) ?? null;
   const hj2Plan = jahrespaar.find((p) => p.halbjahr.endsWith("-2")) ?? null;
 
   const varianten = ctx.variantenFuerPlan.map((v) => ({
@@ -97,26 +105,29 @@ export default async function VariantenPage({
     }
   }
 
-  const partnerPlan = plan.partner_plan_id
-    ? abzug.planstaende.find((p) => p.plan_id === plan.partner_plan_id && p.art !== "Variante")
-    : null;
-  const koppelMitPartner = plan.art === "Planung" && partnerPlan?.art === "Planung";
-  const aktivePlanIds = koppelMitPartner ? [plan.plan_id, partnerPlan!.plan_id] : [plan.plan_id];
+  const paarLgs = paar ? holeJahrespaarLerngruppen(abzug, paar) : [];
 
-  const lerngruppen = abzug.lerngruppen
-    .filter((l) => aktivePlanIds.includes(l.plan_id) && l.wochenstunden_ch > 0)
+  const lerngruppen = paarLgs
+    .filter((l) => l.wochenstunden_ch > 0)
     .map((l) => {
       const aufg = aufgById.get(l.aufgabe_id);
       const f = aufg?.fach_id ? fachById.get(aufg.fach_id) : undefined;
       const cur = hauptBesetzung.get(l.lerngruppe_id);
+      const stdZr = paar
+        ? standardZeitraumFuerLerngruppe(l, paar)
+        : { gilt_ab: plan.gilt_ab, gilt_bis: plan.gilt_bis };
+      const rawAb = cur?.gilt_ab ?? stdZr.gilt_ab;
+      const rawBis = cur?.gilt_bis ?? stdZr.gilt_bis;
+      const giltAb = rawAb < stdZr.gilt_ab || rawAb > stdZr.gilt_bis ? stdZr.gilt_ab : rawAb;
+      const giltBis = rawBis > stdZr.gilt_bis || rawBis < giltAb ? stdZr.gilt_bis : rawBis;
       return {
         lerngruppe_id: l.lerngruppe_id,
         label: `${f?.kuerzel ?? "?"} · ${lerngruppeMitJahrgang(l.jahrgang, l.bezeichnung)} (${l.kursart}, ${l.gilt_in})`,
         wochenstunden_ch: l.wochenstunden_ch,
         aktuell_person_id: cur?.person_id ?? null,
         aktuell_person_kuerzel: cur ? (personById.get(cur.person_id)?.kuerzel ?? cur.person_id) : null,
-        aktuell_gilt_ab: cur?.gilt_ab ?? (l.gilt_in === "nur 2. HJ" && hj2Plan ? hj2Plan.gilt_ab : hj1Plan.gilt_ab),
-        aktuell_gilt_bis: cur?.gilt_bis ?? (l.gilt_in === "nur 1. HJ" ? hj1Plan : (hj2Plan ?? hj1Plan)).gilt_bis,
+        aktuell_gilt_ab: giltAb,
+        aktuell_gilt_bis: giltBis,
       };
     })
     .sort((a, b) => a.label.localeCompare(b.label, "de"));
@@ -133,7 +144,8 @@ export default async function VariantenPage({
         <h1 className="text-2xl font-semibold text-slate-900">Varianten vergleichen</h1>
         <p className="mt-1 text-sm text-slate-600">
           Planungsstand <strong>{plan.halbjahr}</strong> (Version {basisVersion}) · Eine Variante
-          enthält nur ihre Abweichungen vom Hauptplan; verglichen werden beide Halbjahre.
+          enthält nur ihre Abweichungen vom Hauptplan;{" "}
+          {gekoppelt ? "verglichen werden beide Halbjahre." : "verglichen wird das aktive Halbjahr."}
         </p>
         <Link
           href={`/varianten/ausfall?plan=${encodeURIComponent(ctx.plan.plan_id)}`}
@@ -148,7 +160,8 @@ export default async function VariantenPage({
         planId={plan.plan_id}
         planHalbjahr={plan.halbjahr}
         basisVersion={basisVersion}
-        hj1Range={{ ab: hj1Plan.gilt_ab, bis: hj1Plan.gilt_bis }}
+        planRange={{ ab: plan.gilt_ab, bis: plan.gilt_bis }}
+        hj1Range={hj1Plan ? { ab: hj1Plan.gilt_ab, bis: hj1Plan.gilt_bis } : null}
         hj2Range={hj2Plan ? { ab: hj2Plan.gilt_ab, bis: hj2Plan.gilt_bis } : null}
         varianten={varianten}
         vergleich={vergleich}

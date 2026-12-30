@@ -17,8 +17,8 @@ import { AMPEL } from "./faecher/ampel";
 
 export const dynamic = "force-dynamic";
 
-function jahreslaufHinweis(planHalbjahr?: string): { phase: string; hinweis: string } {
-  const monat = new Date().getMonth() + 1;
+function jahreslaufHinweis(heuteIso: string, planHalbjahr?: string): { phase: string; hinweis: string } {
+  const monat = Number.parseInt(heuteIso.slice(5, 7), 10);
   if (monat >= 2 && monat <= 4) {
     return {
       phase: "Frühjahr – Ausgangslage & Fachkontrolle",
@@ -184,7 +184,7 @@ export default async function LagebildPage({
   const ctx = loesePlanKontext(abzug, sp.plan, sp.variante);
   const lagebild = berechneLagebild(abzug, ctx.planId, heute, ctx.zuteilungenOverride, ctx.varianteId);
   const gvpWs = ctx.planId ? berechneAufgabenGvpWorkspace(abzug, ctx.planId, heute) : null;
-  const lauf = jahreslaufHinweis(ctx.plan?.halbjahr);
+  const lauf = jahreslaufHinweis(heute, ctx.plan?.halbjahr);
 
   // Aktiver UV-Fortschritt (UI/UX-Konzept 4.1 Punkt 3): aktiver Planungs-Stand oder erster Planungs-Stand
   const uvPlan =

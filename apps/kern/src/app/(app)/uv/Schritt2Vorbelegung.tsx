@@ -110,6 +110,7 @@ export function Schritt2Vorbelegung() {
         stufe: fr.stufe,
         stunden_soll_ch: stundenAlsCh(fr.std),
         toleranz_ch: stundenAlsCh(fr.tol),
+        erwartete_version: ws.plan.version ?? 1,
       },
       { fehler: "Fachrahmen konnte nicht gespeichert werden.", erfolg: "Optionaler Fachrahmen gespeichert." },
     );
@@ -307,7 +308,12 @@ export function Schritt2Vorbelegung() {
                         onClick={() =>
                           sendeUv(
                             "fachrahmen_entfernen",
-                            { person_id: z.person_id, fach_id: fachId, stufe: z.stufe },
+                            {
+                              person_id: z.person_id,
+                              fach_id: fachId,
+                              stufe: z.stufe,
+                              erwartete_version: ws.plan.version ?? 1,
+                            },
                             {
                               fehler: "Fachrahmen konnte nicht entfernt werden.",
                               erfolg: "Fachrahmen-Eintrag entfernt.",

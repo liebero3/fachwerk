@@ -17,6 +17,7 @@ import {
   person,
   planstand,
   restoreVerifiedBackup,
+  runMigrations,
   SCHEMA_MIGRATIONS,
   toCentihours,
   withImmediateTransaction,
@@ -305,6 +306,147 @@ describe("@fachwerk/schema", () => {
       expect(tables).toEqual(["portal_kopplungscode", "portal_paket_log", "portal_verbindung"]);
     } finally {
       migrated.sqlite.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("aktualisiert veraltete v_einsatz_unterricht-View in bestehender v6-DB idempotent ohne Schema-Versionssprung", () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(6);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-view-v6-"));
+    const dbPath = path.join(tmpDir, "alt-view-v6.sqlite");
+    const init = openFachwerkDb(dbPath);
+    try {
+      // Simuliere eine Bestands-v6-Datenbank mit der alten View-Definition (ohne p.art='Planung' AND p_partner.art='Planung')
+      init.sqlite.exec(`
+        DROP VIEW IF EXISTS "v_einsatz_unterricht";
+        CREATE VIEW "v_einsatz_unterricht" AS
+        SELECT l.plan_id, z.person_id, l.aufgabe_id,
+               SUM(CASE WHEN z.doppelbesetzung = 0 THEN z.deputat_stunden_ch ELSE 0 END) AS unterrichtsstunden_ch,
+               SUM(CASE WHEN z.doppelbesetzung = 1 THEN z.deputat_stunden_ch ELSE 0 END) AS doppelbesetzung_ch
+        FROM lerngruppe l JOIN zuteilung z ON z.lerngruppe_id = l.lerngruppe_id
+        GROUP BY z.person_id, l.aufgabe_id, l.plan_id;
+      `);
+      expect(getSchemaVersion(init.sqlite)).toBe(6);
+    } finally {
+      init.sqlite.close();
+    }
+
+    // Erneutes Öffnen erneuert die View idempotent bei gleicher Schemaversion 6
+    const reopened = openFachwerkDb(dbPath);
+    try {
+      expect(getSchemaVersion(reopened.sqlite)).toBe(6);
+      const viewSql = (
+        reopened.sqlite
+          .prepare(`SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'v_einsatz_unterricht'`)
+          .get() as { sql: string }
+      ).sql;
+      expect(viewSql).toContain("p_partner.art = 'Planung'");
+      expect(viewSql).toContain("p.art = 'Planung'");
+
+      // Gemischtes Paar (1. HJ gültig + 2. HJ Planung) darf keine Partner-Lerngruppen in v_einsatz_unterricht mischen
+      const q = { erfasst_quelle: "Test", stand: "2027-08-15" };
+      reopened.db
+        .insert(planstand)
+        .values([
+          {
+            plan_id: "2027/28-1",
+            halbjahr: "2027/28-1",
+            gilt_ab: "2027-08-01",
+            gilt_bis: "2028-01-31",
+            art: "gültig",
+            partner_plan_id: null,
+            bezeichnung: "HJ1",
+            ...q,
+          },
+          {
+            plan_id: "2027/28-2",
+            halbjahr: "2027/28-2",
+            gilt_ab: "2028-02-01",
+            gilt_bis: "2028-07-31",
+            art: "Planung",
+            partner_plan_id: "2027/28-1",
+            bezeichnung: "HJ2",
+            ...q,
+          },
+        ])
+        .run();
+      reopened.sqlite
+        .prepare(`UPDATE planstand SET partner_plan_id = '2027/28-2' WHERE plan_id = '2027/28-1'`)
+        .run();
+      reopened.db.insert(fach).values({ fach_id: "F_M", kuerzel: "M", bezeichnung: "Mathe", ...q }).run();
+      reopened.db
+        .insert(aufgabe)
+        .values({ aufgabe_id: "A_M", bezeichnung: "Mathe Sek I", art: "Unterricht", fach_id: "F_M", stufe: "Sek I", ...q })
+        .run();
+      reopened.db.insert(person).values({ person_id: "P1", kuerzel: "AA", name: "Alpha", ...q }).run();
+      reopened.db
+        .insert(lerngruppe)
+        .values([
+          {
+            lerngruppe_id: "LG1",
+            plan_id: "2027/28-1",
+            aufgabe_id: "A_M",
+            jahrgang: "5",
+            bezeichnung: "5a",
+            kursart: "Klassenverband",
+            wochenstunden_ch: 400,
+            gilt_in: "beide",
+            ...q,
+          },
+          {
+            lerngruppe_id: "LG2",
+            plan_id: "2027/28-2",
+            aufgabe_id: "A_M",
+            jahrgang: "5",
+            bezeichnung: "5a",
+            kursart: "Klassenverband",
+            wochenstunden_ch: 400,
+            gilt_in: "beide",
+            ...q,
+          },
+        ])
+        .run();
+      reopened.db
+        .insert(zuteilung)
+        .values([
+          {
+            lerngruppe_id: "LG1",
+            person_id: "P1",
+            ebene: "Entscheidung der Schulleitung",
+            gilt_ab: "2027-08-01",
+            gilt_bis: "2028-07-31",
+            wochenstunden_ch: 400,
+            deputat_stunden_ch: 400,
+            ...q,
+          },
+          {
+            lerngruppe_id: "LG2",
+            person_id: "P1",
+            ebene: "Entscheidung der Schulleitung",
+            gilt_ab: "2028-02-01",
+            gilt_bis: "2028-07-31",
+            wochenstunden_ch: 400,
+            deputat_stunden_ch: 400,
+            ...q,
+          },
+        ])
+        .run();
+
+      const rowsHj2 = reopened.sqlite
+        .prepare(`SELECT person_id, unterrichtsstunden_ch FROM v_einsatz_unterricht WHERE plan_id = '2027/28-2'`)
+        .all() as Array<{ person_id: string; unterrichtsstunden_ch: number }>;
+      // Ohne den Partner-Filter wäre LG1 (gilt bis 2028-07-31) im 2. HJ doppelt gezählt worden (800 statt 400)!
+      expect(rowsHj2).toEqual([{ person_id: "P1", unterrichtsstunden_ch: 400 }]);
+    } finally {
+      reopened.sqlite.close();
+    }
+
+    // Read-only Verbindung darf in runMigrations nicht scheitern
+    const ro = new Database(dbPath, { readonly: true });
+    try {
+      expect(runMigrations(ro)).toBe(6);
+    } finally {
+      ro.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

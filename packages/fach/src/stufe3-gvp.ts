@@ -3224,8 +3224,9 @@ export function erstelleGvpFassung(
   };
   pruefeVersionFrei(" Bitte eine neue Versionsnummer vergeben.");
 
-  const jetzt = new Date().toISOString();
-  const stand = lokalesDatumDe();
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const stand = lokalesDatumDe(now);
   const snapshot = baueGvpFassungAbzug(abzug, params.plan_id, version, stand);
 
   let backupName: string | null = null;

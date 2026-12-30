@@ -1,5 +1,6 @@
 import { formatHours } from "@fachwerk/schema/client";
 import type { AusfallErgebnis, AusfallFolgen } from "@fachwerk/fach";
+import { heuteDe } from "../../../../lib/anzeige";
 
 export const datum = (iso: string) => iso.split("-").reverse().join(".");
 
@@ -40,7 +41,7 @@ export function Umbesetzungsliste({
         </h1>
         <p>
           {datum(ergebnis.gilt_ab)} bis {datum(ergebnis.gilt_bis)} · Planstand {ergebnis.halbjahr} ({ergebnis.plan_art})
-          · gedruckt am {new Date().toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" })}
+          · gedruckt am {datum(heuteDe())}
         </p>
         <p className="mt-1 font-semibold">
           Arbeitsstand, keine Entscheidung. Im SVWS von Hand einzutragen; Verfügbarkeit im Stundenraster nicht geprüft.

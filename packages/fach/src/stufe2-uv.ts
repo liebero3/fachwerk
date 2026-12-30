@@ -115,13 +115,37 @@ export function ermittleJahrespaar(abzug: PlanAbzug, planId: string): Jahrespaar
 }
 
 /** True genau dann, wenn beide Halbjahre des Jahrespaars gemeinsam im Status „Planung“ sind. */
-function istGekoppeltesPlanungsPaar(paar: JahrespaarInfo): boolean {
+export function istGekoppeltesPlanungsPaar(paar: JahrespaarInfo): boolean {
   return paar.partner !== null && paar.plan.art === "Planung" && paar.partner.art === "Planung";
 }
 
 /** IDs der gekoppelten Pläne: nur bei gemeinsamem Planungs-Jahrespaar beide Halbjahre, sonst strikt der aktive Planstand. */
-function planungsPlanIds(paar: JahrespaarInfo): string[] {
+export function planungsPlanIds(paar: JahrespaarInfo): string[] {
   return istGekoppeltesPlanungsPaar(paar) ? [paar.plan.plan_id, paar.partner!.plan_id] : [paar.plan.plan_id];
+}
+
+/**
+ * Liefert die wirksamen Fachrahmen des Planstands (im gekoppelten Planungs-Jahrespaar inkl. Partner),
+ * deterministisch dedupliziert nach (person_id, fach_id, stufe) mit Vorrang für `paar.plan.plan_id`.
+ */
+function holeWirksameFachrahmen(
+  abzug: PlanAbzug,
+  paar: JahrespaarInfo,
+): NonNullable<PlanAbzug["fachrahmen"]> {
+  const plIds = new Set(planungsPlanIds(paar));
+  const kandidaten = (abzug.fachrahmen ?? [])
+    .filter((fr) => plIds.has(fr.plan_id))
+    .sort((a, b) => {
+      const pa = a.plan_id === paar.plan.plan_id ? 0 : 1;
+      const pb = b.plan_id === paar.plan.plan_id ? 0 : 1;
+      return pa - pb || a.plan_id.localeCompare(b.plan_id);
+    });
+  const nachSchluessel = new Map<string, NonNullable<PlanAbzug["fachrahmen"]>[number]>();
+  for (const fr of kandidaten) {
+    const sig = `${fr.person_id}|${fr.fach_id}|${fr.stufe}`;
+    if (!nachSchluessel.has(sig)) nachSchluessel.set(sig, fr);
+  }
+  return [...nachSchluessel.values()];
 }
 
 export function holeJahrespaarLerngruppen(abzug: PlanAbzug, paar: JahrespaarInfo): LerngruppeRec[] {
@@ -142,7 +166,7 @@ export function standardZeitraumFuerLerngruppe(
 ): { gilt_ab: string; gilt_bis: string } {
   const zeitraum = ({ gilt_ab, gilt_bis }: PlanstandRec) => ({ gilt_ab, gilt_bis });
   // P1-1: Sobald das Jahrespaar nicht beidseitig in Planung ist, bleibt der Standardzeitraum strikt im aktiven Halbjahr.
-  if (!istGekoppeltesPlanungsPaar(paar)) return zeitraum(paar.plan);
+  if (!paar.ist_planung || !istGekoppeltesPlanungsPaar(paar)) return zeitraum(paar.plan);
   if (lg.gilt_in === "nur 1. HJ" && paar.hj1) return zeitraum(paar.hj1);
   if (lg.gilt_in === "nur 2. HJ" && paar.hj2) return zeitraum(paar.hj2);
   return { gilt_ab: paar.paar_ab, gilt_bis: paar.paar_bis };
@@ -667,12 +691,7 @@ export function berechneErweiterteUvKonflikte(
   }
 
   // 🟠 P2-10: Prüfung optionaler Fachrahmen (Hauptentwurf 2.4)
-  const frRelevantePlIds = new Set(planungsPlanIds(paar));
-  const seenFr = new Set<string>();
-  for (const fr of (abzug.fachrahmen ?? []).filter((x) => frRelevantePlIds.has(x.plan_id))) {
-    const frSig = `${fr.person_id}|${fr.fach_id}|${fr.stufe}`;
-    if (seenFr.has(frSig)) continue;
-    seenFr.add(frSig);
+  for (const fr of holeWirksameFachrahmen(abzug, paar)) {
     let istFachCh = 0;
     for (const w of wirksam) {
       if (w.zuteilung.person_id !== fr.person_id) continue;
@@ -1392,10 +1411,8 @@ export function berechneUvWorkspace(
     }),
   };
 
-  // Optionaler Fachrahmen (bei gemischtem Status strikt nur der aktive Planstand)
-  const frPlIds = new Set(planungsPlanIds(paar));
-  const fachrahmenListe = (abzug.fachrahmen ?? [])
-    .filter((fr) => frPlIds.has(fr.plan_id))
+  // Optionaler Fachrahmen (deterministisch dedupliziert mit Vorrang für paar.plan.plan_id; bei gemischtem Status strikt aktiver Plan)
+  const fachrahmenListe = holeWirksameFachrahmen(abzug, paar)
     .map((fr) => {
       const p = personById.get(fr.person_id);
       const f = fachById.get(fr.fach_id);
@@ -2517,7 +2534,13 @@ export function sammelVorbelegungAusVorgaenger(
         continue;
       }
       const p = personById.get(prevPid);
-      if (!p || (p.abgang_voraussichtlich && p.abgang_voraussichtlich < paar.paar_ab)) {
+      const stdZr = standardZeitraumFuerLerngruppe(lg, paar);
+      if (
+        !p ||
+        (p.abgang_voraussichtlich &&
+          p.abgang_sicherheit !== "rechnerisch" &&
+          p.abgang_voraussichtlich < stdZr.gilt_ab)
+      ) {
         uebersprungen += 1;
         hinweise.push(`${lg.bezeichnung}: bisherige Lehrkraft (${p?.kuerzel ?? prevPid}) ist im Planjahr ausgeschieden.`);
         continue;
@@ -2579,23 +2602,25 @@ export function speichereFachrahmen(
     if (!abzug.faecher.some((f) => f.fach_id === params.fach_id)) {
       throw new Fachfehler("Fach nicht gefunden.", 404);
     }
-    conn.db
-      .insert(fachrahmen)
-      .values({
-        person_id: params.person_id,
-        plan_id: paar.plan.plan_id,
-        fach_id: params.fach_id,
-        stufe: params.stufe,
-        stunden_soll_ch: params.stunden_soll_ch,
-        toleranz_ch: params.toleranz_ch,
-        erfasst_quelle: "Schulleitung",
-        stand,
-      })
-      .onConflictDoUpdate({
-        target: [fachrahmen.person_id, fachrahmen.plan_id, fachrahmen.fach_id, fachrahmen.stufe],
-        set: { stunden_soll_ch: params.stunden_soll_ch, toleranz_ch: params.toleranz_ch, stand },
-      })
-      .run();
+    for (const pid of planungsPlanIds(paar)) {
+      conn.db
+        .insert(fachrahmen)
+        .values({
+          person_id: params.person_id,
+          plan_id: pid,
+          fach_id: params.fach_id,
+          stufe: params.stufe,
+          stunden_soll_ch: params.stunden_soll_ch,
+          toleranz_ch: params.toleranz_ch,
+          erfasst_quelle: "Schulleitung",
+          stand,
+        })
+        .onConflictDoUpdate({
+          target: [fachrahmen.person_id, fachrahmen.plan_id, fachrahmen.fach_id, fachrahmen.stufe],
+          set: { stunden_soll_ch: params.stunden_soll_ch, toleranz_ch: params.toleranz_ch, stand },
+        })
+        .run();
+    }
     const version = erhoehePaarVersion(conn, paar, stand);
     protokolliere(conn, {
       zeitpunkt: jetzt,

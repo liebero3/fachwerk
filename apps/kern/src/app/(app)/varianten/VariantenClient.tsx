@@ -150,6 +150,7 @@ export function VariantenClient({
   planId,
   planHalbjahr,
   basisVersion,
+  planRange,
   hj1Range,
   hj2Range,
   varianten,
@@ -160,7 +161,8 @@ export function VariantenClient({
   planId: string;
   planHalbjahr: string;
   basisVersion: number;
-  hj1Range: { ab: string; bis: string };
+  planRange: { ab: string; bis: string };
+  hj1Range: { ab: string; bis: string } | null;
   hj2Range: { ab: string; bis: string } | null;
   varianten: VarianteOption[];
   vergleich: VarianteVergleichDaten | null;
@@ -199,10 +201,12 @@ export function VariantenClient({
   const selectedLg = lerngruppen.find((l) => l.lerngruppe_id === umbesetzung.lgId);
   const zuteilungRange = selectedLg
     ? { ab: selectedLg.aktuell_gilt_ab, bis: selectedLg.aktuell_gilt_bis }
-    : hj1Range;
-  const activeRange = { zuteilung: zuteilungRange, hj1: hj1Range, hj2: hj2Range ?? zuteilungRange }[
-    umbesetzung.zeitraum
-  ];
+    : (hj1Range ?? hj2Range ?? planRange);
+  const activeRange = {
+    zuteilung: zuteilungRange,
+    hj1: hj1Range ?? zuteilungRange,
+    hj2: hj2Range ?? zuteilungRange,
+  }[umbesetzung.zeitraum];
   const planUrl = `/varianten?plan=${encodeURIComponent(planId)}`;
 
   /** Schreibt an die Varianten-API; `pfad` ist leer (Anlegen) oder „/<Variante>“. */
@@ -527,7 +531,7 @@ export function VariantenClient({
                     onWert={(zeitraum) => setze({ zeitraum })}
                     optionen={[
                       ["zuteilung", `Gesamte Zuteilung (${selectedLg?.aktuell_gilt_ab}–${selectedLg?.aktuell_gilt_bis})`],
-                      ["hj1", `Nur 1. HJ (${hj1Range.ab}–${hj1Range.bis})`],
+                      ...(hj1Range ? [["hj1", `Nur 1. HJ (${hj1Range.ab}–${hj1Range.bis})`] as const] : []),
                       ...(hj2Range ? [["hj2", `Nur 2. HJ / Wechsel ab ${hj2Range.ab}`] as const] : []),
                     ]}
                     className="rounded border border-slate-300 bg-white px-2 py-1.5"

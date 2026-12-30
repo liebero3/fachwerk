@@ -6,6 +6,7 @@ import {
   berechneUvWorkspace,
   ermittleJahrespaar,
   holeJahrespaarLerngruppen,
+  planungsPlanIds,
   type UvLerngruppeZeile,
 } from "./stufe2-uv.ts";
 import { lokalesDatumDe } from "./stufe3-helfer.ts";
@@ -527,7 +528,7 @@ export async function pruefeFachschaftsExcel(
 
   const paar = ermittleJahrespaar(abzug, planId);
   if (!paar) throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
-  const paarIds = new Set([paar.plan.plan_id, ...(paar.partner ? [paar.partner.plan_id] : [])]);
+  const paarIds = new Set(planungsPlanIds(paar));
   if (!paarIds.has(metaPlanId)) {
     throw new Fachfehler(
       `Excel-Vorlage gehört zu Planstand „${metaPlanId}“, aktiv ist jedoch ${paar.plan.halbjahr}.`,

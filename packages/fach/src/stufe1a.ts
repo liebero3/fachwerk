@@ -20,6 +20,7 @@ import {
   ermittleAktuellsteNachweise,
   hatEinsatzNachfolge,
   istFormaleQualifikation,
+  lokalesDatumAusZeitstempelDe,
   lokalesDatumDe,
 } from "./stufe3-helfer.ts";
 import {
@@ -559,7 +560,7 @@ export function berechneLagebild(
       id: imp.entwurf_id,
       typ: "import_entwurf",
       titel: `Unterbrochener SVWS-Import (${imp.ziel_plan_id})`,
-      detail: `Modus: ${imp.modus} · aktualisiert ${imp.aktualisiert_am.slice(0, 10)}`,
+      detail: `Modus: ${imp.modus} · aktualisiert ${lokalesDatumAusZeitstempelDe(imp.aktualisiert_am)}`,
       href: "/import",
     });
   }
@@ -696,7 +697,7 @@ export function berechneLagebild(
     if (!p) continue;
     fristen.push({
       id: `rm_${rm.rueckmeldung_id}`,
-      datum: rm.erstellt_am.slice(0, 10),
+      datum: lokalesDatumAusZeitstempelDe(rm.erstellt_am),
       kategorie: "rueckmeldung",
       dringlichkeit: "hoch",
       titel: `Unstimmigkeit gemeldet (${p.kuerzel} – ${rm.bezug_typ})`,

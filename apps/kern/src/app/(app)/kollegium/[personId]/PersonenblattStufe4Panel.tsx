@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { lokalesDatumAusZeitstempelDe } from "@fachwerk/portal-paket/client";
 import { formatHours } from "@fachwerk/schema/client";
 import type { PersonenblattDaten, VereinbarungDetailRec } from "@fachwerk/fach";
 import { Meldung } from "@/components/ui";
@@ -181,7 +182,7 @@ export function PersonenblattStufe4Panel({
                     <div>
                       <Marke farbe={farbe}>{label}</Marke>{" "}
                       <strong className="text-slate-900">{r.bezug_typ}</strong> ({r.bezug_id}) ·{" "}
-                      <span className="font-mono text-slate-500">{r.erstellt_am.slice(0, 10)}</span>
+                      <span className="font-mono text-slate-500">{lokalesDatumAusZeitstempelDe(r.erstellt_am)}</span>
                       <p className="mt-1 text-slate-800">{r.text_inhalt}</p>
                       {r.antwort_text && (
                         <p className="mt-1 rounded bg-slate-50 px-2 py-1 text-slate-700">
