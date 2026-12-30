@@ -66,6 +66,10 @@ const html = `<!doctype html>
     button.sec { background: #e2e8f0; color: #0f172a; }
     button:disabled { opacity: .5; cursor: not-allowed; }
     input[type="number"] { width: 8rem; padding: .4rem .5rem; border: 1px solid #cbd5e1; border-radius: 6px; }
+    input[type="password"], input[type="text"] { flex: 1 1 18rem; min-width: 14rem; padding: .45rem .6rem; border: 1px solid #cbd5e1; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; }
+    .salt-box { margin-top: 1rem; padding: .85rem; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; }
+    .salt-box label { display: block; font-size: .85rem; font-weight: 600; color: #1e293b; }
+    .hint { margin-top: .5rem; font-size: .8rem; line-height: 1.4; color: #475569; }
     pre { background: #f1f5f9; padding: .75rem; border-radius: 6px; font-size: .78rem; overflow-x: auto; max-height: 360px; }
     #status { margin-top: .85rem; font-size: .9rem; font-weight: 600; }
   </style>
@@ -81,6 +85,16 @@ const html = `<!doctype html>
     </p>
     <div class="row">
       <label>SVWS-Sicherung: <input id="svws-file" type="file" accept=".sqlite,.sqlite3,.zip" /></label>
+    </div>
+    <div class="salt-box">
+      <label for="bf-salt">Schulspezifischer Salt für Teilgruppen (empfohlen, mind. 16 Zeichen)</label>
+      <div class="row" style="margin-top: .5rem;">
+        <input id="bf-salt" type="password" autocomplete="off" spellcheck="false" placeholder="Mind. 16 Zeichen eingeben oder zufällig erzeugen" />
+        <button id="btn-salt-generate" class="sec" type="button">Zufälligen Salt erzeugen</button>
+        <button id="btn-salt-toggle" class="sec" type="button">Anzeigen</button>
+        <button id="btn-salt-download" class="sec" type="button" disabled>Salt lokal sichern</button>
+      </div>
+      <div id="salt-info" class="hint" aria-live="polite"></div>
     </div>
     <div class="row">
       <label>Abschnitt-ID (optional): <input id="abschnitt-id" type="number" placeholder="automatisch" /></label>
