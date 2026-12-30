@@ -156,6 +156,21 @@ describe("API-Integration /api/uv, /api/suche & UV-Schublade Zeitraum-Logik", ()
         .all()
         .filter((r) => r.person_id === "P_001" && r.fach_id === "F_CH" && r.stufe === "alle"),
     ).toHaveLength(0);
+
+    // 6. Wiederholtes fachrahmen_entfernen (bereits gelöscht) ist No-op und belässt Version unverändert
+    const noopDelRes = await POST(
+      postReq("http://localhost:3000/api/uv", {
+        aktion: "fachrahmen_entfernen",
+        plan_id: "2027/28-1",
+        person_id: "P_001",
+        fach_id: "F_CH",
+        stufe: "alle",
+        erwartete_version: startVersion + 2,
+      }),
+      ctx,
+    );
+    expect(noopDelRes.status).toBe(200);
+    expect(await noopDelRes.json()).toEqual({ ok: true, version: startVersion + 2 });
   });
 
   it("begrenzt UV-Schubladen-Startwerte & Schnellwahl im gemischten Jahrespaar strikt auf das Planungs-Halbjahr und ermöglicht Speichern über /api/uv", async () => {

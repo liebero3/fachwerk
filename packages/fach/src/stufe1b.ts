@@ -31,6 +31,7 @@ import { lokalesDatumDe } from "./stufe3-helfer.ts";
 import {
   felder,
   gehoertZumJahrespaar,
+  gekoppelterPlanungsPartner,
   geltendeStundentafeln,
   giltImHalbjahr,
   ladePlanstand,
@@ -888,9 +889,7 @@ export function vergleicheVarianteMitHauptplan(
   if (!variante || !variante.basis_plan_id) return null;
   const basis = abzug.planstaende.find((p) => p.plan_id === variante.basis_plan_id);
   if (!basis) return null;
-  const partner = basis.partner_plan_id
-    ? abzug.planstaende.find((p) => p.plan_id === basis.partner_plan_id)
-    : null;
+  const partner = gekoppelterPlanungsPartner(abzug.planstaende, basis);
 
   const lgById = new Map(abzug.lerngruppen.map((l) => [l.lerngruppe_id, l]));
   const aufgById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));

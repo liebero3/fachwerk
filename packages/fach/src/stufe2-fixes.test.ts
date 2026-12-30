@@ -1342,4 +1342,143 @@ describe("Korrektheits-Fixes (UV-Jahrespaar gemischt, Fachrahmen-Version, lokale
       conn.sqlite.close();
     }
   });
+
+  it("Fix 7: uebernehmePlanungZuGueltig bereinigt offene Partner-HJ-Varianten und vergleicheVarianteMitHauptplan liefert im gemischten Paar keinen partner_vergleich", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-var-partner-"));
+    const conn = openFachwerkDb(":memory:");
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+
+      // Variante auf dem Partner-HJ (2027/28-2) anlegen, solange beide Halbjahre in Planung sind
+      const { variante_plan_id: varHj2Id } = erstelleDeltaVariante(conn, {
+        basis_plan_id: "2027/28-2",
+        bezeichnung: "Partner-Variante HJ2",
+        benutzer_kennung: "test@sl",
+      });
+      const ws2 = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-2", "2027-06-01")!;
+      const lgDelta = ws2.lerngruppen.find((l) => l.wirksam)!;
+      const andereLk = ws2.lehrkraefte.find((p) => p.person_id !== lgDelta.wirksam!.person_id)!;
+      speichereVarianteZuteilungDelta(conn, {
+        variante_plan_id: varHj2Id,
+        lerngruppe_id: lgDelta.lerngruppe_id,
+        person_id: andereLk.person_id,
+        ersetzt_person_id: lgDelta.wirksam!.person_id,
+        gilt_ab: "2028-02-01",
+        gilt_bis: "2028-07-31",
+        wochenstunden_ch: lgDelta.wochenstunden_ch,
+        deputat_stunden_ch: lgDelta.wochenstunden_ch,
+        begruendung: "Vertrauliche Partner-Notiz",
+        benutzer_kennung: "test@sl",
+      });
+
+      // Im vollständig offenen Planungs-Jahrespaar wird partner_vergleich noch berechnet
+      const vglOffen = vergleicheVarianteMitHauptplan(ladePlanAbzugAusDb(conn.db), varHj2Id)!;
+      expect(vglOffen.partner_vergleich).not.toBeNull();
+      expect(vglOffen.partner_vergleich?.halbjahr).toBe("2027/28-1");
+
+      // Im gemischten Paar (1. HJ gültig oder abgeschlossen) darf vergleicheVarianteMitHauptplan KEINEN partner_vergleich liefern
+      const abzugVor = ladePlanAbzugAusDb(conn.db);
+      for (const artHj1 of ["gültig", "abgeschlossen"] as const) {
+        const abzugGemischt = {
+          ...abzugVor,
+          planstaende: abzugVor.planstaende.map((p) =>
+            p.plan_id === "2027/28-1" ? { ...p, art: artHj1 } : p,
+          ),
+        };
+        const vglGemischt = vergleicheVarianteMitHauptplan(abzugGemischt, varHj2Id)!;
+        expect(vglGemischt.partner_vergleich).toBeNull();
+      }
+
+      // Übergang 1. HJ -> gültig muss auch offene Varianten auf dem Partner-HJ (2027/28-2) samt Deltas bereinigen
+      const pktHj1: ImportPaketV1 = {
+        format: "fachwerk-import.v1",
+        erzeugt_am: "2027-08-01T08:00:00.000Z",
+        extraktor_version: "0.1.0",
+        schule: { schulnummer: "999001", schulform: "GY", bezeichnung: "Test", svws_revision: 70, is_tainted: false },
+        abschnitt: {
+          svws_abschnitt_id: 21,
+          schuljahr: "2027/28",
+          halbjahr: "2027/28-1",
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+        },
+        profil: "klassisch",
+        faecher: [],
+        personen: [],
+        kapazitaeten: [],
+        qualifikationen: [],
+        jahrgaenge: [],
+        klassenleitungen: [],
+        lerngruppen: [],
+        anrechnungen: [],
+        funktionen: [],
+        summenprobe_quelle: {
+          unterricht_deputat_gesamt_ch: 0,
+          anrechnung_gesamt_ohne_945_ch: 0,
+          je_lehrer_unterricht_ch: {},
+          je_lehrer_anrechnung_ch: {},
+        },
+        warnungen: [],
+        paket_sha256: "0".repeat(64),
+      };
+      const rk1 = vergleicheImportPaketMitUvPlan(ladePlanAbzugAusDb(conn.db), "2027/28-1", pktHj1);
+      uebernehmePlanungZuGueltig(conn, pktHj1, {
+        uv_plan_id: "2027/28-1",
+        backup_dir: path.join(tmpDir, "backups"),
+        benutzer_kennung: "test@sl",
+        bestaetige_abweichungen: rk1.eintraege.filter((e) => e.status !== "ok").map((e) => e.schluessel),
+      });
+
+      const restVarianten = conn.sqlite
+        .prepare(`SELECT plan_id FROM planstand WHERE plan_id = ?`)
+        .all(varHj2Id);
+      const restDeltas = conn.sqlite
+        .prepare(`SELECT aenderung_id FROM variante_aenderung WHERE variante_plan_id = ?`)
+        .all(varHj2Id);
+      expect(restVarianten).toHaveLength(0);
+      expect(restDeltas).toHaveLength(0);
+    } finally {
+      conn.sqlite.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Fix 8: entferneFachrahmen für nicht vorhandenen Eintrag ist ein echter No-op (kein Versionssprung, kein Protokolleintrag, kein Varianten-Drift)", () => {
+    const conn = openFachwerkDb(":memory:");
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+      const versionVon = (pid: string) =>
+        conn.db.select().from(planstand).where(eq(planstand.plan_id, pid)).all()[0]!.version;
+      const protokollAnzahl = () =>
+        (conn.sqlite.prepare(`SELECT COUNT(*) AS c FROM aenderungsprotokoll`).get() as { c: number }).c;
+
+      const { variante_plan_id } = erstelleDeltaVariante(conn, {
+        basis_plan_id: "2027/28-1",
+        bezeichnung: "Stabile Variante",
+        benutzer_kennung: "test@sl",
+      });
+
+      const vHj1Vor = versionVon("2027/28-1");
+      const vHj2Vor = versionVon("2027/28-2");
+      const protVor = protokollAnzahl();
+
+      const res = entferneFachrahmen(conn, {
+        plan_id: "2027/28-1",
+        person_id: "P_001",
+        fach_id: "F_CH",
+        stufe: "Sek II",
+        benutzer_kennung: "test@sl",
+        erwartete_version: vHj1Vor,
+      });
+
+      expect(res).toEqual({ version: vHj1Vor });
+      expect(versionVon("2027/28-1")).toBe(vHj1Vor);
+      expect(versionVon("2027/28-2")).toBe(vHj2Vor);
+      expect(protokollAnzahl()).toBe(protVor);
+      const vgl = vergleicheVarianteMitHauptplan(ladePlanAbzugAusDb(conn.db), variante_plan_id)!;
+      expect(vgl.basis_geaendert_seit_erstellung).toBe(false);
+    } finally {
+      conn.sqlite.close();
+    }
+  });
 });

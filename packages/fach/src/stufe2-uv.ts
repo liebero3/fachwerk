@@ -2647,7 +2647,7 @@ export function entferneFachrahmen(
 ): { version: number } {
   return inPlanung(conn, params.plan_id, ({ paar, jetzt, stand }) => {
     pruefePlanstandVersion(paar, params.erwartete_version);
-    conn.db
+    const res = conn.db
       .delete(fachrahmen)
       .where(
         and(
@@ -2658,6 +2658,9 @@ export function entferneFachrahmen(
         ),
       )
       .run();
+    if (res.changes === 0) {
+      return { version: paar.plan.version ?? 1 };
+    }
     const version = erhoehePaarVersion(conn, paar, stand);
     // P2-17: Entfernen des Fachrahmens sauber im Änderungsprotokoll festhalten
     protokolliere(conn, {

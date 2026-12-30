@@ -1274,10 +1274,15 @@ export function uebernehmePlanungZuGueltig(
       )
       .run(planId);
 
-    // P2-18 & R9: Offene Delta-Varianten, die auf diesem nun gültigen Planstand aufbauen, sauber entfernen
-    const alteVarianten = conn.sqlite
-      .prepare(`SELECT plan_id FROM planstand WHERE art = 'Variante' AND basis_plan_id = ?`)
-      .all(planId) as Array<{ plan_id: string }>;
+    // P2-18 & R9: Offene Delta-Varianten dieses Planstands UND seines gekoppelten Partner-Halbjahrs sauber entfernen
+    // (Varianten erfordern ein vollständig offenes Planungs-Jahrespaar, sodass keine verwaisten Partner-Varianten bleiben).
+    const variantenBasisIds = paar.partner ? [planId, paar.partner.plan_id] : [planId];
+    const alteVarianten = variantenBasisIds.flatMap(
+      (bid) =>
+        conn.sqlite
+          .prepare(`SELECT plan_id FROM planstand WHERE art = 'Variante' AND basis_plan_id = ?`)
+          .all(bid) as Array<{ plan_id: string }>,
+    );
     for (const v of alteVarianten) {
       const vaIds = conn.sqlite
         .prepare(`SELECT aenderung_id FROM variante_aenderung WHERE variante_plan_id = ?`)
