@@ -60,7 +60,6 @@ export function Schritt5Abgleich({
     });
   const offeneKuerzel = Object.keys(entwuerfe.kuerzel);
   const tafelRefs = useRef<Record<string, HTMLInputElement | null>>({});
-  const speichertLg = useRef(new Set<string>());
 
   // Sicht 3 Kursliste Filter
   const [kursFilter, setKursFilter] = useState({ jahrgang: "", fach: "", schiene: "", status: "alle" as KursStatus });
@@ -119,7 +118,7 @@ export function Schritt5Abgleich({
   }, [ws.lehrkraefte, lkSuche, lkFachFilter, lkSort]);
 
   async function saveQuickKuerzel(lg: UvLerngruppeZeile) {
-    if (istBusyJetzt(lg.lerngruppe_id) || speichertLg.current.has(lg.lerngruppe_id)) return;
+    if (istBusyJetzt(lg.lerngruppe_id)) return;
     const krz = kuerzelWert(lg).trim().toUpperCase();
     if (!krz) {
       if (lg.wirksam) {
@@ -134,22 +133,17 @@ export function Schritt5Abgleich({
       meldeFehler(`Kürzel „${krz}“ nicht im Kollegium gefunden.`);
       return;
     }
-    speichertLg.current.add(lg.lerngruppe_id);
-    try {
-      const ok = await sendeUv(
-        "entscheidung_speichern",
-        { lerngruppe_id: lg.lerngruppe_id, unteraktion: "setzen", person_id: p.person_id },
-        {
-          key: lg.lerngruppe_id,
-          fehler: "Direkteingabe fehlgeschlagen.",
-          erfolg: `${lg.fach_kuerzel} ${lg.bezeichnung}: ${p.kuerzel} gespeichert.`,
-          umkehrbar: true,
-        },
-      );
-      if (ok) setzeEntwurf(lg, null);
-    } finally {
-      speichertLg.current.delete(lg.lerngruppe_id);
-    }
+    const ok = await sendeUv(
+      "entscheidung_speichern",
+      { lerngruppe_id: lg.lerngruppe_id, unteraktion: "setzen", person_id: p.person_id },
+      {
+        key: lg.lerngruppe_id,
+        fehler: "Direkteingabe fehlgeschlagen.",
+        erfolg: `${lg.fach_kuerzel} ${lg.bezeichnung}: ${p.kuerzel} gespeichert.`,
+        umkehrbar: true,
+      },
+    );
+    if (ok) setzeEntwurf(lg, null);
   }
 
   function handleTafelKeyNav(
