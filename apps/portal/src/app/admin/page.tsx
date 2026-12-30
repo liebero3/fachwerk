@@ -28,10 +28,11 @@ export default async function PortalAdminPage() {
         <h1 className="mt-1 text-2xl font-semibold text-slate-900">
           Schlüsselkopplung &amp; manueller Dateiaustausch
         </h1>
-        <p className="mt-1 text-sm text-slate-600">
+        <p className="mt-1 break-words text-sm text-slate-600">
           Für Erstkopplung und Dateiaustausch ohne direkte Netzverbindung zum Kern. Alle Schreibaktionen erfordern das
-          konfigurierte <code>FACHWERK_PORTAL_SYNC_TOKEN</code> (mind. 32 Zeichen). Im Produktivbetrieb sollte{" "}
-          <code>/admin</code> zusätzlich am Reverse-Proxy auf das interne Verwaltungsnetz beschränkt werden.
+          konfigurierte <code className="break-all">FACHWERK_PORTAL_SYNC_TOKEN</code> (mind. 32 Zeichen). Im
+          Produktivbetrieb sollte <code>/admin</code> zusätzlich am Reverse-Proxy auf das interne Verwaltungsnetz
+          beschränkt werden.
         </p>
       </div>
 

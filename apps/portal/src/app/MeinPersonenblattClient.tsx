@@ -1,10 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { WunschRichtung, WunschSichtbarkeit } from "@fachwerk/portal-paket";
 import type { DemoPerson, MeinPersonenblattAnsicht } from "@/lib/portal-store";
-import { Meldung, PersonenOptionen, sendeJson, useAktion, vollerName } from "./portal-bausteine";
+import {
+  formatiereDatumDe,
+  Meldung,
+  PersonenOptionen,
+  sendeJson,
+  useAktion,
+  vollerName,
+} from "./portal-bausteine";
 
 function formatStd(ch: number, signed = false): string {
   const val = ch / 100;
@@ -54,11 +61,11 @@ const STUNDENFELDER = [
   ["stdBis", "Stunden bis (optional)", "z. B. 18"],
 ] as const;
 
-const FELD = "w-full rounded border border-slate-300 bg-white px-2 py-1.5";
+const FELD = "w-full min-w-0 max-w-full rounded border border-slate-300 bg-white px-2 py-1.5";
 
 function Feld({ label, block = "", children }: { label: string; block?: string; children: React.ReactNode }) {
   return (
-    <label className={`${block}space-y-1`}>
+    <label className={`${block}min-w-0 space-y-1`}>
       <span className="block font-medium text-slate-700">{label}</span>
       {children}
     </label>
@@ -117,9 +124,20 @@ export function MeinPersonenblattClient({
   const [blatt, setBlatt] = useState<MeinPersonenblattAnsicht>(initialBlatt);
   const { busy, msg, starte } = useAktion();
 
-  // Karte 1: Unstimmigkeit melden
+  // Karte 1: Unstimmigkeit melden (mit Esc-/Fokusführung)
   const [rmOpen, setRmOpen] = useState(false);
   const [rm, setRm] = useState({ typ: "kapazitaet", bezug: "Unterrichtssoll", text: "" });
+  const rmToggleRef = useRef<HTMLButtonElement>(null);
+  const rmFirstRef = useRef<HTMLSelectElement>(null);
+
+  useEffect(() => {
+    if (rmOpen) rmFirstRef.current?.focus();
+  }, [rmOpen]);
+
+  function schliesseRmFormular() {
+    setRmOpen(false);
+    requestAnimationFrame(() => rmToggleRef.current?.focus());
+  }
 
   // Karte 3: Wunsch anlegen
   const [wunsch, setWunsch] = useState({
@@ -173,14 +191,20 @@ export function MeinPersonenblattClient({
       const { fehler } = await sendeJson("/api/demo-login", { person_id: nextPersonId }, {
         fallback: "Demo-Anmeldung fehlgeschlagen.",
       });
-      if (fehler) return null;
-      const meRes = await fetch("/api/me");
-      const meJson = (await meRes.json()) as { ok?: boolean; blatt?: MeinPersonenblattAnsicht };
-      router.refresh();
-      if (!meJson.ok || !meJson.blatt) return null;
-      setBlatt(meJson.blatt);
-      const { kuerzel, name } = meJson.blatt.person;
-      return { type: "ok", text: `Demo-Ansicht gewechselt zu ${kuerzel} (${name}).` };
+      if (fehler) return fehler;
+      try {
+        const meRes = await fetch("/api/me");
+        const meJson = (await meRes.json()) as { ok?: boolean; blatt?: MeinPersonenblattAnsicht; error?: string };
+        if (!meRes.ok || !meJson.ok || !meJson.blatt) {
+          return { type: "err", text: meJson.error || "Personenblatt konnte nicht geladen werden." };
+        }
+        setBlatt(meJson.blatt);
+        router.refresh();
+        const { kuerzel, name } = meJson.blatt.person;
+        return { type: "ok", text: `Demo-Ansicht gewechselt zu ${kuerzel} (${name}).` };
+      } catch {
+        return { type: "err", text: "Demo-Ansicht konnte nicht geladen werden." };
+      }
     });
   }
 
@@ -197,7 +221,7 @@ export function MeinPersonenblattClient({
     );
     if (ok) {
       setRm({ ...rm, text: "" });
-      setRmOpen(false);
+      schliesseRmFormular();
     }
   }
 
@@ -285,15 +309,21 @@ export function MeinPersonenblattClient({
 
   return (
     <div className="min-h-screen bg-slate-50">
+      <a
+        href="#inhalt"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-2 focus:z-50 focus:rounded focus:bg-slate-900 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
+      >
+        Zum Inhalt springen
+      </a>
       {/* Demo-Leiste (nur im doppelt verriegelten Übungsbetrieb) */}
       {demoAktiv && (
-        <div className="border-b-2 border-amber-400 bg-amber-100 px-4 py-2 text-xs text-amber-950">
+        <div role="status" className="border-b-2 border-amber-400 bg-amber-100 px-4 py-2 text-xs text-amber-950">
           <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0 break-words">
               <strong>ÜBUNGS- &amp; DEMOBETRIEB:</strong> Fiktive Musterschuldaten – Sie testen die echte
               Lehrkräfte-Sicht.
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex max-w-full flex-wrap items-center gap-2">
               <label htmlFor="demo-person-switch" className="font-medium">
                 Demo-Person wechseln:
               </label>
@@ -302,7 +332,7 @@ export function MeinPersonenblattClient({
                 disabled={busy}
                 value={p.person_id}
                 onChange={(e) => handleSwitchDemoPerson(e.target.value)}
-                className="rounded border border-amber-400 bg-white px-2 py-1 text-xs font-medium text-slate-900"
+                className="min-w-0 max-w-full rounded border border-amber-400 bg-white px-2 py-1 text-xs font-medium text-slate-900"
               >
                 <PersonenOptionen personen={demoPersonen} />
               </select>
@@ -314,20 +344,20 @@ export function MeinPersonenblattClient({
       {/* Reduzierte Kopfzeile (kein Schulleitungsmenü!) */}
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-          <div>
+          <div className="min-w-0">
             <div className="text-xs font-semibold uppercase tracking-wide text-blue-800">
               {blatt.schulname} · Mein Personenblatt
             </div>
-            <h1 className="text-lg font-semibold text-slate-900">
+            <h1 className="break-words text-lg font-semibold text-slate-900">
               <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-sm">{p.kuerzel}</span>
               {vollerName(p)}
             </h1>
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-xs">
-            <div className="text-right">
-              <div className="text-slate-600">
-                Stand der Daten: <strong className="font-mono text-slate-900">{blatt.stand}</strong> ·{" "}
-                {blatt.planstand.halbjahr} ({blatt.planstand.art})
+          <div className="flex max-w-full flex-wrap items-center gap-3 text-xs">
+            <div className="min-w-0 sm:text-right">
+              <div className="break-words text-slate-600">
+                Stand der Daten: <strong className="font-mono text-slate-900">{formatiereDatumDe(blatt.stand)}</strong>{" "}
+                · {blatt.planstand.halbjahr} ({blatt.planstand.art})
               </div>
               <div
                 className={
@@ -351,7 +381,7 @@ export function MeinPersonenblattClient({
         </div>
       </header>
 
-      <main className="mx-auto max-w-4xl space-y-6 px-4 py-6">
+      <main id="inhalt" tabIndex={-1} className="mx-auto max-w-4xl space-y-6 px-4 py-6 outline-none">
         {/* N-6: Sichtbarer Hinweis für die Lehrkraft, falls eine frühere Eingabe in Quarantäne isoliert wurde */}
         {blatt.quarantaene_anzahl > 0 && (
           <div role="alert" className="rounded-lg border border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-950">
@@ -367,18 +397,21 @@ export function MeinPersonenblattClient({
         {/* KARTE 1: Daten prüfen & Unstimmigkeit melden */}
         <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-base font-semibold text-slate-900">1. Daten prüfen &amp; Unstimmigkeit melden</h2>
-              <p className="text-xs text-slate-600">
+              <p className="break-words text-xs text-slate-600">
                 {p.personalgruppe} · Dienstherr: {p.dienstherr}
                 {p.status ? ` · ${p.status}` : ""}
                 {p.amt ? ` · ${p.amt}` : ""}
-                {p.befristet_bis ? ` · Befristet bis ${p.befristet_bis}` : ""}
+                {p.befristet_bis ? ` · Befristet bis ${formatiereDatumDe(p.befristet_bis)}` : ""}
               </p>
             </div>
             <button
+              ref={rmToggleRef}
               type="button"
-              onClick={() => setRmOpen((prev) => !prev)}
+              aria-expanded={rmOpen}
+              aria-controls={rmOpen ? "portal-rm-formular" : undefined}
+              onClick={() => (rmOpen ? schliesseRmFormular() : setRmOpen(true))}
               className="rounded border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-950 hover:bg-blue-100"
             >
               {rmOpen ? "Formular schließen" : "Unstimmigkeit melden"}
@@ -420,7 +453,14 @@ export function MeinPersonenblattClient({
 
           {rmOpen && (
             <form
+              id="portal-rm-formular"
               onSubmit={handleSendRueckmeldung}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  schliesseRmFormular();
+                }
+              }}
               className="rounded-lg border border-blue-200 bg-blue-50/50 p-4 space-y-3 text-xs"
             >
               <div className="font-semibold text-blue-950">Unstimmigkeit an die Schulleitung melden</div>
@@ -431,10 +471,11 @@ export function MeinPersonenblattClient({
               <div className="grid gap-3 sm:grid-cols-2">
                 <Feld label="Betroffener Bereich">
                   <Auswahl
+                    ref={rmFirstRef}
                     value={rm.typ}
                     onWert={(typ) => setRm({ ...rm, typ })}
                     optionen={BEZUG_OPTIONEN}
-                    className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                    className="w-full min-w-0 max-w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
                   />
                 </Feld>
                 <Feld label="Stichwort / Bezug">
@@ -445,7 +486,7 @@ export function MeinPersonenblattClient({
                     value={rm.bezug}
                     onChange={(e) => setRm({ ...rm, bezug: e.target.value })}
                     placeholder="z. B. Kurs 7a Chemie oder Pflichtstundenzahl"
-                    className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                    className="w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-1.5"
                   />
                 </Feld>
               </div>
@@ -458,16 +499,25 @@ export function MeinPersonenblattClient({
                   value={rm.text}
                   onChange={(e) => setRm({ ...rm, text: e.target.value })}
                   placeholder="z. B. Meine Anrechnung für die Sammlungsleitung beträgt 2,0 statt 1,0 Stunden."
-                  className="w-full rounded border border-slate-300 bg-white p-2"
+                  className="w-full min-w-0 rounded border border-slate-300 bg-white p-2"
                 />
               </Feld>
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded bg-blue-800 px-3.5 py-1.5 font-semibold text-white hover:bg-blue-900 disabled:opacity-50"
-              >
-                Meldung speichern
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded bg-blue-800 px-3.5 py-1.5 font-semibold text-white hover:bg-blue-900 disabled:opacity-50"
+                >
+                  Meldung speichern
+                </button>
+                <button
+                  type="button"
+                  onClick={schliesseRmFormular}
+                  className="rounded border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Abbrechen (Esc)
+                </button>
+              </div>
             </form>
           )}
 
@@ -510,14 +560,14 @@ export function MeinPersonenblattClient({
               leer="Kein Unterrichtseinsatz im aktuellen Stand."
             >
               {p.unterricht.map((u, idx) => (
-                <li key={`${u.lerngruppe_id}-${idx}`} className="flex items-center justify-between px-3 py-2">
-                  <div>
+                <li key={`${u.lerngruppe_id}-${idx}`} className="flex items-center justify-between gap-2 px-3 py-2">
+                  <div className="min-w-0 break-words">
                     <span className="font-semibold text-slate-900">{u.bezeichnung}</span>{" "}
                     <span className="text-slate-500">
                       ({u.fach_kuerzel} · {u.stufe || u.jahrgang})
                     </span>
                   </div>
-                  <span className="font-mono font-semibold text-slate-800">
+                  <span className="shrink-0 font-mono font-semibold text-slate-800">
                     {formatStd(u.deputat_stunden_ch)} Std.
                   </span>
                 </li>
@@ -529,15 +579,15 @@ export function MeinPersonenblattClient({
               leer="Keine Sonderaufgaben eingetragen."
             >
               {p.aufgaben.map((a) => (
-                <li key={a.einsatz_id} className="flex items-center justify-between px-3 py-2">
-                  <div>
+                <li key={a.einsatz_id} className="flex items-center justify-between gap-2 px-3 py-2">
+                  <div className="min-w-0 break-words">
                     <div className="font-semibold text-slate-900">{a.bezeichnung}</div>
                     <div className="text-[11px] text-slate-500">
                       {a.rolle}
-                      {a.endet_am ? ` · endet ${a.endet_am}` : ""}
+                      {a.endet_am ? ` · endet ${formatiereDatumDe(a.endet_am)}` : ""}
                     </div>
                   </div>
-                  <span className="font-mono font-semibold text-slate-800">
+                  <span className="shrink-0 font-mono font-semibold text-slate-800">
                     {a.anrechnungsstunden_ch > 0 ? `${formatStd(a.anrechnungsstunden_ch)} Std.` : "–"}
                   </span>
                 </li>
@@ -562,7 +612,7 @@ export function MeinPersonenblattClient({
                     <strong>{q.bezeichnung}</strong>{" "}
                     <span className="text-slate-500">
                       ({q.nachweis}
-                      {q.gueltig_bis ? ` · bis ${q.gueltig_bis}` : ""})
+                      {q.gueltig_bis ? ` · bis ${formatiereDatumDe(q.gueltig_bis)}` : ""})
                     </span>
                   </span>
                 ))}
@@ -608,9 +658,11 @@ export function MeinPersonenblattClient({
                     </div>
                     <p className="text-slate-800">{v.ziel}</p>
                     <div className="text-[11px] text-slate-600">
-                      Gespräch: {v.gespraech_am}
-                      {v.termin ? ` · Termin: ${v.termin}` : ""}
-                      {v.ruecksprache_bis ? ` · Rücksprache-Hinweis bis ${v.ruecksprache_bis}` : ""}
+                      Gespräch: {formatiereDatumDe(v.gespraech_am)}
+                      {v.termin ? ` · Termin: ${formatiereDatumDe(v.termin)}` : ""}
+                      {v.ruecksprache_bis
+                        ? ` · Rücksprache-Hinweis bis ${formatiereDatumDe(v.ruecksprache_bis)}`
+                        : ""}
                     </div>
                   </li>
                 ))}
@@ -689,7 +741,7 @@ export function MeinPersonenblattClient({
                           {w.text_inhalt && <p className="mt-0.5 text-slate-700">{w.text_inhalt}</p>}
                           <div className="mt-0.5 text-[11px] text-slate-500">
                             Sichtbarkeit: <strong>{w.sichtbar_fuer}</strong> · Verfällt automatisch am{" "}
-                            <span className="font-mono">{w.verfaellt_am}</span>
+                            <span className="font-mono">{formatiereDatumDe(w.verfaellt_am)}</span>
                           </div>
                         </div>
                         {wunschLoeschenKnopf(w.wunsch_id)}
@@ -812,17 +864,18 @@ export function MeinPersonenblattClient({
                 {kenntnisliste("border-indigo-200 bg-indigo-50/50", true)}
                 <form onSubmit={handleAddSelbstQual} className="flex flex-wrap items-center gap-2">
                   <Auswahl
+                    aria-label="Kenntnis oder Erfahrung auswählen"
                     value={qId}
                     onWert={setQId}
                     optionen={kat.qualifikationen.map((q) => [q.qualifikation_id, `${q.bezeichnung} (${q.art})`])}
-                    className="rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                    className="w-full min-w-0 max-w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 sm:w-auto"
                   />
                   <Auswahl
                     aria-label="Sichtbarkeit der Kenntnis"
                     value={qSichtbar}
                     onWert={(wert) => setQSichtbar(wert as WunschSichtbarkeit)}
                     optionen={SICHTBARKEIT_OPTIONEN}
-                    className="rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                    className="w-full min-w-0 max-w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 sm:w-auto"
                   />
                   <button
                     type="submit"

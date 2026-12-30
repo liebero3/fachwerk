@@ -12,7 +12,7 @@ import type {
   AusfallSortierung,
   AusfallWechselEingabe,
 } from "@fachwerk/fach";
-import { mitKomma } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, mitKomma } from "@/lib/anzeige";
 import { suchStatusHinweis } from "./such-status";
 import { datum, Umbesetzungsliste } from "./Umbesetzungsliste";
 
@@ -810,12 +810,12 @@ export function AusfallClient({
                         <ul className="mt-0.5 list-disc pl-5">
                           {h.neue_konflikte.map((k) => (
                             <li key={`neu-${k.konflikt_key}`} className="text-amber-950">
-                              neu: {mitKomma(k.text)}
+                              neu: {ersetzeIsoDatenDe(mitKomma(k.text))}
                             </li>
                           ))}
                           {h.geloeste_konflikte.map((k) => (
                             <li key={`alt-${k.konflikt_key}`} className="text-slate-500">
-                              entfällt: {mitKomma(k.text)}
+                              entfällt: {ersetzeIsoDatenDe(mitKomma(k.text))}
                             </li>
                           ))}
                           {h.neue_konflikte.length + h.geloeste_konflikte.length === 0 && (

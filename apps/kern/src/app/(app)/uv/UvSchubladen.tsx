@@ -10,7 +10,7 @@ import type {
   UvLerngruppeZeile,
   UvWorkspaceDaten,
 } from "@fachwerk/fach";
-import { mitKomma } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, formatiereDatumDe, formatiereZeitraumDe, mitKomma } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { Auswahl, Knopf, Marke, Schublade, stundenAlsCh, useUv, useUvAktion } from "./uv-bausteine";
@@ -74,7 +74,7 @@ function Punkteliste({ titel, punkte, farbe }: { titel: string; punkte: UvKonfli
       </strong>
       <ul className="mt-0.5 list-disc pl-4">
         {punkte.slice(0, 4).map((k) => (
-          <li key={k.konflikt_key}>{mitKomma(k.text)}</li>
+          <li key={k.konflikt_key}>{ersetzeIsoDatenDe(mitKomma(k.text))}</li>
         ))}
       </ul>
     </div>
@@ -319,7 +319,7 @@ export function LerngruppenSchublade({
           <div className="space-y-2">
             <p aria-live="polite" className={geaendert ? "font-medium text-amber-900" : "text-slate-500"}>
               {geaendert
-                ? `Noch nicht gespeichert: ${gewaehlt?.kuerzel ?? "–"}, ${giltAb} bis ${giltBis}`
+                ? `Noch nicht gespeichert: ${gewaehlt?.kuerzel ?? "–"}, ${formatiereZeitraumDe(giltAb, giltBis)}`
                 : `Gespeicherter Stand: ${lg.wirksam?.person_kuerzel ?? "unbesetzt"}`}
             </p>
             <div className="flex flex-wrap items-center gap-2">
@@ -414,7 +414,7 @@ export function LerngruppenSchublade({
             {
               titel: "3. SL-Entscheidung",
               eintrag: lg.entscheidung,
-              hinweis: lg.entscheidung && `${lg.entscheidung.gilt_ab}–${lg.entscheidung.gilt_bis}`,
+              hinweis: lg.entscheidung && formatiereZeitraumDe(lg.entscheidung.gilt_ab, lg.entscheidung.gilt_bis),
               rahmen: "border-emerald-300 bg-emerald-50/40",
               farbe: "text-emerald-900",
               hinweisFarbe: "text-slate-600",
@@ -431,7 +431,7 @@ export function LerngruppenSchublade({
           <div className="rounded bg-blue-50 px-2.5 py-1.5 text-[11px] text-blue-950">
             <strong>Zeitscheiben im Planjahr:</strong>{" "}
             {lg.zeitscheiben
-              .map((z) => `${z.person_kuerzel} (${z.gilt_ab}–${z.gilt_bis})`)
+              .map((z) => `${z.person_kuerzel} (${formatiereZeitraumDe(z.gilt_ab, z.gilt_bis)})`)
               .join(" → ")}
           </div>
         )}
@@ -828,7 +828,7 @@ export function UvPersonenSchublade({
           <Marke farbe="dunkel" form="px-2 py-0.5 font-medium">Rücksprache (neutraler Hinweis)</Marke>
         )}
         {person.abgang_voraussichtlich && (
-          <Marke farbe="rot" form="px-2 py-0.5">Abgang: {person.abgang_voraussichtlich}</Marke>
+          <Marke farbe="rot" form="px-2 py-0.5">Abgang: {formatiereDatumDe(person.abgang_voraussichtlich)}</Marke>
         )}
       </div>
 

@@ -309,7 +309,7 @@ function AppShellHeader({
 
       <header ref={headerRef} className="no-print sticky top-0 z-20 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-          <div className="flex items-center gap-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
             <Link href={withContext("/")} className="text-base font-bold tracking-tight text-slate-900">
               Fachwerk
             </Link>
@@ -332,11 +332,11 @@ function AppShellHeader({
             </nav>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
             {plaene.length > 0 && activeMeta && (
-              <div className="flex flex-wrap items-center gap-2 text-sm">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-sm">
                 {/* Wähler 1: Zeitraum (Schuljahr + [1. HJ] / [2. HJ]) */}
-                <div className="flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1">
+                <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1">
                   <label htmlFor="sj-select" className="text-[11px] font-medium text-slate-500">
                     Zeitraum:
                   </label>
@@ -377,7 +377,7 @@ function AppShellHeader({
 
                 {/* Wähler 2: Stand (Hauptplan vs. Variante, nur bei Planung und Schulleitung) */}
                 {!istSekretariat && (activeMeta.art === "Planung" || aufVarianten) && (
-                  <div className="flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1">
+                  <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1">
                     {activeMeta.art === "Planung" && (
                       <>
                         <label htmlFor="stand-select" className="text-[11px] font-medium text-slate-500">
@@ -609,7 +609,7 @@ export function AppShell({ children, ...kopf }: ShellProps & { children: React.R
       <Suspense fallback={<div className="h-14 border-b border-slate-200 bg-white no-print" />}>
         <AppShellHeader {...kopf} />
       </Suspense>
-      <main id="inhalt" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 outline-none">{children}</main>
+      <main id="inhalt" tabIndex={-1} className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-4 py-6 outline-none">{children}</main>
     </div>
   );
 }

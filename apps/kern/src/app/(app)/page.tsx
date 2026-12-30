@@ -10,6 +10,7 @@ import {
 } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
 import { Kontexthinweis } from "@/components/AppShell";
+import { ersetzeIsoDatenDe, formatiereDatumDe, mitKomma } from "@/lib/anzeige";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -48,7 +49,7 @@ function jahreslaufHinweis(planHalbjahr?: string): { phase: string; hinweis: str
 }
 
 const UEBERSCHRIFT = "text-base font-semibold text-slate-900";
-const KASTEN = "rounded-lg border border-slate-200 bg-white p-4";
+const KASTEN = "min-w-0 rounded-lg border border-slate-200 bg-white p-4";
 const BESTANDSWERT = "font-mono font-semibold text-slate-900";
 
 const DRINGLICHKEIT_FARBE = {
@@ -154,14 +155,16 @@ function Eintrag({
     <li className="py-2.5">
       <Link
         href={href}
-        className={`group flex ${ausrichtung} justify-between gap-3 rounded px-1 -mx-1 hover:bg-slate-50`}
+        className={`group flex flex-wrap ${ausrichtung} justify-between gap-x-3 gap-y-1 rounded px-1 -mx-1 hover:bg-slate-50`}
       >
-        <div>
-          <div className="flex items-center gap-2">
+        <div className="min-w-0 grow basis-44 break-words">
+          <div className="flex flex-wrap items-center gap-2">
             <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${farbe}`}>{marke}</span>
-            <span className="text-sm font-medium text-slate-900 group-hover:underline">{titel}</span>
+            <span className="min-w-0 break-words text-sm font-medium text-slate-900 group-hover:underline">
+              {titel}
+            </span>
           </div>
-          <div className="mt-0.5 text-xs text-slate-600">{children}</div>
+          <div className="mt-0.5 break-words text-xs text-slate-600">{children}</div>
         </div>
         <span className="shrink-0 font-mono text-xs text-slate-500">{rechts}</span>
       </Link>
@@ -237,7 +240,7 @@ export default async function LagebildPage({
                   · aktive Variante <strong>„{ctx.variante.bezeichnung}“</strong>
                 </>
               ) : null}
-              {" · "}Stand {heute}
+              {" · "}Stand {formatiereDatumDe(heute)}
             </>
           ) : (
             "Noch kein Planstand vorhanden – die Einrichtungs-Checkliste führt durch die ersten Schritte."
@@ -342,9 +345,9 @@ export default async function LagebildPage({
                     marke={KATEGORIE_TEXT[f.kategorie]}
                     farbe={DRINGLICHKEIT_FARBE[f.dringlichkeit]}
                     titel={f.titel}
-                    rechts={f.datum}
+                    rechts={formatiereDatumDe(f.datum)}
                   >
-                    {f.detail}
+                    {ersetzeIsoDatenDe(f.detail)}
                   </Eintrag>
                 ))}
               </Liste>
@@ -352,7 +355,7 @@ export default async function LagebildPage({
           </div>
 
           <div className={KASTEN}>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className={UEBERSCHRIFT}>
                 Fächer & Aufgaben ({auffaelligeFaecher.length} {auffaelligeFaecher.length === 1 ? "Fach" : "Fächer"}{" "}
                 auffällig)
@@ -439,9 +442,9 @@ export default async function LagebildPage({
                     key={v.id}
                     className="flex flex-wrap items-center justify-between gap-2 rounded border border-blue-200 bg-blue-50/60 px-3 py-2 text-sm"
                   >
-                    <div>
+                    <div className="min-w-0 grow basis-48 break-words">
                       <span className="font-medium text-slate-900">{v.titel}</span>
-                      <div className="text-xs text-slate-600">{v.detail}</div>
+                      <div className="text-xs text-slate-600">{ersetzeIsoDatenDe(mitKomma(v.detail))}</div>
                     </div>
                     <Link
                       href={v.href}

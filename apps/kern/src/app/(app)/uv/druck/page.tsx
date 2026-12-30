@@ -7,6 +7,7 @@ import {
   type UvLerngruppeZeile,
 } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
+import { formatiereDatumDe, formatiereZeitraumDe } from "@/lib/anzeige";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -64,6 +65,7 @@ export default async function UvDruckPage({
   }
 
   const heute = lokalesDatumDe();
+  const heuteAnzeige = formatiereDatumDe(heute);
   const ws = berechneUvWorkspace(abzug, ctx.planId, heute, {
     zuteilungenOverride: ctx.zuteilungenOverride,
     varianteBezeichnung: ctx.variante?.bezeichnung ?? null,
@@ -114,7 +116,7 @@ export default async function UvDruckPage({
             Fachschaftsvorlage: {daten.fach.bezeichnung} ({daten.fach.kuerzel}) – Schuljahr {daten.schuljahr}
           </h1>
           <p className="text-xs text-slate-600">
-            {schulname} · Stand {heute} · 📌-Vorbelegungen der Schulleitung bitte nicht überschreiben
+            {schulname} · Stand {heuteAnzeige} · 📌-Vorbelegungen der Schulleitung bitte nicht überschreiben
             (abweichende Hinweise in „Bemerkung“ eintragen). Stunden in anderen Fächern sind bewusst ausgeblendet.
           </p>
         </div>
@@ -182,7 +184,7 @@ export default async function UvDruckPage({
             Rückmeldeblatt Fachschaft {f?.bezeichnung ?? sp.fach} – Schuljahr {ws.schuljahr}
           </h1>
           <p className="text-xs text-slate-600">
-            {schulname} · Planstand {ws.plan.halbjahr} · Stand {heute}
+            {schulname} · Planstand {ws.plan.halbjahr} · Stand {heuteAnzeige}
           </p>
         </div>
         <Drucktabelle
@@ -240,7 +242,7 @@ export default async function UvDruckPage({
           <h1 className="text-lg font-bold text-slate-900">
             Klassenübersichten – {schulname} ({ws.schuljahr}, {ws.plan.halbjahr})
           </h1>
-          <p className="text-xs text-slate-600">Stand {heute}</p>
+          <p className="text-xs text-slate-600">Stand {heuteAnzeige}</p>
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
@@ -270,7 +272,7 @@ export default async function UvDruckPage({
                         <td className="py-1 pl-3 text-right font-mono font-semibold text-slate-900">
                           {l.hat_zeitwechsel
                             ? l.zeitscheiben
-                                .map((z) => `${z.person_kuerzel} (${z.gilt_ab}–${z.gilt_bis})`)
+                                .map((z) => `${z.person_kuerzel} (${formatiereZeitraumDe(z.gilt_ab, z.gilt_bis)})`)
                                 .join(" → ")
                             : (l.wirksam?.person_kuerzel ?? "unbesetzt")}
                           {l.doppelbesetzungen.length > 0 && (
@@ -280,7 +282,7 @@ export default async function UvDruckPage({
                                 .map((d) => {
                                   const zeit =
                                     d.gilt_ab > ws.paar_ab || d.gilt_bis < ws.paar_bis
-                                      ? ` ${d.gilt_ab}–${d.gilt_bis}`
+                                      ? ` ${formatiereZeitraumDe(d.gilt_ab, d.gilt_bis)}`
                                       : "";
                                   return `${d.person_kuerzel}${zeit}`;
                                 })
@@ -309,7 +311,7 @@ export default async function UvDruckPage({
           Einsatzmitteilungen – {schulname} ({ws.schuljahr})
         </h1>
         <p className="text-xs text-slate-600">
-          Planstand {ws.plan.halbjahr} · Stand {heute} · Ohne Geburtsdaten, ohne Wünsche
+          Planstand {ws.plan.halbjahr} · Stand {heuteAnzeige} · Ohne Geburtsdaten, ohne Wünsche
         </p>
       </div>
 
@@ -322,7 +324,7 @@ export default async function UvDruckPage({
               l,
               zeitraumHinweis:
                 (!istDoppel && l.hat_zeitwechsel) || z.gilt_ab > ws.paar_ab || z.gilt_bis < ws.paar_bis
-                  ? `${z.gilt_ab} – ${z.gilt_bis}`
+                  ? formatiereZeitraumDe(z.gilt_ab, z.gilt_bis)
                   : null,
               deputat_stunden_ch: z.deputat_stunden_ch,
               istDoppel,

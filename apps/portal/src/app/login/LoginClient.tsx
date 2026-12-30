@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { DemoPerson } from "@/lib/portal-store";
-import { PersonenOptionen, sendeJson, useAktion, vollerName } from "../portal-bausteine";
+import { formatiereDatumDe, Meldung, PersonenOptionen, sendeJson, useAktion, vollerName } from "../portal-bausteine";
 
 const SCHNELLWAHL_KUERZEL = ["HOF", "MUE", "NOW", "BRA"];
 
@@ -76,7 +76,7 @@ export function LoginClient({
         </p>
         {stand && (
           <p className="mt-2 text-xs text-slate-500">
-            Aktueller Datenstand im Portal: <strong className="font-mono">{stand}</strong>
+            Aktueller Datenstand im Portal: <strong className="font-mono">{formatiereDatumDe(stand)}</strong>
           </p>
         )}
       </div>
@@ -89,11 +89,7 @@ export function LoginClient({
         </div>
       )}
 
-      {msg && (
-        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-2.5 text-xs text-red-900">
-          {msg.text}
-        </div>
-      )}
+      <Meldung msg={msg} />
 
       {oidcProviders.length > 0 && (
         <div className="space-y-2.5">
@@ -129,14 +125,14 @@ export function LoginClient({
           {schnellwahl.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold text-amber-950">Beispiel-Lehrkräfte (Schnellwahl):</div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {schnellwahl.map((p) => (
                   <button
                     key={p.person_id}
                     type="button"
                     disabled={busy}
                     onClick={() => handleDemoLogin(p.person_id)}
-                    className="rounded border border-amber-400 bg-white px-3 py-2 text-left text-xs hover:bg-amber-100 disabled:opacity-50"
+                    className="min-w-0 break-words rounded border border-amber-400 bg-white px-3 py-2 text-left text-xs hover:bg-amber-100 disabled:opacity-50"
                   >
                     <span className="font-mono font-bold text-slate-900">{p.kuerzel}</span>{" "}
                     <span className="text-slate-700">{vollerName(p)}</span>
@@ -147,25 +143,33 @@ export function LoginClient({
           )}
 
           <div className="border-t border-amber-200 pt-3 space-y-2 text-xs">
-            <label className="block font-medium text-amber-950">
+            <label htmlFor="demo-person-select" className="block font-medium text-amber-950">
               Oder beliebige der {demoPersonen.length} fiktiven Musterschul-Personen wählen:
             </label>
             <input
               type="search"
               value={suche}
+              aria-label="Nach Kürzel oder Name filtern"
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && suche) {
+                  e.preventDefault();
+                  setSuche("");
+                }
+              }}
               onChange={(e) => {
                 setSuche(e.target.value);
                 const first = demoPersonen.find((p) => passtZuSuche(p, e.target.value));
                 if (first) setSelectedId(first.person_id);
               }}
               placeholder="Nach Kürzel oder Name filtern…"
-              className="w-full rounded border border-amber-300 bg-white px-2.5 py-1.5"
+              className="w-full min-w-0 rounded border border-amber-300 bg-white px-2.5 py-1.5"
             />
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2 sm:flex-nowrap">
               <select
+                id="demo-person-select"
                 value={selectedId}
                 onChange={(e) => setSelectedId(e.target.value)}
-                className="flex-1 rounded border border-amber-300 bg-white px-2.5 py-1.5"
+                className="min-w-0 max-w-full flex-1 rounded border border-amber-300 bg-white px-2.5 py-1.5"
               >
                 <PersonenOptionen personen={gefiltert} />
               </select>
@@ -173,7 +177,7 @@ export function LoginClient({
                 type="button"
                 disabled={busy || !selectedId}
                 onClick={() => handleDemoLogin(selectedId)}
-                className="rounded bg-amber-800 px-3.5 py-1.5 font-semibold text-white hover:bg-amber-900 disabled:opacity-50"
+                className="shrink-0 rounded bg-amber-800 px-3.5 py-1.5 font-semibold text-white hover:bg-amber-900 disabled:opacity-50"
               >
                 Anmelden
               </button>
@@ -183,10 +187,10 @@ export function LoginClient({
       )}
 
       {oidcProviders.length === 0 && !demoAktiv && (
-        <p className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+        <p className="break-words rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
           Es ist noch kein OIDC-Anbieter (z. B. Keycloak) konfiguriert. Hinterlegen Sie{" "}
-          <code>FACHWERK_PORTAL_OIDC_ISSUER</code>, <code>CLIENT_ID</code> und <code>CLIENT_SECRET</code> in der
-          Umgebung.
+          <code className="break-all">FACHWERK_PORTAL_OIDC_ISSUER</code>, <code>CLIENT_ID</code> und{" "}
+          <code>CLIENT_SECRET</code> in der Umgebung.
         </p>
       )}
     </div>

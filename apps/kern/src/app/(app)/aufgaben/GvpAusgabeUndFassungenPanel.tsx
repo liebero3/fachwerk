@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import type { AufgabenGvpWorkspaceDaten } from "@fachwerk/fach";
 import { Auswahl, Knopf, Marke, TextFeld } from "@/components/ui-formular";
-import { mitKomma } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, formatiereDatumDe, mitKomma } from "@/lib/anzeige";
 import { useFormular, type useAktion } from "@/lib/formular";
 import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 
@@ -183,7 +183,7 @@ export function GvpAusgabeUndFassungenPanel({
                     {h.schwere === "warnung" ? "Prüfen" : "Hinweis"}
                   </Marke>
                   <strong className="text-slate-900">{h.titel}</strong>
-                  <div className="mt-0.5 text-slate-600">{mitKomma(h.detail)}</div>
+                  <div className="mt-0.5 break-words text-slate-600">{ersetzeIsoDatenDe(mitKomma(h.detail))}</div>
                 </div>
                 {h.aufgabe_id && (
                   <Knopf mass="px-2 py-1 text-xs font-medium" onClick={() => onSelectAufgabe(h.aufgabe_id!)}>
@@ -207,13 +207,15 @@ export function GvpAusgabeUndFassungenPanel({
               Alle drei Ausgaben entstehen aus demselben Datenbestand. Jede Seite trägt Ausgabe-Name, Fassung und Stand in der Fußzeile.
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs">
             <label htmlFor="gvp-quelle" className="font-medium text-slate-700">
               Stand für Ausgabe:
             </label>
             <Auswahl
               leer={`Aktueller Arbeitsstand (${ws.plan.halbjahr})`}
-              optionen={ws.fassungen.map((f) => [f.fassung_id, `Fassung ${f.versionsnummer} (${f.stand})`] as const)}
+              optionen={ws.fassungen.map(
+                (f) => [f.fassung_id, `Fassung ${f.versionsnummer} (${formatiereDatumDe(f.stand)})`] as const,
+              )}
               id="gvp-quelle"
               value={selectedFassungId}
               onChange={(e) => setSelectedFassungId(e.target.value)}
@@ -224,7 +226,7 @@ export function GvpAusgabeUndFassungenPanel({
 
         <div className="grid gap-4 md:grid-cols-3">
           {AUSGABEN.map(({ profil, marke, titel, text, farben }) => (
-            <div key={profil} className={`flex flex-col justify-between rounded-lg border ${farben.karte} p-4`}>
+            <div key={profil} className={`flex min-w-0 flex-col justify-between rounded-lg border ${farben.karte} p-4`}>
               <div>
                 <span className={`rounded ${farben.marke}`}>{marke}</span>
                 <h3 className="mt-2 text-sm font-semibold text-slate-900">{titel}</h3>
@@ -270,7 +272,7 @@ export function GvpAusgabeUndFassungenPanel({
 
         {!readOnly && (
           <form onSubmit={handleFassungErstellen} className="flex flex-wrap items-end gap-3 rounded bg-slate-50 p-3">
-            <div>
+            <div className="w-full min-w-0 sm:w-auto">
               <label htmlFor="gvp-ver" className="block text-xs font-medium text-slate-700">
                 Versionsnummer
               </label>
@@ -278,10 +280,10 @@ export function GvpAusgabeUndFassungenPanel({
                 id="gvp-ver"
                 required
                 {...neu.feld("versionsnummer")}
-                className="mt-1 w-44 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs sm:w-44"
               />
             </div>
-            <div className="flex-1 min-w-52">
+            <div className="w-full min-w-0 sm:flex-1 sm:min-w-52">
               <label htmlFor="gvp-bem" className="block text-xs font-medium text-slate-700">
                 Bemerkung (optional)
               </label>
@@ -313,13 +315,13 @@ export function GvpAusgabeUndFassungenPanel({
             {ws.fassungen.map((f) => (
               <div key={f.fassung_id} className="rounded border border-slate-200 p-3 text-xs space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
+                  <div className="min-w-0 break-words">
                     <strong className="text-sm text-slate-900">Fassung {f.versionsnummer}</strong>
-                    <span className="ml-2 text-slate-500">Stand {f.stand}</span>
+                    <span className="ml-2 text-slate-500">Stand {formatiereDatumDe(f.stand)}</span>
                     {f.bemerkung && <span className="ml-2 text-slate-600">· {f.bemerkung}</span>}
                   </div>
                   {!readOnly && (
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Knopf mass="px-2 py-1 text-xs font-medium" onClick={() => startEditNachweise(f)}>
                         Prüfung / Benehmen / Genehmigung pflegen
                       </Knopf>
@@ -327,9 +329,16 @@ export function GvpAusgabeUndFassungenPanel({
                   )}
                 </div>
                 <div className="flex flex-wrap gap-3 text-[11px] text-slate-600">
-                  <span>Jährl. Prüfung (Nr. 7): <strong>{f.geprueft_am ?? "offen"}</strong></span>
-                  <span>Benehmen (Nr. 5): <strong>{f.benehmen_am ?? "offen"}</strong></span>
-                  <span>Genehmigung obere Schulaufsicht: <strong>{f.genehmigung_am ?? "offen"}</strong></span>
+                  <span>
+                    Jährl. Prüfung (Nr. 7): <strong>{f.geprueft_am ? formatiereDatumDe(f.geprueft_am) : "offen"}</strong>
+                  </span>
+                  <span>
+                    Benehmen (Nr. 5): <strong>{f.benehmen_am ? formatiereDatumDe(f.benehmen_am) : "offen"}</strong>
+                  </span>
+                  <span>
+                    Genehmigung obere Schulaufsicht:{" "}
+                    <strong>{f.genehmigung_am ? formatiereDatumDe(f.genehmigung_am) : "offen"}</strong>
+                  </span>
                   {f.aktenzeichen && <span>Az.: <strong>{f.aktenzeichen}</strong></span>}
                 </div>
 
@@ -372,12 +381,12 @@ export function GvpAusgabeUndFassungenPanel({
                     </summary>
                     <ul className="mt-2 space-y-1 pl-3">
                       {f.diff_zur_vorfassung.map((d) => (
-                        <li key={d.aufgabe_id}>
+                        <li key={d.aufgabe_id} className="break-words">
                           <span className="font-semibold">
                             [{d.art === "neu" ? "NEU" : d.art === "entfallen" ? "ENTFALLEN" : "GEÄNDERT"}]{" "}
                             {d.bezeichnung}:
                           </span>{" "}
-                          {mitKomma(d.details.join(" · "))}
+                          {ersetzeIsoDatenDe(mitKomma(d.details.join(" · ")))}
                         </li>
                       ))}
                     </ul>
