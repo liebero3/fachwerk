@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import { sql } from "drizzle-orm";
 import {
   aenderungsprotokoll,
   aufgabe,
@@ -353,10 +354,17 @@ function lesePlanAbzug(db: FachwerkDb): PlanAbzug {
         plan_id: uv_fassung.plan_id,
         bezeichnung: uv_fassung.bezeichnung,
         erstellt_am: uv_fassung.erstellt_am,
+        lerngruppen_anzahl: sql<number>`COALESCE(CASE WHEN json_valid(${uv_fassung.abzug_json}) THEN json_array_length(${uv_fassung.abzug_json}, '$.lerngruppen') ELSE 0 END, 0)`,
+        zuteilungen_anzahl: sql<number>`COALESCE(CASE WHEN json_valid(${uv_fassung.abzug_json}) THEN json_array_length(${uv_fassung.abzug_json}, '$.zuteilungen') ELSE 0 END, 0)`,
       })
       .from(uv_fassung)
       .all()
-      .map((f) => ({ ...f, abzug_json: null })),
+      .map((f) => ({
+        ...f,
+        lerngruppen_anzahl: Number(f.lerngruppen_anzahl ?? 0),
+        zuteilungen_anzahl: Number(f.zuteilungen_anzahl ?? 0),
+        abzug_json: null,
+      })),
     vereinbarung_hinweise: db
       .select({
         person_id: vereinbarung.person_id,

@@ -1038,7 +1038,6 @@ export function berechneAufgabenGvpWorkspace(
   heuteIso = lokalesDatumDe(),
   optionen?: {
     conn?: FachwerkConnection | FachwerkDb;
-    gvpFassungAbzuege?: ReadonlyMap<string, GvpFassungAbzug>;
   },
 ): AufgabenGvpWorkspaceDaten | null {
   const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
@@ -1802,9 +1801,9 @@ export function berechneAufgabenGvpWorkspace(
         ) || a.fassung_id.localeCompare(b.fassung_id),
     );
 
-  // abzug_json erst dann gezielt per Batch laden, wenn >= 2 Fassungen für diesen Planstand existieren und eine Verbindung/Vorgabe übergeben wurde
-  let geladeneAbzuege: ReadonlyMap<string, GvpFassungAbzug> | null = optionen?.gvpFassungAbzuege ?? null;
-  if (!geladeneAbzuege && alleFassungen.length > 1 && optionen?.conn) {
+  // abzug_json erst dann gezielt per Batch laden, wenn >= 2 Fassungen für diesen Planstand existieren und eine Verbindung übergeben wurde
+  let geladeneAbzuege: ReadonlyMap<string, GvpFassungAbzug> | null = null;
+  if (alleFassungen.length > 1 && optionen?.conn) {
     const fehlendeIds = alleFassungen
       .filter((f) => !(typeof f.abzug_json === "string" && f.abzug_json.length > 0))
       .map((f) => f.fassung_id);
@@ -2150,7 +2149,6 @@ export function erzeugeGvpAusgabeDaten(
     anrechnungAnzeigen?: boolean;
     heuteIso?: string;
     conn?: FachwerkConnection | FachwerkDb;
-    fassungAbzug?: GvpFassungAbzug;
   },
 ): GvpAusgabeDaten {
   const heuteIso = options?.heuteIso ?? lokalesDatumDe();
@@ -2169,8 +2167,8 @@ export function erzeugeGvpAusgabeDaten(
         "GVP_FASSUNG_FALSCHER_PLAN",
       );
     }
-    let geladen: GvpFassungAbzug | null = options.fassungAbzug ?? null;
-    if (!geladen && typeof f.abzug_json === "string" && f.abzug_json.length > 0) {
+    let geladen: GvpFassungAbzug | null = null;
+    if (typeof f.abzug_json === "string" && f.abzug_json.length > 0) {
       geladen = JSON.parse(f.abzug_json) as GvpFassungAbzug;
     }
     if (!geladen && options.conn) {
@@ -2178,7 +2176,7 @@ export function erzeugeGvpAusgabeDaten(
     }
     if (!geladen) {
       throw new Fachfehler(
-        `Abzugsdaten der GVP-Fassung ${f.fassung_id} sind nicht geladen (bitte Datenbankverbindung oder Fassungsabzug übergeben).`,
+        `Abzugsdaten der GVP-Fassung ${f.fassung_id} sind nicht geladen (bitte Datenbankverbindung übergeben).`,
         500,
         "GVP_FASSUNG_ABZUG_FEHLT",
       );

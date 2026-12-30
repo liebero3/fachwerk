@@ -253,7 +253,6 @@ export function berechneUvFassungsDiff(
   zuteilungenOverride?: ZuteilungRec[],
   optionen?: {
     conn?: FachwerkConnection | FachwerkDb;
-    altSnapshot?: UvFassungSnapshot;
   },
 ): {
   fassung_id: string;
@@ -273,8 +272,8 @@ export function berechneUvFassungsDiff(
     );
   }
 
-  let altSnap: UvFassungSnapshot | null = optionen?.altSnapshot ?? null;
-  if (!altSnap && typeof fRow.abzug_json === "string" && fRow.abzug_json.length > 0) {
+  let altSnap: UvFassungSnapshot | null = null;
+  if (typeof fRow.abzug_json === "string" && fRow.abzug_json.length > 0) {
     altSnap = JSON.parse(fRow.abzug_json) as UvFassungSnapshot;
   }
   if (!altSnap && optionen?.conn) {
@@ -282,7 +281,7 @@ export function berechneUvFassungsDiff(
   }
   if (!altSnap) {
     throw new Fachfehler(
-      `Abzugsdaten der UV-Fassung ${fassungId} sind nicht geladen (bitte Datenbankverbindung oder Snapshot übergeben).`,
+      `Abzugsdaten der UV-Fassung ${fassungId} sind nicht geladen (bitte Datenbankverbindung übergeben).`,
       500,
       "UV_FASSUNG_ABZUG_FEHLT",
     );
@@ -624,7 +623,6 @@ export function berechneWeg1Uebergabeliste(
     seitFassungId?: string | null;
     zuteilungenOverride?: ZuteilungRec[];
     conn?: FachwerkConnection | FachwerkDb;
-    seitFassungSnapshot?: UvFassungSnapshot;
   },
 ): UebergabelisteDaten {
   const jetzt = new Date().toISOString();
@@ -644,7 +642,6 @@ export function berechneWeg1Uebergabeliste(
   if (optionen?.seitFassungId) {
     const diff = berechneUvFassungsDiff(abzug, planId, optionen.seitFassungId, optionen.zuteilungenOverride, {
       conn: optionen.conn,
-      altSnapshot: optionen.seitFassungSnapshot,
     });
     deltaMeta = {
       fassung_id: diff.fassung_id,

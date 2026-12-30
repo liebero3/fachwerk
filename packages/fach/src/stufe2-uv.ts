@@ -1580,13 +1580,19 @@ export function berechneUvWorkspace(
     .filter((vf) => vf.plan_id === paar.plan.plan_id)
     .sort((a, b) => b.erstellt_am.localeCompare(a.erstellt_am))
     .map((vf) => {
-      let lgCnt = 0;
-      let zutCnt = 0;
-      if (typeof vf.abzug_json === "string" && vf.abzug_json.length > 0) {
+      let lgCnt =
+        typeof vf.lerngruppen_anzahl === "number" && Number.isFinite(vf.lerngruppen_anzahl)
+          ? vf.lerngruppen_anzahl
+          : null;
+      let zutCnt =
+        typeof vf.zuteilungen_anzahl === "number" && Number.isFinite(vf.zuteilungen_anzahl)
+          ? vf.zuteilungen_anzahl
+          : null;
+      if ((lgCnt === null || zutCnt === null) && typeof vf.abzug_json === "string" && vf.abzug_json.length > 0) {
         try {
           const parsed = JSON.parse(vf.abzug_json) as { lerngruppen?: unknown[]; zuteilungen?: unknown[] };
-          lgCnt = Array.isArray(parsed.lerngruppen) ? parsed.lerngruppen.length : 0;
-          zutCnt = Array.isArray(parsed.zuteilungen) ? parsed.zuteilungen.length : 0;
+          if (lgCnt === null) lgCnt = Array.isArray(parsed.lerngruppen) ? parsed.lerngruppen.length : 0;
+          if (zutCnt === null) zutCnt = Array.isArray(parsed.zuteilungen) ? parsed.zuteilungen.length : 0;
         } catch {
           // Fallback 0
         }
@@ -1595,8 +1601,8 @@ export function berechneUvWorkspace(
         fassung_id: vf.fassung_id,
         bezeichnung: vf.bezeichnung,
         erstellt_am: vf.erstellt_am,
-        lerngruppen_anzahl: lgCnt,
-        zuteilungen_anzahl: zutCnt,
+        lerngruppen_anzahl: lgCnt ?? 0,
+        zuteilungen_anzahl: zutCnt ?? 0,
       };
     });
 

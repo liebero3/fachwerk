@@ -7,6 +7,7 @@ import {
   ANRECHNUNG_TOPF_WERTE,
   BEDARF_HERKUNFT_WERTE,
   fach,
+  ImportPaketV1Schema,
   openFachwerkDb,
   RUECKMELDUNG_BEZUG_TYPEN,
   RUECKMELDUNG_STATUS_WERTE,
@@ -35,13 +36,16 @@ import {
   erstelleUvFassung,
   erzeugeGvpAusgabeDaten,
   HERKUNFT_ARTEN,
+  importiereGvpTabelle,
   importiereMusterschuleJson,
   ladeGvpFassungAbzuege,
   ladeGvpFassungAbzug,
   ladePlanAbzugAusDb,
   ladeUvFassungAbzug,
+  parseGvpTabellenText,
   speichereAufgabe,
   speichereUvEntscheidung,
+  uebernehmeImportPaket,
   vergleicheImportPaketMitUvPlan,
   type PlanAbzug,
 } from "./index.ts";
@@ -175,6 +179,118 @@ describe("Wertelisten", () => {
       conn.sqlite.prepare(`SELECT COUNT(*) FROM einsatz WHERE anrechnung_aus = 'zweckgebunden'`).pluck().get(),
     ).toBeGreaterThan(0);
   });
+
+  it("normalisiert 'zweckgebundene Zuweisung' aus älteren SVWS-Importpaketen über ImportPaketV1Schema und uebernehmeImportPaket auf 'zweckgebunden'", () => {
+    const paket = ImportPaketV1Schema.parse({
+      format: "fachwerk-import.v1",
+      erzeugt_am: "2026-10-15T08:00:00.000Z",
+      extraktor_version: "0.1.0",
+      paket_sha256: "0".repeat(64),
+      schule: { schulnummer: "999001", schulform: "GY", bezeichnung: "Test", svws_revision: 70, is_tainted: false },
+      abschnitt: {
+        svws_abschnitt_id: 10,
+        schuljahr: "2026/27",
+        halbjahr: "2026/27-1",
+        gilt_ab: "2026-08-01",
+        gilt_bis: "2027-01-31",
+      },
+      profil: "klassisch",
+      faecher: [],
+      personen: [
+        {
+          svws_id: 101,
+          gu_id: null,
+          kuerzel: "HOF",
+          name: "Hoffmann",
+          vorname: "Alex",
+          person_typ: "LEHRKRAFT",
+          amt: null,
+          status: null,
+          eintritt_schule: null,
+          abgang_vollzogen: null,
+          abgang_grund: null,
+          sichtbar: true,
+        },
+      ],
+      kapazitaeten: [],
+      qualifikationen: [],
+      jahrgaenge: [],
+      klassenleitungen: [],
+      lerngruppen: [],
+      anrechnungen: [
+        {
+          svws_lehrer_id: 101,
+          anrechnungsgrund_krz: "940",
+          stunden_ch: 200,
+          topf_vorschlag: "zweckgebundene Zuweisung",
+        },
+      ],
+      funktionen: [],
+      summenprobe_quelle: {
+        unterricht_deputat_gesamt_ch: 0,
+        anrechnung_gesamt_ohne_945_ch: 200,
+        je_lehrer_unterricht_ch: {},
+        je_lehrer_anrechnung_ch: { "101": 200 },
+      },
+      warnungen: [],
+    });
+
+    const imp = uebernehmeImportPaket(conn, paket, { uebungsdaten: true });
+    expect(imp.anrechnungen).toBe(1);
+
+    const gespeichert = conn.sqlite
+      .prepare(`SELECT anrechnung_aus FROM einsatz WHERE plan_id = '2026/27-1' AND aufgabe_id = 'A_ANR_SVWS_940'`)
+      .all() as Array<{ anrechnung_aus: string | null }>;
+    expect(gespeichert).toEqual([{ anrechnung_aus: "zweckgebunden" }]);
+    expect(
+      conn.sqlite.prepare(`SELECT COUNT(*) FROM einsatz WHERE anrechnung_aus = 'zweckgebundene Zuweisung'`).pluck().get(),
+    ).toBe(0);
+  });
+
+  it("normalisiert 'zweckgebundene Zuweisung' in parseGvpTabellenText und importiereGvpTabelle kanonisch auf 'zweckgebunden'", () => {
+    importiereMusterschuleJson(conn, musterschuleRaw);
+
+    const tsv = [
+      "Bezeichnung\tBereich\tKürzel\tRolle\tAnrechnung\tTopf\tHerkunft\tFundstelle",
+      "Ausbildungsbeauftragung Alttabelle\t1.5 Fächerübergreifende Schwerpunkte\tHOF\tLeitung\t2,0\tzweckgebundene Zuweisung\tOrganisation\t",
+    ].join("\n");
+
+    const geparst = parseGvpTabellenText(tsv);
+    expect(geparst).toHaveLength(1);
+    expect(geparst[0]?.fehler).toBeNull();
+    expect(geparst[0]?.topf).toBe("zweckgebunden");
+
+    const imp = importiereGvpTabelle(conn, {
+      plan_id: "2027/28-1",
+      text: tsv,
+      benutzer_kennung: "test@sl",
+    });
+    expect(imp.aufgaben_angelegt).toBe(1);
+    expect(imp.einsaetze_angelegt).toBe(1);
+
+    const bedarfTopf = conn.sqlite
+      .prepare(
+        `SELECT b.anrechnung_aus FROM bedarf b JOIN aufgabe a ON a.aufgabe_id = b.aufgabe_id
+         WHERE a.bezeichnung = 'Ausbildungsbeauftragung Alttabelle' AND b.plan_id = '2027/28-1'`,
+      )
+      .pluck()
+      .get();
+    const einsatzTopf = conn.sqlite
+      .prepare(
+        `SELECT e.anrechnung_aus FROM einsatz e JOIN aufgabe a ON a.aufgabe_id = e.aufgabe_id
+         WHERE a.bezeichnung = 'Ausbildungsbeauftragung Alttabelle' AND e.plan_id = '2027/28-1'`,
+      )
+      .pluck()
+      .get();
+    expect(bedarfTopf).toBe("zweckgebunden");
+    expect(einsatzTopf).toBe("zweckgebunden");
+    expect(
+      conn.sqlite.prepare(`SELECT COUNT(*) FROM bedarf WHERE anrechnung_aus = 'zweckgebundene Zuweisung'`).pluck().get(),
+    ).toBe(0);
+    expect(
+      conn.sqlite.prepare(`SELECT COUNT(*) FROM einsatz WHERE anrechnung_aus = 'zweckgebundene Zuweisung'`).pluck().get(),
+    ).toBe(0);
+  });
 });
 
 describe("Gezieltes Nachladen von uv_fassung.abzug_json und gvp_fassung.abzug_json", () => {
@@ -232,7 +348,8 @@ describe("Gezieltes Nachladen von uv_fassung.abzug_json und gvp_fassung.abzug_js
       benutzer_kennung: "test@sl",
     });
 
-    // 3. SQL-Protokollierung: ladePlanAbzugAusDb darf abzug_json weder aus uv_fassung noch aus gvp_fassung abfragen!
+    // 3. SQL-Protokollierung: ladePlanAbzugAusDb darf kein rohes abzug_json in den JS-Speicher übertragen
+    // (gvp_fassung fragt abzug_json gar nicht an; uv_fassung zählt nur per json_array_length in SQLite)
     const abgefragteSqls: string[] = [];
     const origPrepare = conn.sqlite.prepare.bind(conn.sqlite);
     conn.sqlite.prepare = ((sql: string) => {
@@ -247,15 +364,30 @@ describe("Gezieltes Nachladen von uv_fassung.abzug_json und gvp_fassung.abzug_js
       conn.sqlite.prepare = origPrepare;
     }
 
-    expect(abgefragteSqls.some((s) => s.includes("abzug_json"))).toBe(false);
-    expect(abzug.uv_fassungen?.find((f) => f.fassung_id === uvFass.fassung_id)?.abzug_json).toBeNull();
+    const sqlOhneJsonZaehlung = abgefragteSqls.map((s) =>
+      s.replace(/json_(?:valid|array_length)\([^)]*\)/g, ""),
+    );
+    expect(sqlOhneJsonZaehlung.some((s) => s.includes("abzug_json"))).toBe(false);
+    expect(abgefragteSqls.filter((s) => s.includes("gvp_fassung")).some((s) => s.includes("abzug_json"))).toBe(false);
+    const uvFassRec = abzug.uv_fassungen?.find((f) => f.fassung_id === uvFass.fassung_id);
+    expect(uvFassRec?.abzug_json).toBeNull();
     expect(abzug.gvp_fassungen?.find((f) => f.fassung_id === gvpF1.fassung_id)?.abzug_json).toBeNull();
     expect(abzug.gvp_fassungen?.find((f) => f.fassung_id === gvpF2.fassung_id)?.abzug_json).toBeNull();
 
-    // 4. Gezieltes Nachladen für UV-Fassung (Einzel-Loader, Diff, Weg-1-Delta & Rückkontrolle)
+    // 4. Gezieltes Nachladen für UV-Fassung (Einzel-Loader, echte Zählwerte in berechneUvWorkspace, Diff, Weg-1-Delta & Rückkontrolle)
     const uvSnap = ladeUvFassungAbzug(conn, uvFass.fassung_id);
     expect(uvSnap).not.toBeNull();
     expect(uvSnap!.lerngruppen.length).toBeGreaterThan(10);
+    expect(uvSnap!.zuteilungen.length).toBeGreaterThan(0);
+
+    // Echte lerngruppen_anzahl & zuteilungen_anzahl aus SQLite-Zählung trotz abzug_json: null!
+    const uvWsNach = berechneUvWorkspace(abzug, "2027/28-1", "2027-06-20")!;
+    expect(uvWsNach.fassungen).toHaveLength(1);
+    expect(uvWsNach.fassungen[0]!.fassung_id).toBe(uvFass.fassung_id);
+    expect(uvWsNach.fassungen[0]!.lerngruppen_anzahl).toBe(uvFass.lerngruppen_anzahl);
+    expect(uvWsNach.fassungen[0]!.lerngruppen_anzahl).toBe(uvSnap!.lerngruppen.length);
+    expect(uvWsNach.fassungen[0]!.zuteilungen_anzahl).toBe(uvSnap!.zuteilungen.length);
+    expect(uvWsNach.fassungen[0]!.zuteilungen_anzahl).toBeGreaterThan(0);
 
     expect(() => berechneUvFassungsDiff(abzug, "2027/28-1", uvFass.fassung_id)).toThrow(/nicht geladen/);
     const uvDiff = berechneUvFassungsDiff(abzug, "2027/28-1", uvFass.fassung_id, undefined, { conn });
@@ -376,7 +508,15 @@ describe("Gezieltes Nachladen von uv_fassung.abzug_json und gvp_fassung.abzug_js
     const inlineAbzug: PlanAbzug = {
       ...abzug,
       uv_fassungen: (abzug.uv_fassungen ?? []).map((f) =>
-        f.fassung_id === uvFass.fassung_id ? { ...f, abzug_json: JSON.stringify(uvSnap) } : f,
+        f.fassung_id === uvFass.fassung_id
+          ? {
+              fassung_id: f.fassung_id,
+              plan_id: f.plan_id,
+              bezeichnung: f.bezeichnung,
+              erstellt_am: f.erstellt_am,
+              abzug_json: JSON.stringify(uvSnap),
+            }
+          : f,
       ),
       gvp_fassungen: (abzug.gvp_fassungen ?? []).map((f) =>
         f.fassung_id === gvpF1.fassung_id
@@ -386,6 +526,9 @@ describe("Gezieltes Nachladen von uv_fassung.abzug_json und gvp_fassung.abzug_js
             : f,
       ),
     };
+    const inlineUvWs = berechneUvWorkspace(inlineAbzug, "2027/28-1", "2027-06-20")!;
+    expect(inlineUvWs.fassungen[0]!.lerngruppen_anzahl).toBe(uvSnap!.lerngruppen.length);
+    expect(inlineUvWs.fassungen[0]!.zuteilungen_anzahl).toBe(uvSnap!.zuteilungen.length);
     expect(berechneUvFassungsDiff(inlineAbzug, "2027/28-1", uvFass.fassung_id).aenderungen).toHaveLength(1);
     expect(
       berechneAufgabenGvpWorkspace(inlineAbzug, "2026/27-1", "2026-10-15")!.fassungen[0]!.diff_zur_vorfassung.some(
