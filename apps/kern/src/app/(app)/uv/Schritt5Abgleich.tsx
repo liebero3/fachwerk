@@ -43,7 +43,7 @@ export function Schritt5Abgleich({
   onChangeSicht: (s: AbgleichSicht) => void;
 }) {
   const { ws, kannSchreiben, oeffneLerngruppe, oeffnePerson, entwuerfe, setzeEntwuerfe } = useUv();
-  const { busyKey, meldeFehler, sendeUv } = useUvAktion();
+  const { istBusy, istBusyJetzt, meldeFehler, sendeUv } = useUvAktion();
 
   // Sicht 1 Filter & inline Notiz-Editor
   const [kStufeFilter, setKStufeFilter] = useState<"alle" | "blocker" | "entscheiden" | "hinweis">("alle");
@@ -119,7 +119,7 @@ export function Schritt5Abgleich({
   }, [ws.lehrkraefte, lkSuche, lkFachFilter, lkSort]);
 
   async function saveQuickKuerzel(lg: UvLerngruppeZeile) {
-    if (busyKey === lg.lerngruppe_id || speichertLg.current.has(lg.lerngruppe_id)) return;
+    if (istBusyJetzt(lg.lerngruppe_id) || speichertLg.current.has(lg.lerngruppe_id)) return;
     const krz = kuerzelWert(lg).trim().toUpperCase();
     if (!krz) {
       if (lg.wirksam) {
@@ -362,7 +362,7 @@ export function Schritt5Abgleich({
                           className="flex-1 min-w-52 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                         />
                         <Knopf
-                          disabled={busyKey === k.konflikt_key}
+                          disabled={istBusy(k.konflikt_key)}
                           onClick={() => saveKonfliktStatusNow(k, editKonflikt.status, editKonflikt.notiz)}
                           className="rounded bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-800"
                         >
@@ -450,7 +450,7 @@ export function Schritt5Abgleich({
                                   }}
                                   type="text"
                                   value={displayVal}
-                                  readOnly={busyKey === lg.lerngruppe_id}
+                                  readOnly={istBusy(lg.lerngruppe_id)}
                                   aria-label={`${kl} ${f.kuerzel} (${formatHours(lg.wochenstunden_ch)} Std.)`}
                                   onChange={(e) => setzeEntwurf(lg, e.target.value.toUpperCase())}
                                   onKeyDown={(e) => handleTafelKeyNav(rIdx, cIdx, lg, e)}
@@ -571,7 +571,7 @@ export function Schritt5Abgleich({
                         <input
                           type="text"
                           value={val}
-                          readOnly={busyKey === k.lerngruppe_id}
+                          readOnly={istBusy(k.lerngruppe_id)}
                           aria-label={`Lehrkraft für Kurs ${k.bezeichnung}`}
                           onChange={(e) => setzeEntwurf(k, e.target.value.toUpperCase())}
                           onKeyDown={(e) => {

@@ -33,7 +33,7 @@ const uebernahmeText = (r: UebernahmeErgebnis) =>
 
 export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string) => void }) {
   const { ws, kannSchreiben } = useUv();
-  const { busyKey, sendeUv } = useUvAktion();
+  const { istBusy, sendeUv } = useUvAktion();
 
   /** Druckblatt und Excel-Vorlage setzen ein offenes Fach auf „Vorlage ausgegeben“. */
   function markAusgegeben(f: UvWorkspaceDaten["faecher"][number], quelle: "Druckblatt" | "Excel-Vorlage") {
@@ -105,7 +105,7 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
                       Excel (.xlsx)
                     </a>
                     <Knopf
-                      disabled={busyKey === f.fach_id}
+                      disabled={istBusy(f.fach_id)}
                       onClick={() => onRuecklauf(f.fach_id)}
                       className="rounded border border-blue-300 bg-blue-50 px-2 py-1 font-medium text-blue-950 hover:bg-blue-100"
                     >
