@@ -90,8 +90,9 @@ export function LerngruppenSchublade({
   rueckwegPerson: UvLehrkraftZeile | null;
   onClose: () => void;
 }) {
-  const { ws, varianteId, kannSchreiben, oeffnePerson } = useUv();
+  const { ws, varianteId, kannSchreiben, oeffnePerson, setzeEntwuerfe } = useUv();
   const [wahl, setWahl] = useState(() => startwerte(ws, lg));
+  const [basis, setBasis] = useState(() => startwerte(ws, lg));
   const { personId: selectedPersonId, giltAb, giltBis, bemerkung } = wahl;
   const [zeigeAlle, setZeigeAlle] = useState(false);
   const [suchFilter, setSuchFilter] = useState("");
@@ -110,12 +111,14 @@ export function LerngruppenSchublade({
 
   // Nach dem Speichern oder Rückgängigmachen gelten die neuen Werte; andere Aktualisierungen lassen die Eingaben stehen
   const start = JSON.stringify(startwerte(ws, lg));
-  const geaendert = JSON.stringify(wahl) !== start;
-  const begruendungOffen = bemerkung !== (JSON.parse(start) as typeof wahl).bemerkung;
+  const geaendert = JSON.stringify(wahl) !== JSON.stringify(basis);
+  const begruendungOffen = bemerkung !== basis.bemerkung;
   useUngespeichert(begruendungOffen);
 
   useEffect(() => {
-    setWahl(JSON.parse(start) as typeof wahl);
+    const anfang = JSON.parse(start) as typeof wahl;
+    setWahl(anfang);
+    setBasis(anfang);
     setTauschOffen(false);
     setTauschPartnerId("");
   }, [start]);
@@ -207,14 +210,47 @@ export function LerngruppenSchublade({
 
   async function handleSaveEntscheidung() {
     if (!selectedPersonId) return;
-    await entscheide(
+    const gespeichert = {
+      personId: selectedPersonId,
+      giltAb,
+      giltBis,
+      bemerkung: bemerkung.trim(),
+    };
+    const ok = await entscheide(
       "setzen",
-      { person_id: selectedPersonId, gilt_ab: giltAb, gilt_bis: giltBis, bemerkung: bemerkung.trim() || null },
+      {
+        person_id: gespeichert.personId,
+        gilt_ab: gespeichert.giltAb,
+        gilt_bis: gespeichert.giltBis,
+        bemerkung: gespeichert.bemerkung || null,
+      },
       {
         fehler: "Entscheidung konnte nicht gespeichert werden.",
         erfolg: `Entscheidung für ${lg.bezeichnung} (${lg.fach_kuerzel}) gespeichert.`,
       },
     );
+    if (ok) {
+      setWahl(gespeichert);
+      setBasis(gespeichert);
+      setzeEntwuerfe("kuerzel", { [lg.lerngruppe_id]: null });
+    }
+  }
+
+  async function handleZurueckAufVorschlag() {
+    const ok = await entscheide(
+      "zurueck_auf_vorschlag",
+      {},
+      {
+        fehler: "Zurücksetzen fehlgeschlagen.",
+        erfolg: `${lg.bezeichnung} auf Vorbelegung/Vorschlag zurückgesetzt.`,
+      },
+    );
+    if (ok) {
+      const anfang = JSON.parse(start) as typeof wahl;
+      setWahl(anfang);
+      setBasis(anfang);
+      setzeEntwuerfe("kuerzel", { [lg.lerngruppe_id]: null });
+    }
   }
 
   async function handleAddDoppelbesetzung() {
@@ -237,16 +273,20 @@ export function LerngruppenSchublade({
 
   async function handleTausch() {
     if (!tauschPartnerId) return;
+    const partnerLgId = tauschPartnerId;
     const ok = await sendeUv(
       "tausch_1zu1",
-      { lerngruppe_a_id: lg.lerngruppe_id, lerngruppe_b_id: tauschPartnerId },
+      { lerngruppe_a_id: lg.lerngruppe_id, lerngruppe_b_id: partnerLgId },
       {
         fehler: "1:1-Tausch fehlgeschlagen.",
         erfolg: "1:1-Tausch durchgeführt.",
         umkehrbar: true,
       },
     );
-    if (ok) setTauschOffen(false);
+    if (ok) {
+      setzeEntwuerfe("kuerzel", { [lg.lerngruppe_id]: null, [partnerLgId]: null });
+      setTauschOffen(false);
+    }
   }
 
   function wechsleZuPerson(personId: string) {
@@ -281,12 +321,7 @@ export function LerngruppenSchublade({
               {lg.entscheidung && (
                 <Knopf
                   disabled={busy}
-                  onClick={() =>
-                    entscheide("zurueck_auf_vorschlag", {}, {
-                      fehler: "Zurücksetzen fehlgeschlagen.",
-                      erfolg: `${lg.bezeichnung} auf Vorbelegung/Vorschlag zurückgesetzt.`,
-                    })
-                  }
+                  onClick={handleZurueckAufVorschlag}
                   className="rounded border border-slate-300 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                 >
                   Zurück auf Vorschlag

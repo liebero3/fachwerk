@@ -128,12 +128,15 @@ function AppShellHeader({
   // Globale Schnellsuche (Strg+K)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [geladenQuery, setGeladenQuery] = useState("");
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [gewaehlt, setGewaehlt] = useState(0);
   const trefferRefs = useRef<Array<HTMLAnchorElement | null>>([]);
   const suchdialog = useDialog(searchOpen, () => setSearchOpen(false));
+  const suchbegriff = searchQuery.trim();
+  const sucheLaeuft = Boolean(suchbegriff) && (searchLoading || suchbegriff !== geladenQuery);
 
   useEffect(() => {
     if (istSekretariat) return;
@@ -150,15 +153,19 @@ function AppShellHeader({
   useEffect(() => {
     if (searchOpen) return;
     setSearchQuery("");
+    setGeladenQuery("");
     setSearchHits([]);
+    setSearchLoading(false);
+    setSearchError(null);
+    setGewaehlt(0);
   }, [searchOpen]);
 
   useEffect(() => {
     if (!searchOpen) return;
-    const q = searchQuery.trim();
     setSearchError(null);
-    if (!q) {
+    if (!suchbegriff) {
       setSearchHits([]);
+      setGeladenQuery("");
       setSearchLoading(false);
       return;
     }
@@ -166,7 +173,7 @@ function AppShellHeader({
     const ctrl = new AbortController();
     const timer = setTimeout(async () => {
       const params = kontextParams();
-      params.set("q", q);
+      params.set("q", suchbegriff);
       const r = await sendeJson<{ treffer?: SearchHit[] }>(`/api/suche?${params}`, null, {
         method: "GET",
         signal: ctrl.signal,
@@ -176,6 +183,7 @@ function AppShellHeader({
       if (ctrl.signal.aborted) return;
       setSearchHits(r.data.treffer ?? []);
       setSearchError(r.ok ? null : r.error);
+      setGeladenQuery(suchbegriff);
       setGewaehlt(0);
       setSearchLoading(false);
     }, 150);
@@ -183,12 +191,16 @@ function AppShellHeader({
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [searchOpen, searchQuery, kontextParams]);
+  }, [searchOpen, suchbegriff, kontextParams]);
 
   /** Pfeiltasten wählen einen Treffer, Enter öffnet ihn; der Fokus bleibt im Suchfeld. */
   function handleSuchtaste(e: React.KeyboardEvent) {
+    if (e.key === "Enter" && sucheLaeuft) {
+      e.preventDefault();
+      return;
+    }
     const richtung = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-    if (suchhinweis || (!richtung && e.key !== "Enter")) return;
+    if (suchhinweis || sucheLaeuft || (!richtung && e.key !== "Enter")) return;
     e.preventDefault();
     if (!richtung) {
       trefferRefs.current[gewaehlt]?.click();
@@ -237,9 +249,9 @@ function AppShellHeader({
     `/varianten?plan=${encodeURIComponent(effectivePlanId)}` +
     (activeVariante ? `&variante=${encodeURIComponent(activeVariante.plan_id)}` : "");
   const planart = PLANART[activeMeta?.art ?? ""] ?? ABGESCHLOSSEN;
-  const suchhinweis = !searchQuery.trim()
+  const suchhinweis = !suchbegriff
     ? "Tippen Sie ein Kürzel (z. B. HOF), einen Namen oder ein Fach (z. B. Chemie)."
-    : searchLoading && searchHits.length === 0
+    : sucheLaeuft
       ? "Suche läuft…"
       : searchError ?? (searchHits.length === 0
         ? "Keine Treffer."

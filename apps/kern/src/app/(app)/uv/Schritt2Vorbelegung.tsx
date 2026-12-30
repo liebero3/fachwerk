@@ -34,7 +34,7 @@ function PersonenOptionen({ label, personen }: { label: string; personen: UvLehr
 }
 
 export function Schritt2Vorbelegung() {
-  const { ws, fachId, kannSchreiben, oeffneLerngruppe } = useUv();
+  const { ws, fachId, kannSchreiben, oeffneLerngruppe, setzeEntwuerfe } = useUv();
   const [subTab, setSubTab] = useState<"lerngruppen" | "fachrahmen">("lerngruppen");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const { busy, sendeUv } = useUvAktion();
@@ -70,7 +70,7 @@ export function Schritt2Vorbelegung() {
 
   async function handleSammelVorbelegung() {
     if (selectedIds.length === 0) return;
-    const ok = await sendeUv<{ vorbelegt?: number; uebersprungen?: number }>(
+    const daten = await sendeUv<{ vorbelegt?: number; uebersprungen?: number }>(
       "vorbelegung_sammel",
       { lerngruppe_ids: selectedIds },
       {
@@ -82,15 +82,19 @@ export function Schritt2Vorbelegung() {
         umkehrbar: (d) => (d.vorbelegt ?? 0) > 0,
       },
     );
-    if (ok) setSelectedIds([]);
+    if (daten) {
+      if ((daten.vorbelegt ?? 0) > 0) setzeEntwuerfe("kuerzel", null);
+      setSelectedIds([]);
+    }
   }
 
   async function handleEinzelVorbelegung(lgId: string, personId: string | null) {
-    await sendeUv("vorbelegung_setzen", { lerngruppe_id: lgId, person_id: personId }, {
+    const ok = await sendeUv("vorbelegung_setzen", { lerngruppe_id: lgId, person_id: personId }, {
       fehler: "Vorbelegung konnte nicht gespeichert werden.",
       erfolg: personId ? "📌 Vorbelegung gespeichert." : "Vorbelegung entfernt.",
       umkehrbar: true,
     });
+    if (ok) setzeEntwuerfe("kuerzel", { [lgId]: null });
   }
 
   async function handleSaveFachrahmen(e: React.FormEvent) {

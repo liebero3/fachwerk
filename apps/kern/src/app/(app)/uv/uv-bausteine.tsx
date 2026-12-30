@@ -69,8 +69,11 @@ interface UvKontext {
   oeffneLerngruppe: (lgId: string) => void;
   melde: Melde;
   entwuerfe: UvEntwuerfe;
-  /** Setzt oder verwirft (`null`) die Eingabe zu einzelnen Lerngruppen. */
-  setzeEntwuerfe: <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null>) => void;
+  /** Setzt oder verwirft (`null`) die Eingabe zu einzelnen Lerngruppen; `null` statt Objekt leert die ganze Art. */
+  setzeEntwuerfe: <A extends keyof UvEntwuerfe>(
+    art: A,
+    teil: Record<string, UvEntwuerfe[A][string] | null> | null,
+  ) => void;
 }
 
 const Kontext = createContext<UvKontext | null>(null);

@@ -216,7 +216,7 @@ export function Schritt5Abgleich({
             verwirft.
           </span>
           <Knopf
-            onClick={() => setzeEntwuerfe("kuerzel", Object.fromEntries(offeneKuerzel.map((id) => [id, null])))}
+            onClick={() => setzeEntwuerfe("kuerzel", null)}
             className="rounded border border-amber-400 bg-white px-2.5 py-1 font-medium hover:bg-amber-100"
           >
             Alle verwerfen
