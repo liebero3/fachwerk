@@ -39,9 +39,9 @@ import type {
  * gezeigt, wenn sie weniger offene oder weniger fachfremde Stunden bringt.
  */
 
-export const AUSFALL_MAX_STUFE = 3;
-export const AUSFALL_MAX_ZUSATZWECHSEL = 6;
-export const AUSFALL_MAX_SCHRITTE = 1_200_000;
+const AUSFALL_MAX_STUFE = 3;
+const AUSFALL_MAX_ZUSATZWECHSEL = 6;
+const AUSFALL_MAX_SCHRITTE = 1_200_000;
 const MAX_MOEGLICHKEITEN_JE_STUFE = 4;
 const MAX_KETTEN_JE_LERNGRUPPE = 30;
 
@@ -170,7 +170,6 @@ export interface AusfallErgebnis {
   gilt_ab: string;
   gilt_bis: string;
   abschnitte: AusfallAbschnitt[];
-  obergrenze: AusfallObergrenze;
   obergrenze_ch: Centihours;
   toleranz_ch: Centihours;
   lerngruppen: AusfallLerngruppe[];
@@ -590,7 +589,7 @@ function ausschlussGrund(m: Modell, person: number, pos: Posten): string | null 
   if (p.personalgruppe !== "Lehrkraft") return "keine Lehrkraft";
   if (p.ist_platzhalter) return "Platzhalter-Stelle, noch keine Person";
   if ((m.params.ausgenommen ?? []).includes(p.person_id)) return "von der Schulleitung ausgenommen";
-  if (p.abgang_voraussichtlich && p.abgang_voraussichtlich < pos.gilt_bis) {
+  if (p.abgang_voraussichtlich && p.abgang_sicherheit !== "rechnerisch" && p.abgang_voraussichtlich < pos.gilt_bis) {
     return `Abgang am ${datum(p.abgang_voraussichtlich)}`;
   }
   if (p.befristet_bis && p.befristet_bis < pos.gilt_bis) return `befristet bis ${datum(p.befristet_bis)}`;
@@ -1513,7 +1512,6 @@ export function berechneAusfall(abzug: PlanAbzug, params: AusfallParams): Ausfal
     gilt_ab: params.gilt_ab,
     gilt_bis: params.gilt_bis,
     abschnitte: m.abschnitte,
-    obergrenze: params.obergrenze ?? "toleranz",
     obergrenze_ch: m.grenze,
     toleranz_ch: m.toleranz,
     lerngruppen,

@@ -1562,4 +1562,29 @@ describe("Ausfall durchrechnen: Variante anlegen und übernehmen", () => {
     }
     expect(fehler).toMatchObject({ status: 409, code: "AUSFALL_NICHT_MOEGLICH" });
   });
+
+  it("Runde 8 (1): rein rechnerischer Abgang schließt weder in berechneAusfall noch in berechneAusfallFolgen/UV aus", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 400, faecher: ["X"] },
+        { id: "B", soll: 600, faecher: ["X"] },
+      ],
+      [{ id: "LA", fach: "X", std: 400, halter: "A" }],
+    );
+    const pB = abzug.personen.find((p) => p.person_id === "B")!;
+    pB.abgang_voraussichtlich = HJ[0]!.bis;
+    pB.abgang_sicherheit = "rechnerisch";
+
+    const erg = berechneAusfall(abzug, mini);
+    expect(erg.lerngruppen[0]!.direkt.map((k) => k.person_id)).toEqual(["B"]);
+    expect(erg.lerngruppen[0]!.ausgeschlossen).toEqual([]);
+    const folgen = berechneAusfallFolgen(abzug, mini, [{ lerngruppe_id: "LA", person_id: "B" }]);
+    expect(folgen.halbjahre.flatMap((h) => h.neue_konflikte).map((k) => k.code)).not.toContain("PERSON_ABWESEND");
+
+    // Ein angekündigter Abgang zum selben Datum schließt weiterhin hart aus
+    pB.abgang_sicherheit = "angekündigt";
+    const ergBekannt = berechneAusfall(abzug, mini);
+    expect(ergBekannt.lerngruppen[0]!.direkt).toEqual([]);
+    expect(ergBekannt.lerngruppen[0]!.ausgeschlossen[0]?.grund).toContain("Abgang am");
+  });
 });

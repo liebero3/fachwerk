@@ -180,6 +180,20 @@ export function AusfallClient({
     setOffeneZeile(null);
   }
 
+  /** Zeitraum ändern und nicht mehr überlappende Abwahlen/Vorgaben bereinigen. */
+  function setzeZeitraum(neuAb: string, neuBis: string) {
+    setAb(neuAb);
+    setBis(neuBis);
+    if (!ergebnis) return;
+    const ueberlappend = new Set(
+      ergebnis.lerngruppen
+        .filter((l) => l.gilt_ab <= neuBis && l.gilt_bis >= neuAb)
+        .map((l) => l.lerngruppe_id),
+    );
+    setAbgewaehlt((alt) => alt.filter((id) => ueberlappend.has(id)));
+    setVorgaben((alt) => alt.filter((v) => ueberlappend.has(v.lerngruppe_id)));
+  }
+
   async function zeigeFolgen(m: AusfallMoeglichkeit) {
     if (legtVarianteAnRef.current) return;
     folgenCtrlRef.current?.abort();
@@ -313,7 +327,7 @@ export function AusfallClient({
                 value={ab}
                 min={halbjahre[0]!.ab}
                 max={halbjahre[halbjahre.length - 1]!.bis}
-                onChange={(e) => setAb(e.target.value)}
+                onChange={(e) => setzeZeitraum(e.target.value, bis)}
                 className="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
               />
             </label>
@@ -324,7 +338,7 @@ export function AusfallClient({
                 value={bis}
                 min={halbjahre[0]!.ab}
                 max={halbjahre[halbjahre.length - 1]!.bis}
-                onChange={(e) => setBis(e.target.value)}
+                onChange={(e) => setzeZeitraum(ab, e.target.value)}
                 className="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
               />
             </label>
@@ -334,10 +348,7 @@ export function AusfallClient({
                   key={z.text}
                   type="button"
                   aria-pressed={ab === z.ab && bis === z.bis}
-                  onClick={() => {
-                    setAb(z.ab);
-                    setBis(z.bis);
-                  }}
+                  onClick={() => setzeZeitraum(z.ab, z.bis)}
                   className={`rounded border px-2.5 py-1.5 font-medium ${
                     ab === z.ab && bis === z.bis
                       ? "border-slate-900 bg-slate-900 text-white"
@@ -476,7 +487,7 @@ export function AusfallClient({
                   </table>
                 </div>
               )}
-              {abgewaehlt.length > 0 && (
+              {ergebnis.lerngruppen.some((l) => !l.einbezogen && !l.gesperrt_grund) && (
                 <p className="text-slate-600">Nicht eingerechnete Lerngruppen bleiben im Plan bei {ergebnis.person.kuerzel}.</p>
               )}
               {ergebnis.hinweise.map((h) => (
@@ -577,9 +588,13 @@ export function AusfallClient({
 
                 {sortiert.length === 0 ? (
                   <p className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-950">
-                    {vorgaben.length > 0
-                      ? "Mit den festgelegten Übernahmen gibt es keine Möglichkeit innerhalb der Grenzen."
-                      : "Mit diesen Angaben kann niemand qualifiziert übernehmen, ohne über die Grenze zu kommen."}
+                    {ergebnis.lerngruppen.every((l) => !l.einbezogen)
+                      ? "Keine Lerngruppe ist zur Umbesetzung eingerechnet."
+                      : ergebnis.lerngruppen.some((l) => l.vorgabe_person_id !== null)
+                        ? "Mit den festgelegten Übernahmen gibt es keine Möglichkeit innerhalb der Grenzen."
+                        : fachfremd
+                          ? "Mit diesen Angaben kann niemand innerhalb der Grenzen übernehmen."
+                          : "Mit diesen Angaben kann niemand qualifiziert übernehmen, ohne über die Grenze zu kommen."}
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
