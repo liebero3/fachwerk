@@ -46,13 +46,37 @@ export function giltLerngruppeImPlan(lg: Pick<LerngruppeRec, "gilt_in">, plan: P
   return giltImHalbjahr(lg, plan.halbjahr.endsWith("-2"));
 }
 
-/** Gehört die Lerngruppe zum Planstand oder seinem Partner-Halbjahr (unabhängig von deren Status)? */
-export function gehoertZumJahrespaar(lg: Pick<LerngruppeRec, "plan_id">, plan: PlanstandRec): boolean {
-  return lg.plan_id === plan.plan_id || (plan.partner_plan_id !== null && lg.plan_id === plan.partner_plan_id);
+/**
+ * Liefert den gekoppelten Partner-Planstand nur dann, wenn beide Halbjahre gemeinsam im Status „Planung“ sind.
+ * Bei gemischtem Status (z. B. 1. HJ „gültig“ und 2. HJ „Planung“) oder zwei gültigen Halbjahren
+ * führt jeder Planstand seinen eigenen Lerngruppenbestand ohne Partner-Kopplung.
+ */
+export function gekoppelterPlanungsPartner(
+  planstaende: readonly PlanstandRec[],
+  plan: PlanstandRec,
+): PlanstandRec | null {
+  if (plan.art !== "Planung" || !plan.partner_plan_id) return null;
+  const partner = planstaende.find((p) => p.plan_id === plan.partner_plan_id && p.art !== "Variante") ?? null;
+  return partner && partner.art === "Planung" ? partner : null;
 }
 
-export function giltImJahrespaar(lg: LerngruppeRec, plan: PlanstandRec): boolean {
-  return gehoertZumJahrespaar(lg, plan) && giltLerngruppeImPlan(lg, plan);
+/** Gehört die Lerngruppe zum Planstand oder (nur bei gemeinsamem Planungs-Jahrespaar) zum Partner-Halbjahr? */
+export function gehoertZumJahrespaar(
+  lg: Pick<LerngruppeRec, "plan_id">,
+  plan: PlanstandRec,
+  planstaende: readonly PlanstandRec[],
+): boolean {
+  if (lg.plan_id === plan.plan_id) return true;
+  const partner = gekoppelterPlanungsPartner(planstaende, plan);
+  return partner !== null && lg.plan_id === partner.plan_id;
+}
+
+export function giltImJahrespaar(
+  lg: Pick<LerngruppeRec, "plan_id" | "gilt_in">,
+  plan: PlanstandRec,
+  planstaende: readonly PlanstandRec[],
+): boolean {
+  return gehoertZumJahrespaar(lg, plan, planstaende) && giltLerngruppeImPlan(lg, plan);
 }
 
 /** Je Aufgabe und kanonischem Jahrgang die zum Stichtag geltende (sonst die früheste künftige) Stundentafelzeile. */

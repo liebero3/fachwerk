@@ -150,8 +150,10 @@ export function VariantenClient({
   planId,
   planHalbjahr,
   basisVersion,
+  planRange,
   hj1Range,
   hj2Range,
+  anlegenGesperrtHinweis = null,
   varianten,
   vergleich,
   lerngruppen,
@@ -160,8 +162,10 @@ export function VariantenClient({
   planId: string;
   planHalbjahr: string;
   basisVersion: number;
-  hj1Range: { ab: string; bis: string };
+  planRange: { ab: string; bis: string };
+  hj1Range: { ab: string; bis: string } | null;
   hj2Range: { ab: string; bis: string } | null;
+  anlegenGesperrtHinweis?: string | null;
   varianten: VarianteOption[];
   vergleich: VarianteVergleichDaten | null;
   lerngruppen: LerngruppeOption[];
@@ -199,10 +203,12 @@ export function VariantenClient({
   const selectedLg = lerngruppen.find((l) => l.lerngruppe_id === umbesetzung.lgId);
   const zuteilungRange = selectedLg
     ? { ab: selectedLg.aktuell_gilt_ab, bis: selectedLg.aktuell_gilt_bis }
-    : hj1Range;
-  const activeRange = { zuteilung: zuteilungRange, hj1: hj1Range, hj2: hj2Range ?? zuteilungRange }[
-    umbesetzung.zeitraum
-  ];
+    : (hj1Range ?? hj2Range ?? planRange);
+  const activeRange = {
+    zuteilung: zuteilungRange,
+    hj1: hj1Range ?? zuteilungRange,
+    hj2: hj2Range ?? zuteilungRange,
+  }[umbesetzung.zeitraum];
   const planUrl = `/varianten?plan=${encodeURIComponent(planId)}`;
 
   /** Schreibt an die Varianten-API; `pfad` ist leer (Anlegen) oder „/<Variante>“. */
@@ -338,32 +344,39 @@ export function VariantenClient({
           )}
         </div>
 
-        <form onSubmit={handleCreateVariante} className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
-          <h2 className="text-sm font-semibold text-slate-900">Neue Variante anlegen</h2>
-          <p className="text-xs text-slate-600">
-            Eine Variante speichert ausschließlich Abweichungen vom Hauptplan und verändert diesen erst bei
-            ausdrücklicher Übernahme.
-          </p>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              required
-              minLength={2}
-              value={neuName}
-              onChange={(e) => setNeuName(e.target.value)}
-              placeholder="z. B. Entlastung Chemie / Alternative Q1"
-              aria-label="Name der neuen Variante"
-              className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-xs"
-            />
-            <button
-              type="submit"
-              disabled={busy}
-              className="rounded bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              Anlegen
-            </button>
+        {anlegenGesperrtHinweis ? (
+          <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-4 space-y-2 text-xs text-amber-950">
+            <h2 className="text-sm font-semibold">Neue Variante nicht möglich</h2>
+            <p>{anlegenGesperrtHinweis}</p>
           </div>
-        </form>
+        ) : (
+          <form onSubmit={handleCreateVariante} className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+            <h2 className="text-sm font-semibold text-slate-900">Neue Variante anlegen</h2>
+            <p className="text-xs text-slate-600">
+              Eine Variante speichert ausschließlich Abweichungen vom Hauptplan und verändert diesen erst bei
+              ausdrücklicher Übernahme.
+            </p>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={neuName}
+                onChange={(e) => setNeuName(e.target.value)}
+                placeholder="z. B. Entlastung Chemie / Alternative Q1"
+                aria-label="Name der neuen Variante"
+                className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                Anlegen
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Aktiver Variantenvergleich */}
@@ -527,7 +540,7 @@ export function VariantenClient({
                     onWert={(zeitraum) => setze({ zeitraum })}
                     optionen={[
                       ["zuteilung", `Gesamte Zuteilung (${selectedLg?.aktuell_gilt_ab}–${selectedLg?.aktuell_gilt_bis})`],
-                      ["hj1", `Nur 1. HJ (${hj1Range.ab}–${hj1Range.bis})`],
+                      ...(hj1Range ? [["hj1", `Nur 1. HJ (${hj1Range.ab}–${hj1Range.bis})`] as const] : []),
                       ...(hj2Range ? [["hj2", `Nur 2. HJ / Wechsel ab ${hj2Range.ab}`] as const] : []),
                     ]}
                     className="rounded border border-slate-300 bg-white px-2 py-1.5"

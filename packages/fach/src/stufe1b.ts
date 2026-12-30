@@ -31,6 +31,7 @@ import { lokalesDatumDe } from "./stufe3-helfer.ts";
 import {
   felder,
   gehoertZumJahrespaar,
+  gekoppelterPlanungsPartner,
   geltendeStundentafeln,
   giltImHalbjahr,
   ladePlanstand,
@@ -312,7 +313,7 @@ export function berechneMehrjahresVorschau(
 
   if (sek2Aufgabe) {
     for (const lg of abzug.lerngruppen) {
-      if (!gehoertZumJahrespaar(lg, plan) || lg.aufgabe_id !== sek2Aufgabe.aufgabe_id) continue;
+      if (!gehoertZumJahrespaar(lg, plan, abzug.planstaende) || lg.aufgabe_id !== sek2Aufgabe.aufgabe_id) continue;
       if (!giltImHalbjahr(lg, isHj2)) continue;
       if (lg.wochenstunden_ch <= 0 || lg.kooperation === "Kurs an Partnerschule") continue;
 
@@ -838,7 +839,7 @@ function pruefeDeltaGegenBestand(
   if (!lg) {
     return ungueltig(`Lerngruppe nicht gefunden: ${payload.lerngruppe_id}`);
   }
-  if (!gehoertZumJahrespaar(lg, basis)) {
+  if (!gehoertZumJahrespaar(lg, basis, abzug.planstaende)) {
     return ungueltig(
       `Lerngruppe ${lg.bezeichnung} gehört zum Planstand ${lg.plan_id} und nicht zum Planungs-Jahrespaar von ${basis.halbjahr}.`,
     );
@@ -888,9 +889,7 @@ export function vergleicheVarianteMitHauptplan(
   if (!variante || !variante.basis_plan_id) return null;
   const basis = abzug.planstaende.find((p) => p.plan_id === variante.basis_plan_id);
   if (!basis) return null;
-  const partner = basis.partner_plan_id
-    ? abzug.planstaende.find((p) => p.plan_id === basis.partner_plan_id)
-    : null;
+  const partner = gekoppelterPlanungsPartner(abzug.planstaende, basis);
 
   const lgById = new Map(abzug.lerngruppen.map((l) => [l.lerngruppe_id, l]));
   const aufgById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
@@ -984,8 +983,9 @@ export function erstelleDeltaVariante(
   conn: FachwerkConnection,
   params: { basis_plan_id: string; bezeichnung: string; benutzer_kennung: string },
 ): { variante_plan_id: string } {
-  const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const stand = lokalesDatumDe(now);
 
   return withImmediateTransaction(conn.sqlite, () => {
     const basis = ladePlanstand(conn, params.basis_plan_id);
@@ -1057,8 +1057,9 @@ export function speichereVarianteZuteilungDelta(
     aktion?: "set" | "delete";
   },
 ): { aenderung_id: string } {
-  const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const stand = lokalesDatumDe(now);
 
   return withImmediateTransaction(conn.sqlite, () => {
     const abzug = ladePlanAbzugAusDb(conn.db);
@@ -1328,8 +1329,9 @@ export function uebernehmeDeltaVariante(
   }
 
   // Phase 3: Atomare Übernahme in BEGIN IMMEDIATE (mit erneuter Versionsprüfung gegen TOCTOU!)
-  const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const stand = lokalesDatumDe(now);
 
   return withImmediateTransaction(conn.sqlite, () => {
     const abzugLive = ladePlanAbzugAusDb(conn.db);
@@ -1476,8 +1478,9 @@ export function speicherePrognoseszenario(
     return { ...ua, ziel_jahrgang: jg };
   });
 
-  const jetzt = new Date().toISOString();
-  const stand = jetzt.slice(0, 10);
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const stand = lokalesDatumDe(now);
 
   return withImmediateTransaction(conn.sqlite, () => {
     if (params.ist_standard) {

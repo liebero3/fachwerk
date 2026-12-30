@@ -1,4 +1,5 @@
 import type { Centihours } from "@fachwerk/schema";
+export { lokalesDatumAusZeitstempelDe, lokalesDatumDe } from "@fachwerk/portal-paket";
 import { addDaysIso } from "./validierung.ts";
 import type { EinsatzRec, PersonQualifikationRec, PlanAbzug, PlanstandRec } from "./types.ts";
 
@@ -20,20 +21,6 @@ export function istWunschSichtbarFuerSchulleitung(sichtbarFuer: string | null | 
     sichtbarFuer === "Aufgabenplanung" ||
     sichtbarFuer === "Fachschaft"
   );
-}
-
-/** Liefert das aktuelle Kalenderdatum in deutscher Zeitzone (Europe/Berlin, YYYY-MM-DD). */
-export function lokalesDatumDe(date = new Date()): string {
-  try {
-    return new Intl.DateTimeFormat("sv-SE", {
-      timeZone: "Europe/Berlin",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(date);
-  } catch {
-    return date.toISOString().slice(0, 10);
-  }
 }
 
 /** Anzahl Kalendertage inkl. Start- und Enddatum (UTC-tagesgenau, deterministisch). */

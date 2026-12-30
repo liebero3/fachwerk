@@ -45,7 +45,7 @@ import {
   type ImportPaketV1,
   type ImportWarnung,
 } from "@fachwerk/schema";
-import { berechneVereinbarungInhaltHash } from "@fachwerk/portal-paket";
+import { berechneVereinbarungInhaltHash, lokalesDatumAusZeitstempelDe } from "@fachwerk/portal-paket";
 import { protokolliere } from "./protokoll.ts";
 import { addiere, anhaengen, aufnehmen, EBENE_ENTSCHEIDUNG, felder, legeVorabBackupAn } from "./uv-helfer.ts";
 import { Fachfehler } from "./validierung.ts";
@@ -650,7 +650,7 @@ export function uebernehmeImportPaketInTransaktion(
   paket: ImportPaketV1,
   optionen?: { uebungsdaten?: boolean },
 ): Omit<ImportUebernahmeErgebnis, "backupPath"> {
-  const stand = paket.erzeugt_am.slice(0, 10);
+  const stand = lokalesDatumAusZeitstempelDe(paket.erzeugt_am);
   const planId = paket.abschnitt.halbjahr;
   const { gilt_ab, gilt_bis } = paket.abschnitt;
   const quelle = paket.summenprobe_quelle;

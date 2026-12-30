@@ -15,6 +15,7 @@ import {
   istGueltigesSchuljahr,
   ladePlanAbzugAusDb,
   loeschePlatzhalterPerson,
+  lokalesDatumDe,
   macheLetzteUvAktionRueckgaengig,
   sammelVorbelegungAusVorgaenger,
   setzeFachschaftsstatus,
@@ -77,6 +78,7 @@ const uvActionSchema = z.discriminatedUnion("aktion", [
     stufe: z.enum(["alle", "Sek I", "Sek II"]),
     stunden_soll_ch: z.number().int().min(0).max(3500),
     toleranz_ch: z.number().int().min(0).max(1000),
+    erwartete_version: z.number().int().min(1).optional(),
   }),
   z.object({
     aktion: z.literal("fachrahmen_entfernen"),
@@ -84,6 +86,7 @@ const uvActionSchema = z.discriminatedUnion("aktion", [
     person_id: z.string().min(1).max(60),
     fach_id: z.string().min(1).max(60),
     stufe: z.string().min(1).max(20),
+    erwartete_version: z.number().int().min(1).optional(),
   }),
   z.object({
     aktion: z.literal("fachschaftsstatus_setzen"),
@@ -177,7 +180,7 @@ export const GET = leseRoute({}, ({ conn, query }) => {
   if (!ctx.planId) {
     return NextResponse.json({ workspace: null, kontextHinweis: ctx.kontextHinweis });
   }
-  const heute = new Date().toISOString().slice(0, 10);
+  const heute = lokalesDatumDe();
   const workspace = berechneUvWorkspace(abzug, ctx.planId, heute, {
     zuteilungenOverride: ctx.zuteilungenOverride,
     varianteBezeichnung: ctx.variante?.bezeichnung ?? null,
