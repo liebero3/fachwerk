@@ -217,7 +217,7 @@ export function Schritt4Ruecklaeufe() {
         headers: { "Content-Type": "application/octet-stream" },
         body: bytes,
       });
-      const json = (await res.json()) as { ok?: boolean; pruefung?: ExcelRuecklaufPruefung; error?: string };
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; pruefung?: ExcelRuecklaufPruefung; error?: string };
       if (!res.ok || !json.ok || !json.pruefung) {
         meldeFehler(json.error || "Excel-Datei konnte nicht geprüft werden.");
         return;
