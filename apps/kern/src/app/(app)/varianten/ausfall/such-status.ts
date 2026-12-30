@@ -13,7 +13,7 @@ export function suchStatusHinweis(
   }
   const schritteText = `Die Suche wurde nach ${schritte.toLocaleString("de-DE")} Rechenschritten beendet.`;
   const beste = ergebnis.moeglichkeiten[0] ?? null;
-  const alleVoll = ergebnis.moeglichkeiten.filter((m) => m.offen_ch === 0);
+  const alleVoll = ergebnis.moeglichkeiten.filter((m) => m.offene_lerngruppen.length === 0);
   const vollAbgedeckt = alleVoll.length > 0;
   const minFremd = beste?.fachfremd_ch ?? 0;
   const minZusatz = beste?.zusatzwechsel ?? 0;
@@ -58,8 +58,10 @@ export function suchStatusHinweis(
     if (minFremd > 0) gruende.push("weniger fachfremden Stunden");
     if (vollBis + 1 < minZusatz) {
       gruende.push(
-        minFremd === 0 && minZusatzVoll < minZusatz
-          ? "weniger zusätzlichen Wechseln ohne fachfremden Einsatz"
+        minZusatzVoll < minZusatz
+          ? minFremd === 0
+            ? "weniger zusätzlichen Wechseln ohne fachfremden Einsatz"
+            : "weniger zusätzlichen Wechseln bei gleichem fachfremden Anteil"
           : "weniger zusätzlichen Wechseln",
       );
     }

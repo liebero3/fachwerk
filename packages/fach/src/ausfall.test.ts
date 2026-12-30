@@ -1534,4 +1534,32 @@ describe("Ausfall durchrechnen: Variante anlegen und übernehmen", () => {
     expect(byId.get("LG_DOPPEL_VORB")!.vorbelegt).toBe(false);
     expect(byId.get("LG_ECHT_VORB")!.vorbelegt).toBe(true);
   });
+
+  it("Runde 7 (1): vollständig abwesende Lehrkraft mit positiver Mehrleistung wird ausgeschlossen und mit 409 abgewiesen", () => {
+    const abzug = miniAbzug(
+      [
+        { id: "A", soll: 400, faecher: ["X"] },
+        { id: "B", soll: 1400, faecher: ["X"] },
+      ],
+      [{ id: "LA", fach: "X", std: 400, halter: "A" }],
+    );
+    // B ist vollständig abwesend (abwesenheit_ch >= umfang_ch), hat aber mehrleistung_ch > 0
+    for (const k of abzug.kapazitaeten) {
+      if (k.person_id === "B") {
+        k.umfang_ch = 1400;
+        k.abwesenheit_ch = 1400;
+        k.mehrleistung_ch = 400;
+      }
+    }
+    const erg = berechneAusfall(abzug, mini);
+    expect(erg.lerngruppen[0]!.direkt).toEqual([]);
+    expect(erg.moeglichkeiten).toEqual([]);
+    let fehler: unknown;
+    try {
+      berechneAusfallFolgen(abzug, mini, [{ lerngruppe_id: "LA", person_id: "B" }]);
+    } catch (e) {
+      fehler = e;
+    }
+    expect(fehler).toMatchObject({ status: 409, code: "AUSFALL_NICHT_MOEGLICH" });
+  });
 });

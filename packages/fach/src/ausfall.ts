@@ -16,6 +16,7 @@ import {
   type UvKonfliktErweitert,
 } from "./stufe2-uv.ts";
 import { tageInklusiv } from "./stufe3-helfer.ts";
+import { ersteKapazitaetJePerson } from "./uv-helfer.ts";
 import { addDaysIso, Fachfehler, istGueltigesIsoDatum } from "./validierung.ts";
 import type {
   LerngruppeRec,
@@ -367,13 +368,17 @@ function baueModell(abzug: PlanAbzug, params: AusfallParams): Modell {
     const kapImAbschnitt = abzug.kapazitaeten.filter(
       (k) => k.plan_id === a.plan_id && k.gilt_ab <= a.gilt_ab && k.gilt_bis >= a.gilt_ab,
     );
-    const sollMap = berechneUnterrichtssollMap({ ...abzug, kapazitaeten: kapImAbschnitt }, a.plan_id);
+    const abzugMitKap = { ...abzug, kapazitaeten: kapImAbschnitt };
+    const kapJePerson = ersteKapazitaetJePerson(abzugMitKap, a.plan_id, true);
+    const sollMap = berechneUnterrichtssollMap(abzugMitKap, a.plan_id);
     for (const [pid, wert] of sollMap) {
       const nr = personNr.get(pid);
       if (nr === undefined) continue;
+      const kap = kapJePerson.get(pid);
+      const vollAbwesend = Boolean(kap && kap.umfang_ch > 0 && kap.abwesenheit_ch >= kap.umfang_ch);
       soll[nr * S + s] = wert.soll_ch;
-      verfuegbar[nr * S + s] = wert.verfuegbar_ch > 0;
-      umfang[nr * S + s] = kapImAbschnitt.find((k) => k.person_id === pid)?.umfang_ch ?? 0;
+      verfuegbar[nr * S + s] = wert.verfuegbar_ch > 0 && !vollAbwesend;
+      umfang[nr * S + s] = kap?.umfang_ch ?? 0;
     }
     // Dieselbe Wirksamkeitsregel wie in der UV, nur auf den Beginn des Abschnitts statt des Halbjahrs bezogen.
     const abzugImAbschnitt: PlanAbzug = {

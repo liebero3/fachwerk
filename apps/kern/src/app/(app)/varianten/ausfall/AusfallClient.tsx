@@ -119,6 +119,7 @@ export function AusfallClient({
   const anfrageStandRef = useRef(anfrageStand);
   anfrageStandRef.current = anfrageStand;
   const folgenCtrlRef = useRef<AbortController | null>(null);
+  const legtVarianteAnRef = useRef(false);
 
   useEffect(() => () => folgenCtrlRef.current?.abort(), []);
 
@@ -138,7 +139,7 @@ export function AusfallClient({
   useEffect(() => {
     folgenCtrlRef.current?.abort();
     folgenCtrlRef.current = null;
-    setBusy(false);
+    if (!legtVarianteAnRef.current) setBusy(false);
     setFolgen(null);
     setFehler(null);
     if (!person || !ab || !bis) {
@@ -180,6 +181,7 @@ export function AusfallClient({
   }
 
   async function zeigeFolgen(m: AusfallMoeglichkeit) {
+    if (legtVarianteAnRef.current) return;
     folgenCtrlRef.current?.abort();
     const ctrl = new AbortController();
     folgenCtrlRef.current = ctrl;
@@ -200,14 +202,15 @@ export function AusfallClient({
     } finally {
       if (folgenCtrlRef.current === ctrl) {
         folgenCtrlRef.current = null;
-        setBusy(false);
+        if (!legtVarianteAnRef.current) setBusy(false);
       }
     }
   }
 
   async function legeVarianteAn(e: React.FormEvent) {
     e.preventDefault();
-    if (!folgen || !ergebnis) return;
+    if (legtVarianteAnRef.current || !folgen || !ergebnis) return;
+    legtVarianteAnRef.current = true;
     setBusy(true);
     setFehler(null);
     try {
@@ -223,6 +226,7 @@ export function AusfallClient({
       );
       router.refresh();
     } catch (err) {
+      legtVarianteAnRef.current = false;
       setFehler(err instanceof Error ? err.message : "Netzwerkfehler.");
       setBusy(false);
     }
