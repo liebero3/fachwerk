@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UntisGpu002Warnung, UntisGpu002WarnungTyp, UntisGpu002Zeile } from "@fachwerk/fach";
 import { Fehlermeldung, Tabelle } from "@/components/ui";
 import { sendeJson } from "@/lib/api-client";
@@ -16,7 +16,6 @@ interface UntisVorschauAntwort {
   ausgelassenUnbesetzt: number;
   ausgelassenPlatzhalter: number;
   warnungen: UntisGpu002Warnung[];
-  warnungenNachTyp: Record<UntisGpu002WarnungTyp, number>;
   vorschauZeilen: UntisGpu002Zeile[];
   vorschauCsvZeilen: string[];
 }
@@ -32,13 +31,7 @@ const WARNUNG_META: Record<
   fach_kuerzel_fallback: { label: "Fehlendes SVWS-Fachkürzel", farbe: "grau", prio: 5 },
 };
 
-const WARNUNG_TYPEN: UntisGpu002WarnungTyp[] = [
-  "gebrochene_stunden",
-  "unbesetzt",
-  "platzhalter",
-  "kurs_kurzbez_fallback",
-  "fach_kuerzel_fallback",
-];
+const WARNUNG_TYPEN = Object.keys(WARNUNG_META) as UntisGpu002WarnungTyp[];
 
 function formatUntisDatumDe(jjjjmmtt: string): string {
   if (!/^\d{8}$/.test(jjjjmmtt)) return jjjjmmtt;
@@ -70,51 +63,64 @@ export function UntisExportKarte() {
     [ws.plan.plan_id, varianteId, ohnePlatzhalter, nurBesetzte],
   );
 
-  const ladeVorschau = useCallback(
-    async (signal?: AbortSignal) => {
-      setLadend(true);
-      setFehler(null);
-      const res = await sendeJson<UntisVorschauAntwort>(baueQuery("vorschau"), undefined, {
-        method: "GET",
-        fallback: "Untis-Vorschau konnte nicht geladen werden.",
-        signal,
-      });
-      if (signal?.aborted) return;
-      setLadend(false);
-      if (!res.ok) {
-        setFehler(res.error);
-        return;
-      }
-      setVorschau(res.data);
-      setAlleWarnungenZeigen(false);
-      setAlleVorschauZeilenZeigen(false);
-    },
-    [baueQuery],
-  );
+  const abortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
+  const ladeVorschau = useCallback(async () => {
+    abortRef.current?.abort();
     const controller = new AbortController();
-    void ladeVorschau(controller.signal);
-    return () => controller.abort();
-  }, [ladeVorschau]);
+    abortRef.current = controller;
+    setLadend(true);
+    setFehler(null);
+    const res = await sendeJson<UntisVorschauAntwort>(baueQuery("vorschau"), undefined, {
+      method: "GET",
+      fallback: "Untis-Vorschau konnte nicht geladen werden.",
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted || abortRef.current !== controller) return;
+    abortRef.current = null;
+    setLadend(false);
+    if (!res.ok) {
+      setVorschau(null);
+      setFehler(res.error);
+      return;
+    }
+    setVorschau(res.data);
+    setAlleWarnungenZeigen(false);
+    setAlleVorschauZeilenZeigen(false);
+  }, [baueQuery]);
 
-  const aktiverWarnungFilter: UntisGpu002WarnungTyp | "alle" =
-    warnungFilter !== "alle" && vorschau && (vorschau.warnungenNachTyp[warnungFilter] ?? 0) === 0
-      ? "alle"
-      : warnungFilter;
+  // Auch bei ws-Wechsel (z. B. nach Strg+Z / Rückgängig in Schritt 6) neu laden
+  useEffect(() => {
+    void ladeVorschau();
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [ladeVorschau, ws]);
 
-  const sortierteWarnungen = useMemo(() => {
-    if (!vorschau) return [];
+  const { warnungenNachTyp, aktiverWarnungFilter, sortierteWarnungen } = useMemo(() => {
+    const zaehler: Partial<Record<UntisGpu002WarnungTyp, number>> = {};
+    if (!vorschau) {
+      return {
+        warnungenNachTyp: zaehler,
+        aktiverWarnungFilter: warnungFilter,
+        sortierteWarnungen: [] as UntisGpu002Warnung[],
+      };
+    }
+    for (const w of vorschau.warnungen) {
+      zaehler[w.typ] = (zaehler[w.typ] ?? 0) + 1;
+    }
+    const aktiv: UntisGpu002WarnungTyp | "alle" =
+      warnungFilter !== "alle" && (zaehler[warnungFilter] ?? 0) === 0 ? "alle" : warnungFilter;
     const gefiltert =
-      aktiverWarnungFilter === "alle"
-        ? vorschau.warnungen
-        : vorschau.warnungen.filter((w) => w.typ === aktiverWarnungFilter);
-    return [...gefiltert].sort(
+      aktiv === "alle" ? vorschau.warnungen : vorschau.warnungen.filter((w) => w.typ === aktiv);
+    const sortiert = [...gefiltert].sort(
       (a, b) =>
         WARNUNG_META[a.typ].prio - WARNUNG_META[b.typ].prio ||
         a.bezeichnung.localeCompare(b.bezeichnung, "de", { numeric: true }),
     );
-  }, [vorschau, aktiverWarnungFilter]);
+    return { warnungenNachTyp: zaehler, aktiverWarnungFilter: aktiv, sortierteWarnungen: sortiert };
+  }, [vorschau, warnungFilter]);
 
   const sichtbareWarnungen = alleWarnungenZeigen ? sortierteWarnungen : sortierteWarnungen.slice(0, 15);
   const sichtbareZeilen = vorschau
@@ -248,7 +254,7 @@ export function UntisExportKarte() {
                     >
                       Alle ({vorschau.warnungen.length})
                     </Knopf>
-                    {WARNUNG_TYPEN.filter((t) => (vorschau.warnungenNachTyp[t] ?? 0) > 0).map((typ) => (
+                    {WARNUNG_TYPEN.filter((t) => (warnungenNachTyp[t] ?? 0) > 0).map((typ) => (
                       <Knopf
                         key={typ}
                         aria-pressed={aktiverWarnungFilter === typ}
@@ -262,7 +268,7 @@ export function UntisExportKarte() {
                             : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
                         }`}
                       >
-                        {WARNUNG_META[typ].label} ({vorschau.warnungenNachTyp[typ]})
+                        {WARNUNG_META[typ].label} ({warnungenNachTyp[typ]})
                       </Knopf>
                     ))}
                   </div>

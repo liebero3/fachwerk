@@ -260,12 +260,36 @@ function baueFachExternMap(eintraege: readonly FachExternRec[] | undefined): Map
   return res;
 }
 
+function enthaeltFachKuerzelAlsToken(bezeichnung: string, fachKuerzel: string): boolean {
+  const krz = fachKuerzel.trim();
+  if (!krz) return true;
+  const escaped = krz.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, "iu").test(bezeichnung);
+}
+
+function loeseKursFallbackKuerzel(bezeichnung: string, fachKuerzel: string): string {
+  const bez = bezeichnung.trim();
+  const krz = fachKuerzel.trim();
+  if (!bez) return krz;
+  if (!krz || enthaeltFachKuerzelAlsToken(bez, krz)) return bez;
+  return `${krz}-${bez}`;
+}
+
+function warnungBezeichnung(lg: Pick<LerngruppeRec, "bezeichnung">, fachKuerzel: string): string {
+  const bez = lg.bezeichnung.trim();
+  const krz = fachKuerzel.trim();
+  if (!bez) return krz;
+  if (!krz) return bez;
+  return `${bez} · ${krz}`;
+}
+
 function loeseKlassenverbandFachKuerzel(
   fachId: string,
   fachKuerzelFallback: string,
   fachExternByFachId: Map<string, string[]>,
   lg: Pick<LerngruppeRec, "lerngruppe_id" | "bezeichnung">,
 ): { kuerzel: string; warnung: UntisGpu002Warnung | null } {
+  const warnBez = warnungBezeichnung(lg, fachKuerzelFallback);
   const extListe = fachExternByFachId.get(fachId) ?? [];
   if (extListe.length === 1) {
     return { kuerzel: extListe[0]!, warnung: null };
@@ -279,7 +303,7 @@ function loeseKlassenverbandFachKuerzel(
       warnung: {
         typ: "fach_kuerzel_fallback",
         lerngruppe_id: lg.lerngruppe_id,
-        bezeichnung: lg.bezeichnung,
+        bezeichnung: warnBez,
         hinweis: `Mehrere SVWS-Fachkürzel (${extListe.join(", ")}) für „${fachKuerzelFallback}“ hinterlegt – verwendet wird „${gewaehlt}“.`,
       },
     };
@@ -290,7 +314,7 @@ function loeseKlassenverbandFachKuerzel(
     warnung: {
       typ: "fach_kuerzel_fallback",
       lerngruppe_id: lg.lerngruppe_id,
-      bezeichnung: lg.bezeichnung,
+      bezeichnung: warnBez,
       hinweis: `Kein SVWS-Fachkürzel in fach_extern hinterlegt – verwendet wird Fachwerk-Kürzel „${fallback}“.`,
     },
   };
@@ -305,6 +329,10 @@ function loeseKlassenverbandFachKuerzel(
  * - Doppelbesetzungen (und zeitgleiche Mehrfachbesetzungen) derselben Lerngruppe im selben Zeitraum teilen
  *   dieselbe `idUnterricht`, wobei die Hauptbesetzung `wochenstundenKlasse = wochenstunden` und jede Zusatzkraft
  *   `wochenstundenKlasse = 0` erhält (wie in `GPU002.txt` aus `svws-core`).
+ * - Verbleiben bei aktiven Filtern (`nurBesetzte` / `ohnePlatzhalter`) Teilzeiträume einer Doppelbesetzung ohne
+ *   abdeckenden Hauptbesetzungs-Anker (teilüberlappend oder vollständig alleinstehend), erhalten diese konsistent
+ *   eigene Unterrichts-Zeilen (eigene `idUnterricht`, `wochenstundenKlasse = wochenstunden` auf der ersten Zeile des
+ *   Zeitraums, `0` auf zeitgleichen Folgezeilen).
  */
 export function erzeugeUntisGpu002Export(
   abzug: PlanAbzug,
@@ -320,6 +348,8 @@ export function erzeugeUntisGpu002Export(
 
   const koppelMitPartner =
     paar.partner !== null && paar.plan.art === "Planung" && paar.partner.art === "Planung";
+  const exportAb = koppelMitPartner ? paar.paar_ab : paar.plan.gilt_ab;
+  const exportBis = koppelMitPartner ? paar.paar_bis : paar.plan.gilt_bis;
 
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const fachById = new Map(abzug.faecher.map((f) => [f.fach_id, f]));
@@ -328,7 +358,7 @@ export function erzeugeUntisGpu002Export(
 
   const zutsByLg = new Map<string, ZuteilungRec[]>();
   for (const z of alleZuteilungen) {
-    if (z.gilt_ab <= paar.paar_bis && z.gilt_bis >= paar.paar_ab) {
+    if (z.gilt_ab <= exportBis && z.gilt_bis >= exportAb) {
       anhaengen(zutsByLg, z.lerngruppe_id, z);
     }
   }
@@ -338,6 +368,7 @@ export function erzeugeUntisGpu002Export(
     istKlassenverband: boolean;
     klasseKuerzel: string;
     fachKuerzel: string;
+    warnBezeichnung: string;
     fachWarnung: UntisGpu002Warnung | null;
     schuelerzahl: number | null;
     text: string;
@@ -360,6 +391,7 @@ export function erzeugeUntisGpu002Export(
     const klasseKuerzel = istKlassenverband
       ? (lg.klassen_kuerzel?.trim() || lg.bezeichnung.trim() || lg.jahrgang.trim())
       : lg.jahrgang.trim();
+    const warnBez = warnungBezeichnung(lg, fach.kuerzel);
 
     let fachKuerzel: string;
     let fachWarnung: UntisGpu002Warnung | null = null;
@@ -370,12 +402,12 @@ export function erzeugeUntisGpu002Export(
     } else if (lg.svws_kurzbez && lg.svws_kurzbez.trim().length > 0) {
       fachKuerzel = lg.svws_kurzbez.trim();
     } else {
-      fachKuerzel = lg.bezeichnung.trim();
+      fachKuerzel = loeseKursFallbackKuerzel(lg.bezeichnung, fach.kuerzel);
       fachWarnung = {
         typ: "kurs_kurzbez_fallback",
         lerngruppe_id: lg.lerngruppe_id,
-        bezeichnung: lg.bezeichnung,
-        hinweis: `Keine SVWS-Kurs-Kurzbezeichnung (svws_kurzbez) hinterlegt – verwendet wird Bezeichnung „${fachKuerzel}“.`,
+        bezeichnung: warnBez,
+        hinweis: `Keine SVWS-Kurs-Kurzbezeichnung (svws_kurzbez) hinterlegt – verwendet wird „${fachKuerzel}“.`,
       };
     }
 
@@ -389,6 +421,7 @@ export function erzeugeUntisGpu002Export(
       istKlassenverband,
       klasseKuerzel,
       fachKuerzel,
+      warnBezeichnung: warnBez,
       fachWarnung,
       schuelerzahl,
       text: lg.kursart.trim(),
@@ -416,6 +449,7 @@ export function erzeugeUntisGpu002Export(
 
   const pruefeGebrocheneStunden = (
     lg: LerngruppeRec,
+    warnBez: string,
     wsCh: Centihours,
     depCh: Centihours | null,
     kontext: string,
@@ -431,7 +465,7 @@ export function erzeugeUntisGpu002Export(
       warnungen.push({
         typ: "gebrochene_stunden",
         lerngruppe_id: lg.lerngruppe_id,
-        bezeichnung: lg.bezeichnung,
+        bezeichnung: warnBez,
         hinweis: `${kontext}: ${teile.join("; ")}. Untis GPU002.txt unterstützt nur ganzzahlige Stunden – exakte Werte über Weg 1 (SVWS-Übergabeliste) übernehmen.`,
       });
     }
@@ -446,7 +480,9 @@ export function erzeugeUntisGpu002Export(
 
   for (const item of kandidaten) {
     const { lg } = item;
-    const lgZr = standardZeitraumFuerLerngruppe(lg, paar);
+    const lgZr = koppelMitPartner
+      ? standardZeitraumFuerLerngruppe(lg, paar)
+      : { gilt_ab: paar.plan.gilt_ab, gilt_bis: paar.plan.gilt_bis };
     const allZ = zutsByLg.get(lg.lerngruppe_id) ?? [];
 
     const hauptScheiben = berechneEffektiveZeitscheiben(allZ, lgZr.gilt_ab, lgZr.gilt_bis, false);
@@ -503,10 +539,10 @@ export function erzeugeUntisGpu002Export(
         warnungen.push({
           typ: "unbesetzt",
           lerngruppe_id: lg.lerngruppe_id,
-          bezeichnung: lg.bezeichnung,
+          bezeichnung: item.warnBezeichnung,
           hinweis: `Unbesetzt im Zeitraum ${abschnitt.gilt_ab} bis ${abschnitt.gilt_bis} (lehrerKuerzel bleibt leer).`,
         });
-        pruefeGebrocheneStunden(lg, wsCh, null, "Unbesetzte Lerngruppe");
+        pruefeGebrocheneStunden(lg, item.warnBezeichnung, wsCh, null, "Unbesetzte Lerngruppe");
         continue;
       }
 
@@ -559,11 +595,11 @@ export function erzeugeUntisGpu002Export(
           warnungen.push({
             typ: "platzhalter",
             lerngruppe_id: lg.lerngruppe_id,
-            bezeichnung: lg.bezeichnung,
+            bezeichnung: item.warnBezeichnung,
             hinweis: `Platzhalter-Lehrkraft „${lehrerKuerzel}“ im Zeitraum ${z.gilt_ab} bis ${z.gilt_bis} zugeteilt.`,
           });
         }
-        pruefeGebrocheneStunden(lg, wsCh, depCh, `Besetzung ${lehrerKuerzel}`);
+        pruefeGebrocheneStunden(lg, item.warnBezeichnung, wsCh, depCh, `Besetzung ${lehrerKuerzel}`);
       });
 
       ankerGruppen.push({
@@ -574,7 +610,8 @@ export function erzeugeUntisGpu002Export(
       });
     }
 
-    // Doppelbesetzungen an passende Haupt-Anker (gleiche idUnterricht, wochenstundenKlasse = 0) hängen
+    // Doppelbesetzungen an passende Haupt-Anker (gleiche idUnterricht, wochenstundenKlasse = 0) hängen;
+    // nicht von einem Anker abgedeckte Restzeiträume (z. B. unter nurBesetzte / ohnePlatzhalter) konsistent als eigene Zeilen führen.
     const sortierteDoppel = [...doppelScheiben].sort((a, b) => {
       const ka = personById.get(a.person_id)?.kuerzel ?? a.person_id;
       const kb = personById.get(b.person_id)?.kuerzel ?? b.person_id;
@@ -586,7 +623,7 @@ export function erzeugeUntisGpu002Export(
       );
     });
 
-    const soloDoppelZeilen: UntisGpu002Zeile[] = [];
+    const soloDoppelGruppen = new Map<string, AnkerGruppe>();
 
     for (const d of sortierteDoppel) {
       const pers = personById.get(d.person_id);
@@ -600,15 +637,20 @@ export function erzeugeUntisGpu002Export(
       const wsGanz = Math.round(wsCh / 100);
       const depGanz = Math.round(depCh / 100);
 
-      const baueDoppelZeile = (idUnterricht: number, ab: string, bis: string): UntisGpu002Zeile => ({
+      const baueDoppelZeile = (
+        idUnterricht: number,
+        ab: string,
+        bis: string,
+        alsPrimaerZeile: boolean,
+      ): UntisGpu002Zeile => ({
         idUnterricht,
         wochenstunden: wsGanz,
-        wochenstundenKlasse: 0,
+        wochenstundenKlasse: alsPrimaerZeile ? wsGanz : 0,
         wochenstundenLehrer: depGanz,
         klasseKuerzel: item.klasseKuerzel,
         lehrerKuerzel,
         fachKuerzel: item.fachKuerzel,
-        studentenZahl: null,
+        studentenZahl: alsPrimaerZeile ? item.schuelerzahl : null,
         datumVon: datumIsoZuUntis(ab),
         datumBis: datumIsoZuUntis(bis),
         text: item.text,
@@ -619,19 +661,31 @@ export function erzeugeUntisGpu002Export(
 
       const exakterAnker = ankerGruppen.find((a) => a.gilt_ab === d.gilt_ab && a.gilt_bis === d.gilt_bis);
       if (exakterAnker) {
-        exakterAnker.zeilen.push(baueDoppelZeile(exakterAnker.idUnterricht, d.gilt_ab, d.gilt_bis));
+        exakterAnker.zeilen.push(baueDoppelZeile(exakterAnker.idUnterricht, d.gilt_ab, d.gilt_bis, false));
       } else {
         const ueberlappend = ankerGruppen.filter((a) => a.gilt_ab <= d.gilt_bis && a.gilt_bis >= d.gilt_ab);
-        if (ueberlappend.length > 0) {
-          for (const anker of ueberlappend) {
-            const ab = d.gilt_ab > anker.gilt_ab ? d.gilt_ab : anker.gilt_ab;
-            const bis = d.gilt_bis < anker.gilt_bis ? d.gilt_bis : anker.gilt_bis;
-            if (ab <= bis) {
-              anker.zeilen.push(baueDoppelZeile(anker.idUnterricht, ab, bis));
-            }
+        for (const anker of ueberlappend) {
+          const ab = d.gilt_ab > anker.gilt_ab ? d.gilt_ab : anker.gilt_ab;
+          const bis = d.gilt_bis < anker.gilt_bis ? d.gilt_bis : anker.gilt_bis;
+          if (ab <= bis) {
+            anker.zeilen.push(baueDoppelZeile(anker.idUnterricht, ab, bis, false));
           }
-        } else {
-          soloDoppelZeilen.push(baueDoppelZeile(nextIdUnterricht++, d.gilt_ab, d.gilt_bis));
+        }
+        const restLuecken = ermittleUnbesetzteLuecken(ueberlappend, d.gilt_ab, d.gilt_bis);
+        for (const rest of restLuecken) {
+          const key = `${rest.gilt_ab}|${rest.gilt_bis}`;
+          let solo = soloDoppelGruppen.get(key);
+          if (!solo) {
+            solo = {
+              idUnterricht: nextIdUnterricht++,
+              gilt_ab: rest.gilt_ab,
+              gilt_bis: rest.gilt_bis,
+              zeilen: [],
+            };
+            soloDoppelGruppen.set(key, solo);
+          }
+          const istPrimaerZeile = solo.zeilen.length === 0;
+          solo.zeilen.push(baueDoppelZeile(solo.idUnterricht, rest.gilt_ab, rest.gilt_bis, istPrimaerZeile));
         }
       }
 
@@ -639,14 +693,17 @@ export function erzeugeUntisGpu002Export(
         warnungen.push({
           typ: "platzhalter",
           lerngruppe_id: lg.lerngruppe_id,
-          bezeichnung: lg.bezeichnung,
+          bezeichnung: item.warnBezeichnung,
           hinweis: `Platzhalter-Lehrkraft „${lehrerKuerzel}“ als Doppelbesetzung (${d.gilt_ab} bis ${d.gilt_bis}) zugeteilt.`,
         });
       }
-      pruefeGebrocheneStunden(lg, wsCh, depCh, `Doppelbesetzung ${lehrerKuerzel}`);
+      pruefeGebrocheneStunden(lg, item.warnBezeichnung, wsCh, depCh, `Doppelbesetzung ${lehrerKuerzel}`);
     }
 
-    const lgZeilen = [...ankerGruppen.flatMap((g) => g.zeilen), ...soloDoppelZeilen];
+    const lgZeilen = [
+      ...ankerGruppen.flatMap((g) => g.zeilen),
+      ...[...soloDoppelGruppen.values()].flatMap((g) => g.zeilen),
+    ];
     if (lgZeilen.length > 0) {
       exportierteLgIds.add(lg.lerngruppe_id);
       if (item.fachWarnung) warnungen.push(item.fachWarnung);

@@ -11,6 +11,7 @@ import {
   importiereMusterschuleJson,
   ladePlanAbzugAusDb,
   UNTIS_GPU002_SPALTEN,
+  wendeDeltaVarianteAn,
   type PlanAbzug,
 } from "./index.ts";
 
@@ -403,15 +404,17 @@ describe("@fachwerk/fach – Stufe 2b (Weg 2: Untis GPU002.txt)", () => {
     expect(rows[2]![20]).toBe("Q1-B1");
     expect(res.warnungen.some((w) => w.lerngruppe_id === "LG_KURS")).toBe(false);
 
-    // 4. Kurs ohne svws_kurzbez -> Fallback auf bezeichnung (`Q2 GK2`) + Warnung
+    // 4. Kurs ohne svws_kurzbez -> Fallback bezieht Fachkürzel ein (`D-Q2 GK2`) + Warnung mit Fachkürzel
     expect(rows[3]![0]).toBe("4");
     expect(rows[3]![4]).toBe("Q2");
-    expect(rows[3]![6]).toBe("Q2 GK2");
+    expect(rows[3]![6]).toBe("D-Q2 GK2");
     expect(rows[3]![9]).toBe("");
     expect(rows[3]![20]).toBe("Q2-B3");
-    expect(
-      res.warnungen.some((w) => w.typ === "kurs_kurzbez_fallback" && w.lerngruppe_id === "LG_KURS_FALLBACK"),
-    ).toBe(true);
+    const kursWarnung = res.warnungen.find(
+      (w) => w.typ === "kurs_kurzbez_fallback" && w.lerngruppe_id === "LG_KURS_FALLBACK",
+    );
+    expect(kursWarnung).toBeDefined();
+    expect(kursWarnung!.bezeichnung).toBe("Q2 GK2 · D");
   });
 
   it("bildet Epochen (1./2. HJ), unterjährige Wechsel und Ebenen-Überlagerung exakt als JJJJMMTT ab", () => {
@@ -988,12 +991,577 @@ describe("@fachwerk/fach – Stufe 2b (Weg 2: Untis GPU002.txt)", () => {
     });
 
     expect(() => erzeugeUntisGpu002Export(abzug, "UNBEKANNT")).toThrow(Fachfehler);
-    try {
-      erzeugeUntisGpu002Export(abzug, "2027/28-1-V1");
-    } catch (err) {
-      expect(err).toBeInstanceOf(Fachfehler);
-      expect((err as Fachfehler).status).toBe(404);
-    }
+    expect(() => erzeugeUntisGpu002Export(abzug, "UNBEKANNT")).toThrow(expect.objectContaining({ status: 404 }));
+    expect(() => erzeugeUntisGpu002Export(abzug, "2027/28-1-V1")).toThrow(Fachfehler);
+    expect(() => erzeugeUntisGpu002Export(abzug, "2027/28-1-V1")).toThrow(expect.objectContaining({ status: 404 }));
+  });
+
+  it("begrenzt bei ungekoppeltem Paar (1. HJ gültig + 2. HJ Planung) den Export strikt auf das gewählte Halbjahr ohne 2.-HJ-Geisterzeilen oder falsche unbesetzt-Warnungen", () => {
+    const abzug = basisAbzug({
+      planstaende: [
+        {
+          ...basisAbzug().planstaende[0]!,
+          art: "gültig",
+          bezeichnung: "Gültig 2027/28 1. HJ",
+        },
+        {
+          ...basisAbzug().planstaende[1]!,
+          art: "Planung",
+          bezeichnung: "Planung 2027/28 2. HJ",
+        },
+      ],
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_BEIDE_HJ1",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          klassen_kuerzel: "05A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 28,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_NUR_HJ2_IN_HJ1",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_PH_S1",
+          jahrgang: "6",
+          bezeichnung: "6a",
+          klassen_kuerzel: "06A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 25,
+          gilt_in: "nur 2. HJ",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_PARTNER_PLANUNG",
+          plan_id: "2027/28-2",
+          aufgabe_id: "A_CH_S1",
+          jahrgang: "7",
+          bezeichnung: "7a",
+          klassen_kuerzel: "07A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 26,
+          gilt_in: "nur 2. HJ",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        // Im 1. HJ besetzt; im 2. HJ eine separate Zuteilung (oder unbesetzt) darf beim Export von 2027/28-1 nicht auftauchen
+        {
+          lerngruppe_id: "LG_BEIDE_HJ1",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_BEIDE_HJ1",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2028-02-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+      ],
+    });
+
+    const res = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+    expect(res.zeilenAnzahl).toBe(1);
+    expect(res.lerngruppenAnzahl).toBe(1);
+    expect(res.zeilen[0]!.lehrerKuerzel).toBe("HOF");
+    expect(res.zeilen[0]!.datumVon).toBe("20270801");
+    expect(res.zeilen[0]!.datumBis).toBe("20280131");
+    expect(res.warnungen.filter((w) => w.typ === "unbesetzt")).toHaveLength(0);
+
+    // Auch ohne jede 2.-HJ-Zuteilung entsteht für 1. HJ gültig keine falsche 2.-HJ-unbesetzt-Warnung
+    const ohneHj2Zuteilung = {
+      ...abzug,
+      zuteilungen: [abzug.zuteilungen[0]!],
+    };
+    const resOhneHj2 = erzeugeUntisGpu002Export(ohneHj2Zuteilung, "2027/28-1");
+    expect(resOhneHj2.zeilenAnzahl).toBe(1);
+    expect(resOhneHj2.zeilen[0]!.datumVon).toBe("20270801");
+    expect(resOhneHj2.zeilen[0]!.datumBis).toBe("20280131");
+    expect(resOhneHj2.warnungen.filter((w) => w.typ === "unbesetzt")).toHaveLength(0);
+  });
+
+  it("unterscheidet gleich benannte Kurse verschiedener Fächer im Fallback-fachKuerzel und führt das Fachkürzel in allen Warnungen mit", () => {
+    const abzug = basisAbzug({
+      faecher: [
+        ...basisAbzug().faecher,
+        { fach_id: "F_E", kuerzel: "E", bezeichnung: "Englisch", faechergruppe: "Fremdsprachen", aktiv: true },
+        { fach_id: "F_BI", kuerzel: "BI", bezeichnung: "Biologie", faechergruppe: "MINT", aktiv: true },
+      ],
+      aufgaben: [
+        ...basisAbzug().aufgaben,
+        {
+          aufgabe_id: "A_E_S2",
+          bezeichnung: "Unterricht E Sek II",
+          art: "Unterricht",
+          funktionsart: null,
+          gvp_bereich: null,
+          gvp_sortierung: null,
+          fach_id: "F_E",
+          stufe: "Sek II",
+          ziel_id: null,
+          besetzung_durch: null,
+          fuehrende_quelle: "SVWS",
+        },
+        {
+          aufgabe_id: "A_BI_S1",
+          bezeichnung: "Unterricht BI Sek I",
+          art: "Unterricht",
+          funktionsart: null,
+          gvp_bereich: null,
+          gvp_sortierung: null,
+          fach_id: "F_BI",
+          stufe: "Sek I",
+          ziel_id: null,
+          besetzung_durch: null,
+          fuehrende_quelle: "SVWS",
+        },
+      ],
+      lerngruppen: [
+        // Zwei gleich benannte Kurse („EF GK1“) in Deutsch (D) und Englisch (E — darf nicht mit „EF“ verwechselt werden!)
+        {
+          lerngruppe_id: "LG_EF_D",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S2",
+          jahrgang: "EF",
+          bezeichnung: "EF GK1",
+          svws_kurzbez: null,
+          kursart: "Grundkurs",
+          wochenstunden_ch: 300,
+          schuelerzahl: 22,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: "EF-B1",
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_EF_E",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_E_S2",
+          jahrgang: "EF",
+          bezeichnung: "EF GK1",
+          svws_kurzbez: null,
+          kursart: "Grundkurs",
+          wochenstunden_ch: 300,
+          schuelerzahl: 21,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: "EF-B2",
+          vorgaenger_id: null,
+        },
+        // Kurs, der das Fachkürzel bereits als eigenes Token enthält -> nicht doppelt präfigieren
+        {
+          lerngruppe_id: "LG_WP_BI",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_BI_S1",
+          jahrgang: "9",
+          bezeichnung: "9 WP-BI-K1",
+          svws_kurzbez: null,
+          kursart: "Wahlpflichtkurs",
+          wochenstunden_ch: 300,
+          schuelerzahl: 19,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        // Zwei Fächer (BI und PH) derselben Klasse 5a -> eindeutige Warnungs-Bezeichnungen (`5a · BI`, `5a · PH`)
+        {
+          lerngruppe_id: "LG_5A_BI",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_BI_S1",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          klassen_kuerzel: "5a",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 27,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        {
+          lerngruppe_id: "LG_5A_PH",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_PH_S1",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          klassen_kuerzel: "5a",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 27,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_EF_D",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 300,
+          deputat_stunden_ch: 300,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_EF_E",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 300,
+          deputat_stunden_ch: 300,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_WP_BI",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 300,
+          deputat_stunden_ch: 300,
+          doppelbesetzung: false,
+        },
+      ],
+    });
+
+    const res = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+
+    const efD = res.zeilen.find((z) => z.lerngruppe_id === "LG_EF_D")!;
+    const efE = res.zeilen.find((z) => z.lerngruppe_id === "LG_EF_E")!;
+    const wpBi = res.zeilen.find((z) => z.lerngruppe_id === "LG_WP_BI")!;
+    expect(efD.fachKuerzel).toBe("D-EF GK1");
+    expect(efE.fachKuerzel).toBe("E-EF GK1");
+    expect(efD.fachKuerzel).not.toBe(efE.fachKuerzel);
+    expect(wpBi.fachKuerzel).toBe("9 WP-BI-K1");
+
+    // Klassenverband-Warnungen derselben Klasse tragen das jeweilige Fachkürzel
+    const wBiUnbes = res.warnungen.find((w) => w.typ === "unbesetzt" && w.lerngruppe_id === "LG_5A_BI");
+    const wPhUnbes = res.warnungen.find((w) => w.typ === "unbesetzt" && w.lerngruppe_id === "LG_5A_PH");
+    const wBiFach = res.warnungen.find((w) => w.typ === "fach_kuerzel_fallback" && w.lerngruppe_id === "LG_5A_BI");
+    const wPhFach = res.warnungen.find((w) => w.typ === "fach_kuerzel_fallback" && w.lerngruppe_id === "LG_5A_PH");
+    expect(wBiUnbes?.bezeichnung).toBe("5a · BI");
+    expect(wPhUnbes?.bezeichnung).toBe("5a · PH");
+    expect(wBiFach?.bezeichnung).toBe("5a · BI");
+    expect(wPhFach?.bezeichnung).toBe("5a · PH");
+  });
+
+  it("behandelt teilüberlappende und alleinstehende Doppelbesetzungen unter nurBesetzte und ohnePlatzhalter widerspruchsfrei", () => {
+    const abzug = basisAbzug({
+      lerngruppen: [
+        // 1. HJ Hauptbesetzung (HOF), 2. HJ unbesetzt; ganzjährige Doppelbesetzung (KLE)
+        {
+          lerngruppe_id: "LG_TEIL_UNBES",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          klassen_kuerzel: "05A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 28,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        // Ganzjährig unbesetzte Hauptstelle, aber ganzjährige reguläre Doppelbesetzung (KLE)
+        {
+          lerngruppe_id: "LG_SOLO_UNBES",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5b",
+          klassen_kuerzel: "05B",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 26,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        // 1. HJ Hauptbesetzung (HOF), 2. HJ Platzhalter (NN-CH); ganzjährige Doppelbesetzung (KLE)
+        {
+          lerngruppe_id: "LG_TEIL_PLATZ",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_CH_S1",
+          jahrgang: "7",
+          bezeichnung: "7a",
+          klassen_kuerzel: "07A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 25,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+        // Ganzjähriger Platzhalter (NN-CH) als Hauptbesetzung, ganzjährige reguläre Doppelbesetzung (KLE)
+        {
+          lerngruppe_id: "LG_SOLO_PLATZ",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_CH_S1",
+          jahrgang: "7",
+          bezeichnung: "7b",
+          klassen_kuerzel: "07B",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 200,
+          schuelerzahl: 24,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_TEIL_UNBES",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_TEIL_UNBES",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: true,
+        },
+        {
+          lerngruppe_id: "LG_SOLO_UNBES",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: true,
+        },
+        {
+          lerngruppe_id: "LG_TEIL_PLATZ",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_TEIL_PLATZ",
+          person_id: "P_NN",
+          ebene: EBENE_VORBELEGUNG,
+          gilt_ab: "2028-02-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_TEIL_PLATZ",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 100,
+          deputat_stunden_ch: 100,
+          doppelbesetzung: true,
+        },
+        {
+          lerngruppe_id: "LG_SOLO_PLATZ",
+          person_id: "P_NN",
+          ebene: EBENE_VORBELEGUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 200,
+          deputat_stunden_ch: 200,
+          doppelbesetzung: false,
+        },
+        {
+          lerngruppe_id: "LG_SOLO_PLATZ",
+          person_id: "P_2",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 100,
+          deputat_stunden_ch: 100,
+          doppelbesetzung: true,
+        },
+      ],
+    });
+
+    const res = erzeugeUntisGpu002Export(abzug, "2027/28-1", {
+      nurBesetzte: true,
+      ohnePlatzhalter: true,
+    });
+
+    // 1. Teilüberlappend unter nurBesetzte: 1. HJ gekoppelt an HOF (wochenstundenKlasse = 0), 2. HJ NICHT abgeschnitten sondern eigene Zeile (wochenstundenKlasse = 2)!
+    const teilUnbes = res.zeilen.filter((z) => z.lerngruppe_id === "LG_TEIL_UNBES");
+    expect(teilUnbes).toHaveLength(3);
+    expect(teilUnbes[0]!.lehrerKuerzel).toBe("HOF");
+    expect(teilUnbes[0]!.datumVon).toBe("20270801");
+    expect(teilUnbes[0]!.datumBis).toBe("20280131");
+    expect(teilUnbes[1]!.idUnterricht).toBe(teilUnbes[0]!.idUnterricht);
+    expect(teilUnbes[1]!.lehrerKuerzel).toBe("KLE");
+    expect(teilUnbes[1]!.datumVon).toBe("20270801");
+    expect(teilUnbes[1]!.datumBis).toBe("20280131");
+    expect(teilUnbes[1]!.wochenstundenKlasse).toBe(0);
+    expect(teilUnbes[1]!.studentenZahl).toBeNull();
+    expect(teilUnbes[2]!.idUnterricht).not.toBe(teilUnbes[0]!.idUnterricht);
+    expect(teilUnbes[2]!.lehrerKuerzel).toBe("KLE");
+    expect(teilUnbes[2]!.datumVon).toBe("20280201");
+    expect(teilUnbes[2]!.datumBis).toBe("20280731");
+    expect(teilUnbes[2]!.wochenstundenKlasse).toBe(2);
+    expect(teilUnbes[2]!.studentenZahl).toBe(28);
+    expect(teilUnbes[2]!.doppelbesetzung).toBe(true);
+
+    // 2. Alleinstehend unter nurBesetzte: konsistent eigene Zeile mit wochenstundenKlasse = 2 und studentenZahl = 26
+    const soloUnbes = res.zeilen.filter((z) => z.lerngruppe_id === "LG_SOLO_UNBES");
+    expect(soloUnbes).toHaveLength(1);
+    expect(soloUnbes[0]!.lehrerKuerzel).toBe("KLE");
+    expect(soloUnbes[0]!.datumVon).toBe("20270801");
+    expect(soloUnbes[0]!.datumBis).toBe("20280731");
+    expect(soloUnbes[0]!.wochenstundenKlasse).toBe(2);
+    expect(soloUnbes[0]!.studentenZahl).toBe(26);
+    expect(soloUnbes[0]!.doppelbesetzung).toBe(true);
+
+    // 3. Teilüberlappend unter ohnePlatzhalter: 2. HJ nach weggefiltertem Platzhalter bleibt als eigene Zeile erhalten
+    const teilPlatz = res.zeilen.filter((z) => z.lerngruppe_id === "LG_TEIL_PLATZ");
+    expect(teilPlatz).toHaveLength(3);
+    expect(teilPlatz[1]!.idUnterricht).toBe(teilPlatz[0]!.idUnterricht);
+    expect(teilPlatz[1]!.wochenstundenKlasse).toBe(0);
+    expect(teilPlatz[2]!.idUnterricht).not.toBe(teilPlatz[0]!.idUnterricht);
+    expect(teilPlatz[2]!.lehrerKuerzel).toBe("KLE");
+    expect(teilPlatz[2]!.datumVon).toBe("20280201");
+    expect(teilPlatz[2]!.datumBis).toBe("20280731");
+    expect(teilPlatz[2]!.wochenstundenKlasse).toBe(1);
+    expect(teilPlatz[2]!.studentenZahl).toBe(25);
+
+    // 4. Alleinstehend unter ohnePlatzhalter: konsistent eigene Zeile mit wochenstundenKlasse = 1 und studentenZahl = 24
+    const soloPlatz = res.zeilen.filter((z) => z.lerngruppe_id === "LG_SOLO_PLATZ");
+    expect(soloPlatz).toHaveLength(1);
+    expect(soloPlatz[0]!.lehrerKuerzel).toBe("KLE");
+    expect(soloPlatz[0]!.wochenstundenKlasse).toBe(1);
+    expect(soloPlatz[0]!.studentenZahl).toBe(24);
+  });
+
+  it("berücksichtigt zuteilungenOverride aus wendeDeltaVarianteAn ohne den Basisplan zu verändern", () => {
+    const abzug = basisAbzug({
+      planstaende: [
+        ...basisAbzug().planstaende,
+        {
+          plan_id: "2027/28-1-V1",
+          halbjahr: "2027/28-1",
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          art: "Variante",
+          bezeichnung: "Variante Tausch",
+          basis_plan_id: "2027/28-1",
+          partner_plan_id: null,
+          anrechnungskontingent_ch: 0,
+          leitungszeit_ch: 0,
+        },
+      ],
+      lerngruppen: [
+        {
+          lerngruppe_id: "LG_VAR",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_D_S1",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          klassen_kuerzel: "05A",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          schuelerzahl: 28,
+          gilt_in: "beide",
+          kooperation: "nein",
+          schiene: null,
+          vorgaenger_id: null,
+        },
+      ],
+      zuteilungen: [
+        {
+          lerngruppe_id: "LG_VAR",
+          person_id: "P_1",
+          ebene: EBENE_ENTSCHEIDUNG,
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-07-31",
+          wochenstunden_ch: 400,
+          deputat_stunden_ch: 400,
+          doppelbesetzung: false,
+        },
+      ],
+      variante_aenderungen: [
+        {
+          aenderung_id: "A_TAUSCH_1",
+          variante_plan_id: "2027/28-1-V1",
+          ziel_tabelle: "zuteilung",
+          ziel_id: "LG_VAR",
+          aktion: "set",
+          payload_json: JSON.stringify({
+            lerngruppe_id: "LG_VAR",
+            person_id: "P_2",
+            ersetzt_person_id: "P_1",
+            ebene: EBENE_ENTSCHEIDUNG,
+            gilt_ab: "2027-08-01",
+            gilt_bis: "2028-07-31",
+            wochenstunden_ch: 400,
+            deputat_stunden_ch: 400,
+            doppelbesetzung: false,
+          }),
+        },
+      ],
+    });
+
+    const basisExport = erzeugeUntisGpu002Export(abzug, "2027/28-1");
+    expect(basisExport.zeilen).toHaveLength(1);
+    expect(basisExport.zeilen[0]!.lehrerKuerzel).toBe("HOF");
+
+    const deltaZuteilungen = wendeDeltaVarianteAn(abzug, "2027/28-1-V1");
+    const variantenExport = erzeugeUntisGpu002Export(abzug, "2027/28-1", {
+      zuteilungenOverride: deltaZuteilungen,
+    });
+    expect(variantenExport.zeilen).toHaveLength(1);
+    expect(variantenExport.zeilen[0]!.lehrerKuerzel).toBe("KLE");
+    expect(parseSemicolonCsv(variantenExport.csvText)[0]![5]).toBe("KLE");
+
+    // Basisplan bleibt unverändert
+    expect(erzeugeUntisGpu002Export(abzug, "2027/28-1").zeilen[0]!.lehrerKuerzel).toBe("HOF");
   });
 
   it("exportiert die volle Musterschule (78 Lehrkräfte) deterministisch, 46-spaltig und streng Klasse 1 ohne Geburts-/Kl.2-/Kl.3-Daten", () => {

@@ -4,11 +4,10 @@ import {
   erzeugeUntisGpu002Export,
   ladePlanAbzugAusDb,
   wendeDeltaVarianteAn,
-  type UntisGpu002WarnungTyp,
   type ZuteilungRec,
 } from "@fachwerk/fach";
 import { leseRoute } from "@/lib/api-route";
-import { fehlerAntwort } from "@/lib/http";
+import { assertSameOrigin, fehlerAntwort } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
@@ -29,23 +28,7 @@ const untisQuerySchema = z.object({
   nurBesetzte: boolFlagSchema,
 });
 
-function zaehleWarnungenNachTyp(
-  warnungen: ReadonlyArray<{ typ: UntisGpu002WarnungTyp }>,
-): Record<UntisGpu002WarnungTyp, number> {
-  const zaehler: Record<UntisGpu002WarnungTyp, number> = {
-    gebrochene_stunden: 0,
-    unbesetzt: 0,
-    platzhalter: 0,
-    kurs_kurzbez_fallback: 0,
-    fach_kuerzel_fallback: 0,
-  };
-  for (const w of warnungen) {
-    zaehler[w.typ] += 1;
-  }
-  return zaehler;
-}
-
-export const GET = leseRoute(
+const bearbeiteUntisGet = leseRoute(
   { fehler: "Untis-GPU002-Export konnte nicht erzeugt werden." },
   ({ conn, query }) => {
     const parsed = untisQuerySchema.safeParse({
@@ -69,6 +52,9 @@ export const GET = leseRoute(
 
     let zuteilungenOverride: ZuteilungRec[] | undefined;
     if (variante) {
+      if (plan.art !== "Planung") {
+        return fehlerAntwort("Varianten sind nur für Planstände im Status „Planung“ zulässig.", 400);
+      }
       const varPlan = abzug.planstaende.find(
         (p) => p.plan_id === variante && p.art === "Variante" && p.basis_plan_id === plan.plan_id,
       );
@@ -112,7 +98,6 @@ export const GET = leseRoute(
         ausgelassenUnbesetzt: exportDaten.ausgelassenUnbesetzt,
         ausgelassenPlatzhalter: exportDaten.ausgelassenPlatzhalter,
         warnungen: exportDaten.warnungen,
-        warnungenNachTyp: zaehleWarnungenNachTyp(exportDaten.warnungen),
         vorschauZeilen: exportDaten.zeilen.slice(0, 50),
         vorschauCsvZeilen,
       },
@@ -123,3 +108,9 @@ export const GET = leseRoute(
     );
   },
 );
+
+export async function GET(req: Request) {
+  const originErr = assertSameOrigin(req);
+  if (originErr) return originErr;
+  return bearbeiteUntisGet(req, { params: Promise.resolve(undefined) });
+}
