@@ -448,10 +448,12 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
     };
 
     if (d.aktion === "delete") {
+      const doppel = payload.doppelbesetzung;
       kopie = kopie.flatMap((z) =>
         z.lerngruppe_id === payload.lerngruppe_id &&
         z.person_id === payload.person_id &&
-        (!payload.ebene || z.ebene === payload.ebene)
+        (!payload.ebene || z.ebene === payload.ebene) &&
+        (doppel === undefined || z.doppelbesetzung === doppel)
           ? restAusserhalb(z, payload.gilt_ab, payload.gilt_bis)
           : [z],
       );
@@ -464,10 +466,11 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
     const ebene = payload.ebene ?? EBENE_ENTSCHEIDUNG;
     const giltAb = payload.gilt_ab ?? "";
     const giltBis = payload.gilt_bis ?? "";
+    const doppel = Boolean(payload.doppelbesetzung);
     // „set“ kürzt zusätzlich die Zuteilung der ersetzten Person
     const ersetztePerson = d.aktion === "set" ? (payload.ersetzt_person_id ?? payload.person_id) : null;
     kopie = kopie.flatMap((z) => {
-      if (z.lerngruppe_id !== payload.lerngruppe_id) return [z];
+      if (z.lerngruppe_id !== payload.lerngruppe_id || z.doppelbesetzung !== doppel) return [z];
       // Zuteilung der ersetzten Person (erhält Partner-HJ!) sowie überlappende Zuteilung derselben
       // Zielperson auf gleicher Ebene zeitlich split-sicher kürzen
       const betroffen = z.person_id === ersetztePerson || (z.person_id === payload.person_id && z.ebene === ebene);
@@ -481,7 +484,7 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
       gilt_bis: giltBis,
       wochenstunden_ch: payload.wochenstunden_ch ?? Math.round((payload.wochenstunden ?? 0) * 100),
       deputat_stunden_ch: payload.deputat_stunden_ch ?? Math.round((payload.deputat_stunden ?? 0) * 100),
-      doppelbesetzung: Boolean(payload.doppelbesetzung),
+      doppelbesetzung: doppel,
     });
   }
   return kopie;
@@ -532,15 +535,17 @@ export function pruefeUvAbgleich(
     const krz = kuerzelVon(w.zuteilung.person_id);
     const bezug = { person_id: w.zuteilung.person_id, lerngruppe_id: w.lerngruppe.lerngruppe_id };
     const abwesend = (text: string) => konflikte.push({ stufe: "blocker", code: "PERSON_ABWESEND", ...bezug, text });
-    if (p?.abgang_voraussichtlich && p.abgang_voraussichtlich < plan.gilt_ab) {
-      abwesend(`${krz} ist im Zeitraum bereits ausgeschieden (${p.abgang_voraussichtlich}).`);
+    const abgangBekannt =
+      p?.abgang_voraussichtlich && p.abgang_sicherheit !== "rechnerisch" ? p.abgang_voraussichtlich : null;
+    if (abgangBekannt && abgangBekannt < plan.gilt_ab) {
+      abwesend(`${krz} ist im Zeitraum bereits ausgeschieden (${abgangBekannt}).`);
     } else if (
-      p?.abgang_voraussichtlich &&
-      p.abgang_voraussichtlich <= plan.gilt_bis &&
-      w.zuteilung.gilt_bis > p.abgang_voraussichtlich
+      abgangBekannt &&
+      abgangBekannt <= plan.gilt_bis &&
+      w.zuteilung.gilt_bis > abgangBekannt
     ) {
       abwesend(
-        `${krz} scheidet im laufenden Halbjahr aus (${p.abgang_voraussichtlich}) – Anschlusszuteilung fehlt.`,
+        `${krz} scheidet im laufenden Halbjahr aus (${abgangBekannt}) – Anschlusszuteilung fehlt.`,
       );
     } else if (kap && kap.umfang_ch > 0 && kap.abwesenheit_ch >= kap.umfang_ch) {
       abwesend(`${krz} ist im Halbjahr vollständig abwesend.`);

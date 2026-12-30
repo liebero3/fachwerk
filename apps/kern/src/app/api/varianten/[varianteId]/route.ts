@@ -53,7 +53,7 @@ export const POST = schreibRoute(
     const p = { ...data, variante_plan_id: params.varianteId, benutzer_kennung: benutzer };
     switch (p.aktion) {
       case "delta_hinzufuegen":
-        return speichereVarianteZuteilungDelta(conn, p);
+        return speichereVarianteZuteilungDelta(conn, { ...p, aktion: "set" });
       case "delta_entfernen":
         return entferneVarianteDelta(conn, p);
       case "uebernehmen":

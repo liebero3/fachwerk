@@ -134,6 +134,7 @@ async function main() {
         "/kollegium/P_001",
         "/faecher",
         "/varianten",
+        "/varianten/ausfall?person=P_001",
         "/system/stundentafel",
         "/system/szenarien",
       ]) {
@@ -161,6 +162,7 @@ async function main() {
         ["POST", "/api/benutzer"],
         ["POST", "/api/stundentafel"],
         ["POST", "/api/varianten"],
+        ["POST", "/api/ausfall"],
         ["POST", "/api/szenarien"],
       ]) {
         const r = await fetch(`${base}${p}`, {
@@ -196,6 +198,7 @@ async function main() {
         ["POST", "/api/benutzer"],
         ["POST", "/api/stundentafel"],
         ["POST", "/api/varianten"],
+        ["POST", "/api/ausfall"],
         ["POST", "/api/szenarien"],
         ["PATCH", "/api/personen/P_002"],
       ]) {
@@ -267,6 +270,7 @@ async function main() {
         ["/faecher?plan=2026/27-1&fach=F_CH&tab=vorschau", "Ganzkurs-Korridor"],
         ["/faecher?plan=2026/27-1&fach=F_CH&tab=ausschreibung", "Übersicht, keine Entscheidung"],
         ["/varianten?plan=2027/28-1&variante=2027/28-1-V1", "Auswirkung Partner-Halbjahr"],
+        ["/varianten/ausfall?plan=2027/28-1&person=P_001", "Kein Vertretungsplan."],
         ["/system/stundentafel?plan=2026/27-1", "Stundentafel aus dem Ist ableiten"],
         ["/system/szenarien", "Dauerhaft fünfzügig"],
       ];
@@ -314,6 +318,78 @@ async function main() {
         badDelta.status === 400 && !String(badDeltaJson.error).includes("FOREIGN KEY"),
         "P1-1/P2-5: Delta auf gültigen Plan sauber abgewiesen (400)",
       );
+
+      // Ausfall durchrechnen: rechnen, Folgen ansehen, als Variante anlegen (und wieder verwerfen)
+      const ausfall = (body, headers = {}) =>
+        fetch(`${base}/api/ausfall`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base, ...headers },
+          body: JSON.stringify(body),
+        });
+      const ausfallBasis = { plan_id: "2027/28-1", person_id: "P_001", gilt_ab: "2027-08-01", gilt_bis: "2028-01-31" };
+      const ausfallRes = await ausfall({ aktion: "berechnen", ...ausfallBasis });
+      const ausfallText = await ausfallRes.text();
+      const { ergebnis } = JSON.parse(ausfallText);
+      assert(
+        ausfallRes.status === 200 && ergebnis.moeglichkeiten.length > 0 && !geburtsdaten.some((gd) => ausfallText.includes(gd)),
+        "Ausfall: Möglichkeiten berechnet, ohne Geburtsdaten",
+      );
+      const auswahl = ergebnis.moeglichkeiten[0].wechsel.map((w) => ({
+        lerngruppe_id: w.lerngruppe_id,
+        person_id: w.nach_person_id,
+      }));
+      const ausfallUnzulaessig = await ausfall({
+        aktion: "variante_anlegen",
+        ...ausfallBasis,
+        auswahl: [{ ...auswahl[0], person_id: "P_001" }],
+        bezeichnung: "Unzulässig",
+        plan_version: ergebnis.plan_version,
+      });
+      assert(ausfallUnzulaessig.status === 409, "Ausfall: Auswahl gegen die Regeln abgewiesen (409)");
+      const fachfremdBasis = { ...ausfallBasis, person_id: "P_007", gilt_bis: "2028-07-31" };
+      const fachfremdWahl = { auswahl: [{ lerngruppe_id: "LG_0629", person_id: "P_008" }] };
+      const fachfremdFolgen = await ausfall({ aktion: "folgen", ...fachfremdBasis, ...fachfremdWahl });
+      const fachfremdVariante = await ausfall({
+        aktion: "variante_anlegen",
+        ...fachfremdBasis,
+        ...fachfremdWahl,
+        bezeichnung: "Fachfremd",
+        plan_version: ergebnis.plan_version,
+      });
+      assert(
+        fachfremdFolgen.status === 409 && fachfremdVariante.status === 409,
+        "Ausfall: fachfremde Übernahme ohne Zulassung abgewiesen (Folgen und Variante, 409)",
+      );
+      const ausfallFolgen = await ausfall({ aktion: "folgen", ...ausfallBasis, auswahl });
+      assert(ausfallFolgen.status === 200 && (await ausfallFolgen.json()).folgen.personen.length > 1, "Ausfall: Folgen -> 200");
+      const ausfallVariante = await ausfall({
+        aktion: "variante_anlegen",
+        ...ausfallBasis,
+        auswahl,
+        bezeichnung: "E2E Ausfall",
+        plan_version: ergebnis.plan_version,
+      });
+      const ausfallVarianteJson = await ausfallVariante.json();
+      assert(ausfallVariante.status === 201 && ausfallVarianteJson.variante_plan_id, "Ausfall: als Variante angelegt (201)");
+      const ausfallWeg = await fetch(`${base}/api/varianten/${encodeURIComponent(ausfallVarianteJson.variante_plan_id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({ aktion: "verwerfen" }),
+      });
+      assert(ausfallWeg.status === 200, "Ausfall: Variante wieder verworfen");
+      const ausfallGueltig = await ausfall({
+        aktion: "variante_anlegen",
+        plan_id: "2026/27-1",
+        person_id: "P_001",
+        gilt_ab: "2026-08-01",
+        gilt_bis: "2027-01-31",
+        auswahl,
+        bezeichnung: "Gültig",
+        plan_version: 1,
+      });
+      assert(ausfallGueltig.status === 400, "Ausfall: keine Variante auf gültigem Plan (400)");
+      const ausfallGross = await ausfall({ aktion: "berechnen", fuellung: "x".repeat(70 * 1024) });
+      assert(ausfallGross.status === 413, "Ausfall: Body über 64 KiB abgewiesen (413)");
 
       // Stufe 2 Live-Checks: Excel-Vorlage downloaden + zurückprüfen (idempotent), CSV/Excel Übergabeliste, Schutz gegen gültigen Plan
       const xlVorlage = await fetch(`${base}/api/uv/vorlage?plan=2027/28-1&fach=F_CH&format=xlsx`, {
@@ -483,6 +559,7 @@ async function main() {
         "/kollegium/P_001",
         "/faecher",
         "/varianten",
+        "/varianten/ausfall?person=P_001",
         "/import",
         "/system/stundentafel",
         "/system/szenarien",
@@ -514,6 +591,7 @@ async function main() {
         ["POST", "/api/uv"],
         ["GET", "/api/aufgaben?plan=2026/27-1"],
         ["POST", "/api/aufgaben"],
+        ["POST", "/api/ausfall"],
         ["GET", "/api/aufgaben/gvp?profil=struktur&plan=2026/27-1"],
         ["POST", "/api/einstellungen"],
         ["GET", "/api/benutzer"],
@@ -1053,6 +1131,20 @@ async function main() {
 
       const r2faApi = await fetch(`${srv.base}/api/suche?q=HOF`, { headers: { Cookie: cookies } });
       assert(r2faApi.status === 403, "API ohne 2FA (SL) -> 403 2FA_REQUIRED");
+      const r2faAusfall = await fetch(`${srv.base}/api/ausfall`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: srv.base },
+        body: "{}",
+      });
+      assert(r2faAusfall.status === 403, "POST /api/ausfall ohne 2FA (SL) -> 403");
+      const r2faAusfallSeite = await fetch(`${srv.base}/varianten/ausfall?person=P_001`, {
+        headers: { Cookie: cookies },
+        redirect: "manual",
+      });
+      assert(
+        r2faAusfallSeite.status === 307 && r2faAusfallSeite.headers.get("location")?.includes("/system?setup2fa=1"),
+        "/varianten/ausfall ohne 2FA (SL) -> 307 /system?setup2fa=1",
+      );
 
       // Auch Sekretariat ohne 2FA wird umgeleitet und bekommt 403 auf /api/sekretariat + keine SL-Karten auf /system
       const r2faSekPage = await fetch(`${srv.base}/sekretariat`, {
