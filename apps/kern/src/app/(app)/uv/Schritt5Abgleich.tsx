@@ -68,6 +68,7 @@ export function Schritt5Abgleich({
     () => ws.konflikte.filter((k) => passtKonfliktFilter(k, kStufeFilter, kStatusFilter)),
     [ws.konflikte, kStufeFilter, kStatusFilter, passtKonfliktFilter],
   );
+  const konfliktGruppen = useMemo(() => gruppiereUvKonflikte(gefilterteKonflikte), [gefilterteKonflikte]);
   const aktiverKonflikt = editKonflikt
     ? gefilterteKonflikte.find((k) => k.konflikt_key === editKonflikt.key) ?? null
     : null;
@@ -81,6 +82,20 @@ export function Schritt5Abgleich({
   useEffect(() => {
     if (editKonflikt && !aktiverKonflikt) setEditKonflikt(null);
   }, [editKonflikt, aktiverKonflikt]);
+  const editKonfliktKey = editKonflikt?.key ?? null;
+  useEffect(() => {
+    if (activeSicht !== "konflikte" || !editKonfliktKey || kAnsicht !== "gruppiert") return;
+    const gruppe = konfliktGruppen.find((gr) =>
+      gr.eintraege.some((e) => e.konflikt_key === editKonfliktKey),
+    );
+    if (!gruppe) return;
+    const idx = gruppe.eintraege.findIndex((e) => e.konflikt_key === editKonfliktKey);
+    setOffeneGruppen((alt) => (alt[gruppe.schluessel] ? alt : { ...alt, [gruppe.schluessel]: true }));
+    setGruppenLimit((alt) => {
+      const aktuell = alt[gruppe.schluessel] ?? GRUPPE_SEITENGROESSE;
+      return idx >= aktuell ? { ...alt, [gruppe.schluessel]: idx + 1 } : alt;
+    });
+  }, [activeSicht, editKonfliktKey, kAnsicht, konfliktGruppen]);
   useUngespeichert(konfliktNotizOffen);
   useEffect(() => {
     onNotizOffen?.(konfliktNotizOffen);
@@ -129,7 +144,6 @@ export function Schritt5Abgleich({
 
   const personByKrz = useMemo(() => lehrkraefteNachKuerzel(ws), [ws]);
 
-  const konfliktGruppen = useMemo(() => gruppiereUvKonflikte(gefilterteKonflikte), [gefilterteKonflikte]);
   const anzahlStufe = (stufe: keyof typeof STUFEN_MARKE) => ws.konflikte.filter((k) => k.stufe === stufe).length;
 
   const kursJahrgaenge = useMemo(
@@ -243,7 +257,7 @@ export function Schritt5Abgleich({
     return (
       <li key={k.konflikt_key} className="py-2.5 space-y-2">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0 flex-1 space-y-1">
+          <div className="min-w-0 grow basis-56 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
               {mitStufenMarke && (
                 <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
@@ -269,7 +283,7 @@ export function Schritt5Abgleich({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             {k.lerngruppe_id && (
               <Knopf
                 onClick={() => oeffneLerngruppe(k.lerngruppe_id!)}
@@ -406,29 +420,15 @@ export function Schritt5Abgleich({
               sonst="border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
             />
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <Umschalter
                 wert={kAnsicht}
-                onWert={(neu) => {
-                  if (neu === "gruppiert" && editKonflikt) {
-                    const gruppe = konfliktGruppen.find((gr) =>
-                      gr.eintraege.some((e) => e.konflikt_key === editKonflikt.key),
-                    );
-                    if (gruppe) {
-                      const idx = gruppe.eintraege.findIndex((e) => e.konflikt_key === editKonflikt.key);
-                      setOffeneGruppen((alt) => ({ ...alt, [gruppe.schluessel]: true }));
-                      if (idx >= (gruppenLimit[gruppe.schluessel] ?? GRUPPE_SEITENGROESSE)) {
-                        setGruppenLimit((alt) => ({ ...alt, [gruppe.schluessel]: idx + 1 }));
-                      }
-                    }
-                  }
-                  setKAnsicht(neu);
-                }}
+                onWert={setKAnsicht}
                 optionen={[
                   ["gruppiert", `Gruppiert (${konfliktGruppen.length})`],
                   ["einzeln", `Einzeln (${gefilterteKonflikte.length})`],
                 ]}
-                className="inline-flex rounded border border-slate-300 bg-slate-50 p-0.5 text-xs"
+                className="inline-flex max-w-full flex-wrap rounded border border-slate-300 bg-slate-50 p-0.5 text-xs"
                 knopf="px-2 py-0.5"
               />
 
@@ -829,7 +829,7 @@ export function Schritt5Abgleich({
               onChange={(e) => setLkSuche(e.target.value)}
               placeholder="Kürzel oder Name suchen…"
               aria-label="Lehrkräfte suchen"
-              className="rounded border border-slate-300 px-2.5 py-1 text-xs"
+              className="min-w-0 max-w-full rounded border border-slate-300 px-2.5 py-1 text-xs"
             />
             <Auswahl
               label="Nach Fach filtern"
@@ -849,7 +849,7 @@ export function Schritt5Abgleich({
                 ["ueberlast_zuerst", "Überlast zuerst"],
                 ["alphabetisch", "A–Z"],
               ]}
-              className="inline-flex rounded border border-slate-300 bg-slate-50 p-0.5"
+              className="inline-flex max-w-full flex-wrap rounded border border-slate-300 bg-slate-50 p-0.5"
               knopf="px-2 py-0.5"
             />
             <span className="ml-auto text-slate-500">{gefilterteLehrkraefte.length} Personen</span>

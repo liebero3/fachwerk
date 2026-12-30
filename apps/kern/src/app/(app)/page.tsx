@@ -10,7 +10,7 @@ import {
 } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
 import { Kontexthinweis } from "@/components/AppShell";
-import { ersetzeIsoDatenDe, formatiereDatumDe } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, formatiereDatumDe, mitKomma } from "@/lib/anzeige";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -442,7 +442,7 @@ export default async function LagebildPage({
                   >
                     <div>
                       <span className="font-medium text-slate-900">{v.titel}</span>
-                      <div className="text-xs text-slate-600">{v.detail}</div>
+                      <div className="text-xs text-slate-600">{ersetzeIsoDatenDe(mitKomma(v.detail))}</div>
                     </div>
                     <Link
                       href={v.href}

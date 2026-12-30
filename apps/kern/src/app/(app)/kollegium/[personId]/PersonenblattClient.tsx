@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
@@ -11,6 +11,7 @@ import { AuswahlFeld, Knopf, TextFeld, umschalter } from "@/components/ui-formul
 import type { AbgangsvorschauAnsicht } from "@/lib/abgangsvorschau";
 import { formatiereDatumDe, formatiereZeitraumDe, kopfrechnungText, nameVorname, saldoFarbe } from "@/lib/anzeige";
 import { useAktion, useFormular } from "@/lib/formular";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { PersonenblattStufe4Panel } from "./PersonenblattStufe4Panel";
 
 const ABGANGSARTEN = [
@@ -28,6 +29,51 @@ const TABELLE = {
   zelle: "px-2 py-1.5",
   className: "mt-3 min-w-full divide-y divide-slate-200 text-left text-xs",
 };
+
+interface PlanungWerte {
+  befristet_bis: string;
+  abgang_voraussichtlich: string;
+  abgang_art: string;
+  abgang_sicherheit: string;
+}
+
+function planungAusPerson(p: PersonenblattDaten["person"]): PlanungWerte {
+  const abgang = p.abgang_voraussichtlich ?? "";
+  return {
+    befristet_bis: p.befristet_bis ?? "",
+    abgang_voraussichtlich: abgang,
+    abgang_art: abgang ? (p.abgang_art ?? "") : "",
+    abgang_sicherheit: abgang ? (p.abgang_sicherheit ?? "") : "",
+  };
+}
+
+function planungZuApi(w: PlanungWerte) {
+  const abgang = w.abgang_voraussichtlich.trim() || null;
+  return {
+    befristet_bis: w.befristet_bis.trim() || null,
+    abgang_voraussichtlich: abgang,
+    abgang_art: (abgang && w.abgang_art.trim()) || null,
+    abgang_sicherheit: (abgang && w.abgang_sicherheit) || null,
+  };
+}
+
+function planungAusApi(a: ReturnType<typeof planungZuApi>): PlanungWerte {
+  return {
+    befristet_bis: a.befristet_bis ?? "",
+    abgang_voraussichtlich: a.abgang_voraussichtlich ?? "",
+    abgang_art: a.abgang_art ?? "",
+    abgang_sicherheit: a.abgang_sicherheit ?? "",
+  };
+}
+
+function planungGleich(a: PlanungWerte, b: PlanungWerte): boolean {
+  return (
+    a.befristet_bis === b.befristet_bis &&
+    a.abgang_voraussichtlich === b.abgang_voraussichtlich &&
+    a.abgang_art === b.abgang_art &&
+    a.abgang_sicherheit === b.abgang_sicherheit
+  );
+}
 
 /** Karte mit Überschrift; `leer` erscheint anstelle des Inhalts, wenn nichts eingetragen ist. */
 function BlattKarte({ titel, leer, children }: { titel: ReactNode; leer: string | false; children: ReactNode }) {
@@ -64,63 +110,100 @@ export function PersonenblattClient({
   const [editOpen, setEditOpen] = useState(false);
   const [showAbgangSim, setShowAbgangSim] = useState(false);
 
-  const planungWerteAusBlatt = () => ({
-    befristet_bis: blatt.person.befristet_bis ?? "",
-    abgang_voraussichtlich: blatt.person.abgang_voraussichtlich ?? "",
-    abgang_art: blatt.person.abgang_art ?? "",
-    abgang_sicherheit: (blatt.person.abgang_sicherheit ?? "") as string,
-  });
-  const planung = useFormular(planungWerteAusBlatt);
+  const [gespeichertPlanung, setGespeichertPlanung] = useState<PlanungWerte>(() => planungAusPerson(blatt.person));
+  const gespeichertPlanungRef = useRef(gespeichertPlanung);
+  gespeichertPlanungRef.current = gespeichertPlanung;
+
+  useEffect(() => {
+    const ausBlatt = planungAusPerson(blatt.person);
+    setGespeichertPlanung((alt) => (planungGleich(alt, ausBlatt) ? alt : ausBlatt));
+  }, [
+    blatt.person.befristet_bis,
+    blatt.person.abgang_voraussichtlich,
+    blatt.person.abgang_art,
+    blatt.person.abgang_sicherheit,
+  ]);
+
+  const planung = useFormular(() => planungAusPerson(blatt.person));
   const { busy: saving, msg, setMsg, sende } = useAktion();
   const schliesseMeldung = useCallback(() => setMsg(null), [setMsg]);
 
+  const planungOffen = editOpen && !schreibgeschuetzt && !planungGleich(planung.werte, gespeichertPlanung);
+  useUngespeichert(planungOffen);
+
+  const aktionLaeuftRef = useRef(false);
+  const schreibgeschuetztRef = useRef(schreibgeschuetzt);
+  schreibgeschuetztRef.current = schreibgeschuetzt;
+  const planungOffenRef = useRef(planungOffen);
+  planungOffenRef.current = planungOffen;
+
+  const rueckmeldung = useMemo(
+    () =>
+      msg
+        ? {
+            ...msg,
+            rueckgaengig: !schreibgeschuetzt && !saving ? msg.rueckgaengig : undefined,
+          }
+        : null,
+    [msg, schreibgeschuetzt, saving],
+  );
+
+  function schliessePlanungFormular() {
+    if (!darfVerwerfen(planungOffen)) return;
+    planung.setze(gespeichertPlanungRef.current);
+    setEditOpen(false);
+  }
+
   async function handleSavePlanung(e: React.FormEvent) {
     e.preventDefault();
-    const w = planung.werte;
-    const abgang = w.abgang_voraussichtlich.trim() || null;
-    const neu = {
-      befristet_bis: w.befristet_bis.trim() || null,
-      abgang_voraussichtlich: abgang,
-      abgang_art: (abgang && w.abgang_art.trim()) || null,
-      abgang_sicherheit: (abgang && w.abgang_sicherheit) || null,
-    };
-    const vorherAbgang = blatt.person.abgang_voraussichtlich ?? null;
-    const vorher = {
-      befristet_bis: blatt.person.befristet_bis ?? null,
-      abgang_voraussichtlich: vorherAbgang,
-      abgang_art: vorherAbgang ? (blatt.person.abgang_art ?? null) : null,
-      abgang_sicherheit: vorherAbgang ? (blatt.person.abgang_sicherheit ?? null) : null,
-    };
+    if (schreibgeschuetztRef.current || aktionLaeuftRef.current) return;
+    const neu = planungZuApi(planung.werte);
+    const neuForm = planungAusApi(neu);
+    const vorher = planungZuApi(gespeichertPlanungRef.current);
+    const vorherForm = planungAusApi(vorher);
     const geaendert = JSON.stringify(neu) !== JSON.stringify(vorher);
     const url = `/api/personen/${encodeURIComponent(blatt.person.person_id)}`;
 
-    await sende(url, neu, {
-      method: "PATCH",
-      fallback: "Speichern fehlgeschlagen.",
-      erfolg: "Planungsdaten (Befristung / Abgang) gespeichert.",
-      rueckgaengig: () =>
-        geaendert
-          ? () =>
-              sende(url, vorher, {
-                method: "PATCH",
-                fallback: "Vorherige Befristungs- und Abgangsdaten konnten nicht wiederhergestellt werden.",
-                erfolg: "Vorherige Befristungs- und Abgangsdaten wiederhergestellt.",
-                danach: () => {
-                  planung.setze({
-                    befristet_bis: vorher.befristet_bis ?? "",
-                    abgang_voraussichtlich: vorher.abgang_voraussichtlich ?? "",
-                    abgang_art: vorher.abgang_art ?? "",
-                    abgang_sicherheit: vorher.abgang_sicherheit ?? "",
+    aktionLaeuftRef.current = true;
+    try {
+      await sende(url, neu, {
+        method: "PATCH",
+        fallback: "Speichern fehlgeschlagen.",
+        erfolg: "Planungsdaten (Befristung / Abgang) gespeichert.",
+        rueckgaengig: () =>
+          geaendert && !schreibgeschuetztRef.current
+            ? async () => {
+                if (schreibgeschuetztRef.current || aktionLaeuftRef.current) return;
+                if (!darfVerwerfen(planungOffenRef.current)) return;
+                aktionLaeuftRef.current = true;
+                try {
+                  await sende(url, vorher, {
+                    method: "PATCH",
+                    fallback: "Vorherige Befristungs- und Abgangsdaten konnten nicht wiederhergestellt werden.",
+                    erfolg: "Vorherige Befristungs- und Abgangsdaten wiederhergestellt.",
+                    danach: () => {
+                      gespeichertPlanungRef.current = vorherForm;
+                      setGespeichertPlanung(vorherForm);
+                      planung.setze(vorherForm);
+                      router.refresh();
+                    },
                   });
-                  router.refresh();
-                },
-              })
-          : null,
-      danach: () => {
-        setEditOpen(false);
-        router.refresh();
-      },
-    });
+                } finally {
+                  aktionLaeuftRef.current = false;
+                }
+              }
+            : null,
+        danach: () => {
+          gespeichertPlanungRef.current = neuForm;
+          setGespeichertPlanung(neuForm);
+          planung.setze(neuForm);
+          setEditOpen(false);
+          router.refresh();
+        },
+      });
+    } finally {
+      aktionLaeuftRef.current = false;
+    }
   }
 
   const kr = blatt.kopfrechnung;
@@ -178,9 +261,14 @@ export function PersonenblattClient({
           )}
           {!schreibgeschuetzt && (
             <Knopf
+              disabled={saving}
               onClick={() => {
-                if (!editOpen) planung.setze(planungWerteAusBlatt());
-                setEditOpen((prev) => !prev);
+                if (editOpen) {
+                  schliessePlanungFormular();
+                } else {
+                  planung.setze(gespeichertPlanungRef.current);
+                  setEditOpen(true);
+                }
               }}
             >
               {editOpen ? "Bearbeitung schließen" : "Befristung / Abgang bearbeiten"}
@@ -190,7 +278,7 @@ export function PersonenblattClient({
         </div>
       </div>
 
-      <Rueckmeldung msg={msg} onSchliessen={schliesseMeldung} />
+      <Rueckmeldung msg={rueckmeldung} onSchliessen={schliesseMeldung} />
 
       {/* Bearbeitungsformular Befristung / Abgang (nicht im Druck) */}
       {editOpen && !schreibgeschuetzt && (
@@ -243,7 +331,7 @@ export function PersonenblattClient({
             >
               {saving ? "Speichere…" : "Änderungen speichern"}
             </Knopf>
-            <Knopf onClick={() => setEditOpen(false)}>Abbrechen</Knopf>
+            <Knopf disabled={saving} onClick={schliessePlanungFormular}>Abbrechen</Knopf>
           </div>
         </form>
       )}
@@ -341,16 +429,16 @@ export function PersonenblattClient({
             </p>
           </div>
           <div className="text-right text-xs text-slate-600">
-            {blatt.person.befristet_bis && (
+            {gespeichertPlanung.befristet_bis && (
               <div>
-                Befristet bis: <strong className="font-mono">{formatiereDatumDe(blatt.person.befristet_bis)}</strong>
+                Befristet bis: <strong className="font-mono">{formatiereDatumDe(gespeichertPlanung.befristet_bis)}</strong>
               </div>
             )}
-            {blatt.person.abgang_voraussichtlich && blatt.person.abgang_sicherheit !== "rechnerisch" && (
+            {gespeichertPlanung.abgang_voraussichtlich && gespeichertPlanung.abgang_sicherheit !== "rechnerisch" && (
               <div className="no-print">
-                Abgang ({blatt.person.abgang_sicherheit}):{" "}
-                <strong className="font-mono">{formatiereDatumDe(blatt.person.abgang_voraussichtlich)}</strong>
-                {blatt.person.abgang_art ? ` (${blatt.person.abgang_art})` : ""}
+                Abgang ({gespeichertPlanung.abgang_sicherheit}):{" "}
+                <strong className="font-mono">{formatiereDatumDe(gespeichertPlanung.abgang_voraussichtlich)}</strong>
+                {gespeichertPlanung.abgang_art ? ` (${gespeichertPlanung.abgang_art})` : ""}
               </div>
             )}
           </div>

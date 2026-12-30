@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { Statusmeldung } from "@/components/ui";
 import { AuswahlFeld, FARBE, KleineMeldung, Knopf, TextFeld } from "@/components/ui-formular";
+import { formatiereZeitpunktDe } from "@/lib/anzeige";
 import { KEINE_VERBINDUNG, sendeJson } from "@/lib/api-client";
 import { anmeldeFehler, authClient } from "@/lib/auth-client";
 import { useAktion, useFormular } from "@/lib/formular";
@@ -212,7 +213,7 @@ export function SystemPanel({
               <li key={b.name} className="flex items-center justify-between py-2">
                 <span className="font-mono text-slate-800">{b.name}</span>
                 <span className="text-slate-500">
-                  {Math.round(b.sizeBytes / 1024)} KiB · {b.modifiedAt.slice(0, 19).replace("T", " ")}
+                  {Math.round(b.sizeBytes / 1024)} KiB · {formatiereZeitpunktDe(b.modifiedAt, true)}
                 </span>
               </li>
             ))}

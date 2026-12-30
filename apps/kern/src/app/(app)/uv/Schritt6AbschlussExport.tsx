@@ -5,11 +5,11 @@ import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { UvFassungAenderung } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
-import { FACHSTATUS, heuteDe, mitKomma } from "@/lib/anzeige";
+import { FACHSTATUS, formatiereDatumDe, formatiereZeitpunktDe, heuteDe, mitKomma } from "@/lib/anzeige";
 import { darfVerwerfen } from "@/lib/ungespeichert";
 import { Auswahl, Knopf, Marke, rechts, useUv, useUvAktion } from "./uv-bausteine";
 
-const fassungsVorschlag = (nummer: number) => `Fassung ${nummer} (${heuteDe()})`;
+const fassungsVorschlag = (nummer: number) => `Fassung ${nummer} (${formatiereDatumDe(heuteDe())})`;
 
 interface Fassungsvergleich {
   fassung_bezeichnung: string;
@@ -176,7 +176,7 @@ export function Schritt6AbschlussExport() {
             </p>
           </div>
           {kannSchreiben && (
-            <form onSubmit={handleCreateFassung} className="flex flex-wrap items-center gap-2 text-xs">
+            <form onSubmit={handleCreateFassung} className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs">
               <input
                 type="text"
                 required
@@ -185,7 +185,7 @@ export function Schritt6AbschlussExport() {
                 onChange={(e) => setFassungName(e.target.value)}
                 placeholder="z. B. Fassung 1 vom 20.06."
                 aria-label="Name der neuen UV-Fassung"
-                className="w-56 rounded border border-slate-300 px-2.5 py-1.5"
+                className="w-56 min-w-0 max-w-full rounded border border-slate-300 px-2.5 py-1.5"
               />
               <button
                 type="submit"
@@ -200,7 +200,7 @@ export function Schritt6AbschlussExport() {
 
         {ws.fassungen.length > 0 && (
           <div className="space-y-3 border-t border-slate-100 pt-3 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <label htmlFor="fassung-diff-select" className="font-medium text-slate-700">
                 Vergleiche aktuellen Stand mit Fassung:
               </label>
@@ -211,7 +211,7 @@ export function Schritt6AbschlussExport() {
                 leer="— Fassung wählen —"
                 optionen={ws.fassungen.map((vf) => [
                   vf.fassung_id,
-                  `${vf.bezeichnung} (${vf.erstellt_am.slice(0, 16).replace("T", " ")})`,
+                  `${vf.bezeichnung} (${formatiereZeitpunktDe(vf.erstellt_am)})`,
                 ])}
                 className="rounded border border-slate-300 bg-white px-2.5 py-1"
               />

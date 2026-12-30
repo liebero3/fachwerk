@@ -97,6 +97,7 @@ export default async function PersonenblattPage({
       </div>
 
       <PersonenblattClient
+        key={ctx.varianteId ?? ctx.plan.plan_id}
         blatt={blatt}
         abgangsvorschau={abgangsvorschau}
         initialVereinbarungen={vereinbarungen}

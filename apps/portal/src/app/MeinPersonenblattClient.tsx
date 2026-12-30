@@ -217,7 +217,7 @@ export function MeinPersonenblattClient({
     );
     if (ok) {
       setRm({ ...rm, text: "" });
-      setRmOpen(false);
+      schliesseRmFormular();
     }
   }
 
@@ -406,7 +406,7 @@ export function MeinPersonenblattClient({
               ref={rmToggleRef}
               type="button"
               aria-expanded={rmOpen}
-              aria-controls="portal-rm-formular"
+              aria-controls={rmOpen ? "portal-rm-formular" : undefined}
               onClick={() => (rmOpen ? schliesseRmFormular() : setRmOpen(true))}
               className="rounded border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-950 hover:bg-blue-100"
             >
@@ -466,18 +466,13 @@ export function MeinPersonenblattClient({
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Feld label="Betroffener Bereich">
-                  <select
+                  <Auswahl
                     ref={rmFirstRef}
                     value={rm.typ}
-                    onChange={(e) => setRm({ ...rm, typ: e.target.value })}
+                    onWert={(typ) => setRm({ ...rm, typ })}
+                    optionen={BEZUG_OPTIONEN}
                     className="w-full min-w-0 max-w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-                  >
-                    {BEZUG_OPTIONEN.map(([wert, text]) => (
-                      <option key={wert} value={wert}>
-                        {text}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </Feld>
                 <Feld label="Stichwort / Bezug">
                   <input

@@ -593,7 +593,7 @@ export function AufgabenGvpWorkspace({
     const bisher = selectedAufgabe?.traeger.find((t) => t.einsatz_id === wechselEinsatzId);
     const bisherEndeHinweis = bisher
       ? bisher.endet_am
-        ? `Enddatum von ${bisher.kuerzel} (zuvor ${bisher.endet_am})`
+        ? `Enddatum von ${bisher.kuerzel} (zuvor ${formatiereDatumDe(bisher.endet_am)})`
         : `Enddatum von ${bisher.kuerzel} (zuvor ohne Enddatum)`
       : "Enddatum des bisherigen Einsatzes";
     const res = await postAktion(

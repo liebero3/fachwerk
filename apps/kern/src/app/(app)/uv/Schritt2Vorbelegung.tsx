@@ -326,7 +326,7 @@ export function Schritt2Vorbelegung() {
           )}
           {kannSchreiben && (
             <form onSubmit={handleSaveFachrahmen} className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3">
-              <div>
+              <div className="min-w-0 max-w-full">
                 <label className="block text-slate-600">Lehrkraft</label>
                 <Auswahl
                   wert={fr.personId}
