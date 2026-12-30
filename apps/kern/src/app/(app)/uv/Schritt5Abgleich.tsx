@@ -52,7 +52,12 @@ export function Schritt5Abgleich({
 
   // Sichten 2 und 3: noch nicht gespeicherte Kürzel je Lerngruppe
   const setzeEntwurf = (lg: UvLerngruppeZeile, krz: string | null) =>
-    setzeEntwuerfe("kuerzel", { [lg.lerngruppe_id]: krz === (lg.wirksam?.person_kuerzel ?? "") ? null : krz });
+    setzeEntwuerfe("kuerzel", {
+      [lg.lerngruppe_id]:
+        krz === null || krz.trim().toUpperCase() === (lg.wirksam?.person_kuerzel ?? "").trim().toUpperCase()
+          ? null
+          : krz,
+    });
   const offeneKuerzel = Object.keys(entwuerfe.kuerzel);
   const tafelRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const speichertLg = useRef(new Set<string>());

@@ -83,7 +83,9 @@ export function Schritt2Vorbelegung() {
       },
     );
     if (daten) {
-      if ((daten.vorbelegt ?? 0) > 0) setzeEntwuerfe("kuerzel", null);
+      if ((daten.vorbelegt ?? 0) > 0) {
+        setzeEntwuerfe("kuerzel", Object.fromEntries(selectedIds.map((id) => [id, null])));
+      }
       setSelectedIds([]);
     }
   }

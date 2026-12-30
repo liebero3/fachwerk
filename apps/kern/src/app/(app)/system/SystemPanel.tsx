@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { Statusmeldung } from "@/components/ui";
 import { AuswahlFeld, FARBE, KleineMeldung, Knopf, TextFeld } from "@/components/ui-formular";
-import { KEINE_VERBINDUNG } from "@/lib/api-client";
+import { KEINE_VERBINDUNG, sendeJson } from "@/lib/api-client";
 import { anmeldeFehler, authClient } from "@/lib/auth-client";
 import { useAktion, useFormular } from "@/lib/formular";
 
@@ -100,8 +100,12 @@ export function SystemPanel({
       erfolg: ({ name, sizeBytes = 0 }) =>
         `Sicherungspunkt „${name}“ erstellt (${Math.round(sizeBytes / 1024)} KiB, geprüft).`,
       danach: async () => {
-        const listJson = (await (await fetch("/api/backup")).json()) as { backups?: BackupItem[] };
-        if (listJson.backups) setBackups(listJson.backups);
+        const r = await sendeJson<{ backups?: BackupItem[] }>("/api/backup", undefined, {
+          method: "GET",
+          fallback: "Sicherungsliste konnte nicht aktualisiert werden.",
+        });
+        if (!r.ok) throw new Error(r.error);
+        if (r.data.backups) setBackups(r.data.backups);
       },
     });
   }

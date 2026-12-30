@@ -150,7 +150,8 @@ export function Schritt4Ruecklaeufe() {
   const setzeEntwurf = (lg: UvLerngruppeZeile, teil: { krz?: string; bem?: string }) => {
     const neu = { ...entwurf(lg), ...teil };
     const alt = gespeichert(lg);
-    setzeEntwuerfe("raster", { [lg.lerngruppe_id]: neu.krz === alt.krz && neu.bem === alt.bem ? null : neu });
+    const gleich = neu.krz.trim().toUpperCase() === alt.krz.trim().toUpperCase() && neu.bem === alt.bem;
+    setzeEntwuerfe("raster", { [lg.lerngruppe_id]: gleich ? null : neu });
   };
   const verwirf = () => setzeEntwuerfe("raster", Object.fromEntries(fachLgs.map((lg) => [lg.lerngruppe_id, null])));
   const offeneLgs = ws.lerngruppen.filter((lg) => entwuerfe.raster[lg.lerngruppe_id]);

@@ -170,12 +170,14 @@ export function UvWorkspaceClient({
 
   const handleUndo = useCallback(async () => {
     if (!kannSchreiben || !hatRueckgaengig || busyGlobal) return;
+    const hatKuerzelEntwuerfe = Object.keys(entwuerfe.kuerzel).length > 0;
+    if (hatKuerzelEntwuerfe && !darfVerwerfen(true)) return;
     const ok = await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
       fehler: "Rückgängig fehlgeschlagen.",
       erfolg: "Letzte Änderung zurückgenommen.",
     });
-    if (ok) setzeEntwuerfe("kuerzel", null);
-  }, [kannSchreiben, hatRueckgaengig, busyGlobal, sende, planId, setzeEntwuerfe]);
+    if (ok && hatKuerzelEntwuerfe) setzeEntwuerfe("kuerzel", null);
+  }, [kannSchreiben, hatRueckgaengig, busyGlobal, entwuerfe.kuerzel, sende, planId, setzeEntwuerfe]);
 
   const rueckmeldung = useMemo(
     () =>
