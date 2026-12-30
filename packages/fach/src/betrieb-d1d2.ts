@@ -5,7 +5,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { withImmediateTransaction, type FachwerkConnection } from "@fachwerk/schema";
+import { formatiereZeitpunktBerlin, withImmediateTransaction, type FachwerkConnection } from "@fachwerk/schema";
 import { protokolliere } from "./protokoll.ts";
 import { lokalesDatumDe } from "./stufe3-helfer.ts";
 import { Fachfehler } from "./validierung.ts";
@@ -28,6 +28,7 @@ export type SicherungsHerkunft =
   | "manuell"
   | "vor_import"
   | "vor_uv_fassung"
+  | "vor_uebergang_planung"
   | "vor_gvp_fassung"
   | "vor_variante"
   | "vor_portal_sync"
@@ -69,9 +70,18 @@ export interface SicherungsAufbewahrungBewertung {
   eintraege: BewerteteSicherung[];
 }
 
+export interface SicherungenLesenOptionen {
+  /** Optionale aktive DB-Verbindung, deren Datei vor Auflistung geschützt wird. */
+  conn?: Pick<FachwerkConnection, "dbPath">;
+  /** Optionaler expliziter Pfad zur aktiven SQLite-Datenbank (Vorrang vor `conn.dbPath`). */
+  aktiveDbPfad?: string | null;
+}
+
 export interface SicherungLoeschenOptionen extends SicherungsAufbewahrungOptionen {
-  /** Optionale DB-Verbindung für den datensparsamen Eintrag im Änderungsprotokoll. */
+  /** Optionale DB-Verbindung für Serialisierung, DB-Schutz und Änderungsprotokoll. */
   conn?: FachwerkConnection;
+  /** Optionaler expliziter Pfad zur aktiven SQLite-Datenbank (Vorrang vor `conn.dbPath`). */
+  aktiveDbPfad?: string | null;
   /** Benutzerkennung für das Änderungsprotokoll (ohne Personendaten Dritter). */
   benutzer_kennung?: string;
 }
@@ -98,6 +108,8 @@ export interface TechnischeSchutzmassnahme {
 export interface D1D2StatusberichtOptionen extends SicherungsAufbewahrungOptionen {
   /** Lokales Sicherungsverzeichnis (wird ignoriert, wenn `sicherungen` direkt übergeben werden). */
   backupDir?: string;
+  /** Optionaler expliziter Pfad zur aktiven SQLite-Datenbank (Standard: `conn.dbPath`). */
+  aktiveDbPfad?: string | null;
   /** Bereits eingelesene lokale Sicherungsdateien. */
   sicherungen?: readonly SicherungsDateiInfo[];
   /** Ob die TOTP-2FA-Pflicht im Kern aktiv ist (Standard: `process.env.FACHWERK_REQUIRE_2FA !== "0"`). */
@@ -204,6 +216,30 @@ export function pruefeSicherungsDateiname(dateiname: string): string {
   return dateiname;
 }
 
+/** Parst den optionalen Query-Parameter `aufbewahrungTage` streng (7–365); wirft bei Ungültigkeit Fachfehler 400. */
+export function parseAufbewahrungTageQuery(
+  quelle: URLSearchParams | string | null | undefined,
+): number | undefined {
+  const raw = quelle instanceof URLSearchParams ? quelle.get("aufbewahrungTage") : quelle;
+  if (raw === null || raw === undefined || raw === "") return undefined;
+  if (!/^\d+$/.test(raw)) {
+    throw new Fachfehler(
+      `Parameter aufbewahrungTage muss eine ganze Zahl zwischen ${MIN_AUFBEWAHRUNG_TAGE} und ${MAX_AUFBEWAHRUNG_TAGE} sein.`,
+      400,
+      "UNGUELTIGE_AUFBEWAHRUNGSFRIST",
+    );
+  }
+  const n = Number.parseInt(raw, 10);
+  if (n < MIN_AUFBEWAHRUNG_TAGE || n > MAX_AUFBEWAHRUNG_TAGE) {
+    throw new Fachfehler(
+      `Aufbewahrungsfrist muss zwischen ${MIN_AUFBEWAHRUNG_TAGE} und ${MAX_AUFBEWAHRUNG_TAGE} Tagen liegen.`,
+      400,
+      "UNGUELTIGE_AUFBEWAHRUNGSFRIST",
+    );
+  }
+  return n;
+}
+
 /** Klassifiziert die Herkunft einer Sicherungsdatei anhand ihres Dateinamenpräfixes. */
 export function klassifiziereSicherungsHerkunft(name: string): {
   herkunft: SicherungsHerkunft;
@@ -221,6 +257,13 @@ export function klassifiziereSicherungsHerkunft(name: string): {
   }
   if (name.startsWith("vor-uv-fassung-")) {
     return { herkunft: "vor_uv_fassung", herkunftLabel: "Automatisch (vor UV-Fassung)", kategorie: "automatisch" };
+  }
+  if (name.startsWith("vor-uebergang-planung-")) {
+    return {
+      herkunft: "vor_uebergang_planung",
+      herkunftLabel: "Automatisch (vor Planungsübergang)",
+      kategorie: "automatisch",
+    };
   }
   if (name.startsWith("vor-gvp-fassung-")) {
     return { herkunft: "vor_gvp_fassung", herkunftLabel: "Automatisch (vor GVP-Fassung)", kategorie: "automatisch" };
@@ -341,6 +384,21 @@ export function bewerteSicherungsAufbewahrung(
   };
 }
 
+function ermittleAktivenDbPfad(optionen?: SicherungenLesenOptionen): string | null {
+  const raw = optionen?.aktiveDbPfad ?? optionen?.conn?.dbPath;
+  if (!raw || raw === ":memory:") return null;
+  const aufgeloest = path.resolve(raw);
+  try {
+    return fs.realpathSync(aufgeloest);
+  } catch {
+    try {
+      return path.join(fs.realpathSync(path.dirname(aufgeloest)), path.basename(aufgeloest));
+    } catch {
+      return aufgeloest;
+    }
+  }
+}
+
 function loeseSicheresBackupVerzeichnis(backupDir: string): string | null {
   if (!backupDir || !fs.existsSync(backupDir)) return null;
   const realDir = fs.realpathSync(backupDir);
@@ -351,7 +409,11 @@ function loeseSicheresBackupVerzeichnis(backupDir: string): string | null {
   return realDir;
 }
 
-function pruefeSichereZieldatei(realDir: string, dateiname: string): { targetPath: string; lstat: fs.Stats } {
+function pruefeSichereZieldatei(
+  realDir: string,
+  dateiname: string,
+  geschuetzterDbPfad?: string | null,
+): { targetPath: string; lstat: fs.Stats } {
   pruefeSicherungsDateiname(dateiname);
   const targetPath = path.resolve(realDir, dateiname);
   const erwartetesPraefix = realDir.endsWith(path.sep) ? realDir : `${realDir}${path.sep}`;
@@ -385,14 +447,22 @@ function pruefeSichereZieldatei(realDir: string, dateiname: string): { targetPat
   if (path.dirname(realTarget) !== realDir || realTarget !== targetPath) {
     throw new Fachfehler("Zieldatei verlässt das Sicherungsverzeichnis.", 400, "UNGUELTIGER_PFAD");
   }
+  if (geschuetzterDbPfad && realTarget === geschuetzterDbPfad) {
+    throw new Fachfehler(
+      "Die aktive Fachwerk-Datenbankdatei darf nicht als Sicherung gelöscht werden.",
+      409,
+      "AKTIVE_DATENBANK_GESCHUETZT",
+    );
+  }
 
   return { targetPath, lstat };
 }
 
 /** Liest alle regulären, nicht-symbolischen `.sqlite`-Sicherungsdateien eines Verzeichnisses, neueste zuerst. */
-export function leseSicherungsDateien(backupDir: string): SicherungsDateiInfo[] {
+export function leseSicherungsDateien(backupDir: string, optionen?: SicherungenLesenOptionen): SicherungsDateiInfo[] {
   const realDir = loeseSicheresBackupVerzeichnis(backupDir);
   if (!realDir) return [];
+  const geschuetzterDbPfad = ermittleAktivenDbPfad(optionen);
 
   const result: SicherungsDateiInfo[] = [];
   for (const name of fs.readdirSync(realDir)) {
@@ -410,6 +480,7 @@ export function leseSicherungsDateien(backupDir: string): SicherungsDateiInfo[] 
     try {
       const lstat = fs.lstatSync(fullPath);
       if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
+      if (geschuetzterDbPfad && fs.realpathSync(fullPath) === geschuetzterDbPfad) continue;
       result.push({
         name,
         sizeBytes: lstat.size,
@@ -424,7 +495,7 @@ export function leseSicherungsDateien(backupDir: string): SicherungsDateiInfo[] 
 
 /**
  * Löscht eine einzelne lokale `.sqlite`-Sicherung nach strenger Pfad-, Symlink- und Mindestschutzprüfung.
- * Verweigert das Löschen geschützter Sicherungen mit HTTP 409.
+ * Verweigert das Löschen geschützter Sicherungen oder der aktiven Datenbankdatei mit HTTP 409.
  */
 export function loescheSicherungSicher(
   backupDir: string,
@@ -433,48 +504,57 @@ export function loescheSicherungSicher(
 ): SicherungLoeschenErgebnis {
   pruefeSicherungsDateiname(dateiname);
   const { aufbewahrungTage, mindestBehalten, jetztDate } = pruefeAufbewahrungOptionen(optionen);
-  const realDir = loeseSicheresBackupVerzeichnis(backupDir);
-  if (!realDir) {
-    throw new Fachfehler(`Sicherung nicht gefunden: ${dateiname}`, 404, "SICHERUNG_NICHT_GEFUNDEN");
-  }
 
-  const { targetPath, lstat } = pruefeSichereZieldatei(realDir, dateiname);
-  const alle = leseSicherungsDateien(realDir);
-  const bewertung = bewerteSicherungsAufbewahrung(alle, {
-    aufbewahrungTage,
-    mindestBehalten,
-    jetzt: jetztDate,
-  });
+  const ausfuehren = (): SicherungLoeschenErgebnis => {
+    const realDir = loeseSicheresBackupVerzeichnis(backupDir);
+    if (!realDir) {
+      throw new Fachfehler(`Sicherung nicht gefunden: ${dateiname}`, 404, "SICHERUNG_NICHT_GEFUNDEN");
+    }
+    const geschuetzterDbPfad = ermittleAktivenDbPfad(optionen);
 
-  const eintrag = bewertung.eintraege.find((e) => e.name === dateiname);
-  if (!eintrag) {
-    throw new Fachfehler(`Sicherung nicht gefunden: ${dateiname}`, 404, "SICHERUNG_NICHT_GEFUNDEN");
-  }
-  if (eintrag.geschuetzt) {
-    throw new Fachfehler(
-      `Die Sicherung „${dateiname}“ gehört zu den ${mindestBehalten} neuesten geschützten Sicherungen und kann nicht entfernt werden.`,
-      409,
-      "SICHERUNG_GESCHUETZT",
-    );
-  }
-  if (alle.length - 1 < mindestBehalten) {
-    throw new Fachfehler(
-      `Es müssen mindestens ${mindestBehalten} lokale Sicherungen erhalten bleiben.`,
-      409,
-      "MINDESTANZAHL_SICHERUNGEN",
-    );
-  }
+    const { targetPath, lstat } = pruefeSichereZieldatei(realDir, dateiname, geschuetzterDbPfad);
+    const alle = leseSicherungsDateien(realDir, { aktiveDbPfad: geschuetzterDbPfad });
+    const bewertung = bewerteSicherungsAufbewahrung(alle, {
+      aufbewahrungTage,
+      mindestBehalten,
+      jetzt: jetztDate,
+    });
 
-  // Unmittelbar vor dem Löschen erneut prüfen (Schutz vor Symlink-Austausch)
-  pruefeSichereZieldatei(realDir, dateiname);
-  fs.unlinkSync(targetPath);
+    const eintrag = bewertung.eintraege.find((e) => e.name === dateiname);
+    if (!eintrag) {
+      throw new Fachfehler(`Sicherung nicht gefunden: ${dateiname}`, 404, "SICHERUNG_NICHT_GEFUNDEN");
+    }
+    if (eintrag.geschuetzt) {
+      throw new Fachfehler(
+        `Die Sicherung „${dateiname}“ gehört zu den ${mindestBehalten} neuesten geschützten Sicherungen und kann nicht entfernt werden.`,
+        409,
+        "SICHERUNG_GESCHUETZT",
+      );
+    }
+    if (alle.length - 1 < mindestBehalten) {
+      throw new Fachfehler(
+        `Es müssen mindestens ${mindestBehalten} lokale Sicherungen erhalten bleiben.`,
+        409,
+        "MINDESTANZAHL_SICHERUNGEN",
+      );
+    }
 
-  const verbleibend = alle.length - 1;
-  const freigegebenBytes = lstat.size;
+    // Unmittelbar vor dem Löschen erneut prüfen (Schutz vor Symlink-Austausch)
+    pruefeSichereZieldatei(realDir, dateiname, geschuetzterDbPfad);
+    try {
+      fs.unlinkSync(targetPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        throw new Fachfehler(`Sicherung nicht gefunden: ${dateiname}`, 404, "SICHERUNG_NICHT_GEFUNDEN");
+      }
+      throw err;
+    }
 
-  if (optionen?.conn) {
-    withImmediateTransaction(optionen.conn.sqlite, () => {
-      protokolliere(optionen.conn!, {
+    const verbleibend = leseSicherungsDateien(realDir, { aktiveDbPfad: geschuetzterDbPfad }).length;
+    const freigegebenBytes = lstat.size;
+
+    if (optionen?.conn) {
+      protokolliere(optionen.conn, {
         benutzer_kennung: optionen.benutzer_kennung ?? "system",
         tabelle: "backup",
         datensatz_id: dateiname,
@@ -482,101 +562,120 @@ export function loescheSicherungSicher(
         alt: { dateiname, sizeBytes: freigegebenBytes },
         neu: { verbleibend, mindestBehalten },
       });
-    });
-  }
+    }
 
-  return {
-    geloescht: [dateiname],
-    verbleibend,
-    freigegebenBytes,
+    return {
+      geloescht: [dateiname],
+      verbleibend,
+      freigegebenBytes,
+    };
   };
+
+  return optionen?.conn ? withImmediateTransaction(optionen.conn.sqlite, ausfuehren) : ausfuehren();
 }
 
 /**
  * Bereinigt alle abgelaufenen lokalen `.sqlite`-Sicherungen über `aufbewahrungTage`.
- * Die neuesten `mindestBehalten` Sicherungen bleiben unter allen Umständen geschützt.
+ * Die neuesten `mindestBehalten` Sicherungen sowie die aktive Datenbankdatei bleiben geschützt.
  */
 export function bereinigeAbgelaufeneSicherungen(
   backupDir: string,
   optionen?: SicherungLoeschenOptionen,
 ): SicherungenBereinigenErgebnis {
   const { aufbewahrungTage, mindestBehalten, jetztDate } = pruefeAufbewahrungOptionen(optionen);
-  const realDir = loeseSicheresBackupVerzeichnis(backupDir);
-  if (!realDir) {
+  let hatFehler = false;
+  let fehler: unknown;
+
+  const ausfuehren = (): SicherungenBereinigenErgebnis => {
+    const realDir = loeseSicheresBackupVerzeichnis(backupDir);
+    if (!realDir) {
+      return {
+        geloescht: [],
+        verbleibend: 0,
+        freigegebenBytes: 0,
+        aufbewahrungTage,
+        mindestBehalten,
+      };
+    }
+    const geschuetzterDbPfad = ermittleAktivenDbPfad(optionen);
+
+    const alle = leseSicherungsDateien(realDir, { aktiveDbPfad: geschuetzterDbPfad });
+    const bewertung = bewerteSicherungsAufbewahrung(alle, {
+      aufbewahrungTage,
+      mindestBehalten,
+      jetzt: jetztDate,
+    });
+
+    // Älteste abgelaufene zuerst entfernen; niemals unter mindestBehalten fallen
+    const kandidaten = bewertung.eintraege.filter((e) => e.abgelaufen && !e.geschuetzt && e.loeschbar).reverse();
+    const geloescht: string[] = [];
+    let freigegebenBytes = 0;
+    let verbleibend = alle.length;
+
+    try {
+      for (const kandidat of kandidaten) {
+        if (verbleibend <= mindestBehalten) break;
+        let ziel: { targetPath: string; lstat: fs.Stats };
+        try {
+          ziel = pruefeSichereZieldatei(realDir, kandidat.name, geschuetzterDbPfad);
+        } catch (err) {
+          if (err instanceof Fachfehler && err.code === "SICHERUNG_NICHT_GEFUNDEN") {
+            verbleibend = leseSicherungsDateien(realDir, { aktiveDbPfad: geschuetzterDbPfad }).length;
+            continue;
+          }
+          throw err;
+        }
+        try {
+          fs.unlinkSync(ziel.targetPath);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+            verbleibend = leseSicherungsDateien(realDir, { aktiveDbPfad: geschuetzterDbPfad }).length;
+            continue;
+          }
+          throw err;
+        }
+        geloescht.push(kandidat.name);
+        freigegebenBytes += ziel.lstat.size;
+        verbleibend -= 1;
+      }
+    } catch (err) {
+      hatFehler = true;
+      fehler = err;
+    } finally {
+      verbleibend = leseSicherungsDateien(realDir, { aktiveDbPfad: geschuetzterDbPfad }).length;
+      if (optionen?.conn && geloescht.length > 0) {
+        protokolliere(optionen.conn, {
+          benutzer_kennung: optionen.benutzer_kennung ?? "system",
+          tabelle: "backup",
+          datensatz_id: "bereinigung",
+          aktion: "sicherungen_bereinigt",
+          alt: {
+            anzahl: geloescht.length,
+            dateien: geloescht,
+            freigegebenBytes,
+          },
+          neu: {
+            verbleibend,
+            aufbewahrungTage,
+            mindestBehalten,
+            ...(hatFehler ? { teilfehler: true } : {}),
+          },
+        });
+      }
+    }
+
     return {
-      geloescht: [],
-      verbleibend: 0,
-      freigegebenBytes: 0,
+      geloescht,
+      verbleibend,
+      freigegebenBytes,
       aufbewahrungTage,
       mindestBehalten,
     };
-  }
-
-  const alle = leseSicherungsDateien(realDir);
-  const bewertung = bewerteSicherungsAufbewahrung(alle, {
-    aufbewahrungTage,
-    mindestBehalten,
-    jetzt: jetztDate,
-  });
-
-  // Älteste abgelaufene zuerst entfernen; niemals unter mindestBehalten fallen
-  const kandidaten = bewertung.eintraege.filter((e) => e.abgelaufen && !e.geschuetzt && e.loeschbar).reverse();
-  const geloescht: string[] = [];
-  let freigegebenBytes = 0;
-  let verbleibend = alle.length;
-
-  for (const kandidat of kandidaten) {
-    if (verbleibend <= mindestBehalten) break;
-    const { targetPath, lstat } = pruefeSichereZieldatei(realDir, kandidat.name);
-    fs.unlinkSync(targetPath);
-    geloescht.push(kandidat.name);
-    freigegebenBytes += lstat.size;
-    verbleibend -= 1;
-  }
-
-  if (optionen?.conn && geloescht.length > 0) {
-    withImmediateTransaction(optionen.conn.sqlite, () => {
-      protokolliere(optionen.conn!, {
-        benutzer_kennung: optionen.benutzer_kennung ?? "system",
-        tabelle: "backup",
-        datensatz_id: "bereinigung",
-        aktion: "sicherungen_bereinigt",
-        alt: {
-          anzahl: geloescht.length,
-          dateien: geloescht,
-          freigegebenBytes,
-        },
-        neu: {
-          verbleibend,
-          aufbewahrungTage,
-          mindestBehalten,
-        },
-      });
-    });
-  }
-
-  return {
-    geloescht,
-    verbleibend,
-    freigegebenBytes,
-    aufbewahrungTage,
-    mindestBehalten,
   };
-}
 
-function formatiereZeitpunktBerlin(date: Date): string {
-  try {
-    return `${new Intl.DateTimeFormat("de-DE", {
-      timeZone: "Europe/Berlin",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(date)} Uhr`;
-  } catch {
-    return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-  }
+  const ergebnis = optionen?.conn ? withImmediateTransaction(optionen.conn.sqlite, ausfuehren) : ausfuehren();
+  if (hatFehler) throw fehler;
+  return ergebnis;
 }
 
 function leseZaehler(sqlite: FachwerkConnection["sqlite"], sql: string, ...params: unknown[]): number {
@@ -764,7 +863,7 @@ export function erstelleD1D2Statusbericht(
     optionen?.sicherungen !== undefined
       ? optionen.sicherungen
       : optionen?.backupDir
-        ? leseSicherungsDateien(optionen.backupDir)
+        ? leseSicherungsDateien(optionen.backupDir, { conn, aktiveDbPfad: optionen.aktiveDbPfad })
         : [];
   const bewertung = bewerteSicherungsAufbewahrung(sicherungenListe, {
     aufbewahrungTage,

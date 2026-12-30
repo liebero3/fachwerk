@@ -6,10 +6,10 @@ import type {
   BewerteteSicherung,
   D1D2Statusbericht,
   SicherungsAufbewahrungBewertung,
-  SicherungsDateiInfo,
 } from "@fachwerk/fach";
 import type { Statusmeldung } from "@/components/ui";
 import { Auswahl, AuswahlFeld, FARBE, type Farbe, KleineMeldung, Knopf, Marke, TextFeld } from "@/components/ui-formular";
+import { formatiereGroesse, formatiereZeitpunktBerlin } from "@/lib/anzeige";
 import { KEINE_VERBINDUNG, sendeJson } from "@/lib/api-client";
 import { anmeldeFehler, authClient } from "@/lib/auth-client";
 import { useAktion, useFormular } from "@/lib/formular";
@@ -67,31 +67,10 @@ const KONTO_FELD = "mt-1 w-full rounded border border-slate-300 bg-white px-2.5 
 const rollenName = (role: string) => (role === "sekretariat" ? "Sekretariat" : "Schulleitung");
 const MELDUNG = "mt-3 rounded border px-3 py-2 text-xs";
 
-function formatiereGroesse(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1).replace(".", ",")} MiB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
-  return `${bytes} B`;
-}
-
 function formatiereAlter(tage: number): string {
   if (tage <= 0) return "Heute";
   if (tage === 1) return "1 Tag";
   return `${tage} Tage`;
-}
-
-function formatiereZeit(iso: string): string {
-  try {
-    return new Intl.DateTimeFormat("de-DE", {
-      timeZone: "Europe/Berlin",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(new Date(iso));
-  } catch {
-    return iso.slice(0, 16).replace("T", " ");
-  }
 }
 
 function herkunftFarbe(kategorie: BewerteteSicherung["kategorie"]): Farbe {
@@ -101,7 +80,6 @@ function herkunftFarbe(kategorie: BewerteteSicherung["kategorie"]): Farbe {
 }
 
 export function SystemPanel({
-  initialBackups,
   initialAufbewahrung = null,
   initialDatenschutz = null,
   twoFactorEnabled: initialTwoFactor,
@@ -111,7 +89,6 @@ export function SystemPanel({
   initialKonten = [],
   currentUserId = "",
 }: {
-  initialBackups: SicherungsDateiInfo[];
   initialAufbewahrung?: SicherungsAufbewahrungBewertung | null;
   initialDatenschutz?: D1D2Statusbericht | null;
   twoFactorEnabled: boolean;
@@ -121,9 +98,7 @@ export function SystemPanel({
   initialKonten?: BenutzerKontoItem[];
   currentUserId?: string;
 }) {
-  const [backups, setBackups] = useState<SicherungsDateiInfo[]>(initialBackups);
   const [aufbewahrung, setAufbewahrung] = useState<SicherungsAufbewahrungBewertung | null>(initialAufbewahrung);
-  const [aufbewahrungTage, setAufbewahrungTage] = useState<number>(initialAufbewahrung?.aufbewahrungTage ?? 30);
   const [datenschutz, setDatenschutz] = useState<D1D2Statusbericht | null>(initialDatenschutz);
   const [einstellungen, setEinstellungen] = useState(initialEinstellungen);
   const [konten, setKonten] = useState<BenutzerKontoItem[]>(initialKonten);
@@ -134,6 +109,7 @@ export function SystemPanel({
   const schalter = useAktion();
   const konto = useAktion();
   const busy = sicherung.busy || schalter.busy || konto.busy;
+  const aktiveAufbewahrungTage = aufbewahrung?.aufbewahrungTage ?? 30;
 
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(initialTwoFactor);
   const [password, setPassword] = useState("");
@@ -142,27 +118,28 @@ export function SystemPanel({
   const [verifyCode, setVerifyCode] = useState("");
   const [totpMsg, setTotpMsg] = useState<Statusmeldung | null>(null);
 
-  async function aktualisiereDatenschutzStand(tage = aufbewahrungTage) {
+  async function aktualisiereDatenschutzStand(tage = aktiveAufbewahrungTage) {
     const r = await sendeJson<{ bericht?: D1D2Statusbericht }>(
       `/api/datenschutz?aufbewahrungTage=${encodeURIComponent(String(tage))}`,
       undefined,
       { method: "GET", fallback: "Datenschutz-Statusbericht konnte nicht aktualisiert werden." },
     );
-    if (r.ok && r.data.bericht) setDatenschutz(r.data.bericht);
+    if (!r.ok) throw new Error(r.error);
+    if (!r.data.bericht) throw new Error("Datenschutz-Statusbericht fehlt in der Serverantwort.");
+    setDatenschutz(r.data.bericht);
   }
 
-  async function ladeSicherungsStand(tage = aufbewahrungTage) {
+  async function ladeSicherungsStand(tage = aktiveAufbewahrungTage) {
     const r = await sendeJson<{
-      backups?: SicherungsDateiInfo[];
       aufbewahrung?: SicherungsAufbewahrungBewertung;
     }>(`/api/backup?aufbewahrungTage=${encodeURIComponent(String(tage))}`, undefined, {
       method: "GET",
       fallback: "Sicherungsliste konnte nicht aktualisiert werden.",
     });
     if (!r.ok) throw new Error(r.error);
-    if (r.data.backups) setBackups(r.data.backups);
-    if (r.data.aufbewahrung) setAufbewahrung(r.data.aufbewahrung);
-    await aktualisiereDatenschutzStand(tage);
+    if (!r.data.aufbewahrung) throw new Error("Sicherungsbewertung fehlt in der Serverantwort.");
+    setAufbewahrung(r.data.aufbewahrung);
+    await aktualisiereDatenschutzStand(r.data.aufbewahrung.aufbewahrungTage);
   }
 
   function handleCreateBackup() {
@@ -170,18 +147,21 @@ export function SystemPanel({
       fallback: "Sicherung fehlgeschlagen.",
       erfolg: ({ name, sizeBytes = 0 }) =>
         `Sicherungspunkt „${name}“ erstellt (${formatiereGroesse(sizeBytes)}, geprüft).`,
-      danach: () => ladeSicherungsStand(aufbewahrungTage),
+      danach: () => ladeSicherungsStand(aktiveAufbewahrungTage),
     });
   }
 
   async function handleFristWechsel(neueTage: number) {
-    setAufbewahrungTage(neueTage);
+    if (!Number.isFinite(neueTage)) return;
     sicherung.setBusy(true);
     sicherung.setMsg(null);
     try {
       await ladeSicherungsStand(neueTage);
-    } catch {
-      sicherung.setMsg({ type: "err", text: "Aufbewahrungsbewertung konnte nicht aktualisiert werden." });
+    } catch (err) {
+      sicherung.setMsg({
+        type: "err",
+        text: err instanceof Error ? err.message : "Aufbewahrungsbewertung konnte nicht aktualisiert werden.",
+      });
     } finally {
       sicherung.setBusy(false);
     }
@@ -203,16 +183,17 @@ export function SystemPanel({
         method: "DELETE",
         fallback: "Sicherungspunkt konnte nicht entfernt werden.",
         erfolg: (res) => `Sicherungspunkt „${eintrag.name}“ entfernt (${res.verbleibend} verbleibend).`,
-        danach: () => ladeSicherungsStand(aufbewahrungTage),
+        danach: () => ladeSicherungsStand(aktiveAufbewahrungTage),
       },
     );
   }
 
   function handleBereinigeAbgelaufene() {
     if (!aufbewahrung || aufbewahrung.abgelaufenAnzahl === 0) return;
+    const fristTage = aufbewahrung.aufbewahrungTage;
     if (
       !window.confirm(
-        `${aufbewahrung.abgelaufenAnzahl} abgelaufene Sicherung(en) älter als ${aufbewahrungTage} Tage endgültig entfernen? ` +
+        `${aufbewahrung.abgelaufenAnzahl} abgelaufene Sicherung(en) älter als ${fristTage} Tage endgültig entfernen? ` +
           `Die ${aufbewahrung.mindestBehalten} neuesten Sicherungen bleiben geschützt.`,
       )
     ) {
@@ -220,7 +201,7 @@ export function SystemPanel({
     }
     return sicherung.sende<{ geloescht: string[]; verbleibend: number }>(
       "/api/backup",
-      { modus: "abgelaufene", aufbewahrungTage },
+      { modus: "abgelaufene", aufbewahrungTage: fristTage },
       {
         method: "DELETE",
         fallback: "Abgelaufene Sicherungen konnten nicht bereinigt werden.",
@@ -228,7 +209,7 @@ export function SystemPanel({
           res.geloescht.length > 0
             ? `${res.geloescht.length} abgelaufene Sicherung(en) bereinigt (${res.verbleibend} verbleibend).`
             : "Keine abgelaufenen Sicherungen zum Bereinigen vorhanden.",
-        danach: () => ladeSicherungsStand(aufbewahrungTage),
+        danach: () => ladeSicherungsStand(fristTage),
       },
     );
   }
@@ -276,7 +257,7 @@ export function SystemPanel({
       erfolg: next ? an : aus,
       danach: async () => {
         setEinstellungen((alt) => ({ ...alt, [feld]: next }));
-        await aktualisiereDatenschutzStand(aufbewahrungTage);
+        await aktualisiereDatenschutzStand(aktiveAufbewahrungTage);
       },
     });
   }
@@ -289,7 +270,7 @@ export function SystemPanel({
       danach: async (json) => {
         setKonten((prev) => [...prev, json.konto]);
         neu.setze(NEUES_KONTO);
-        await aktualisiereDatenschutzStand(aufbewahrungTage);
+        await aktualisiereDatenschutzStand(aktiveAufbewahrungTage);
       },
     });
   }
@@ -316,7 +297,7 @@ export function SystemPanel({
       erfolg: `Benutzerkonto „${email}“ entfernt.`,
       danach: async () => {
         setKonten((prev) => prev.filter((x) => x.id !== id));
-        await aktualisiereDatenschutzStand(aufbewahrungTage);
+        await aktualisiereDatenschutzStand(aktiveAufbewahrungTage);
       },
     });
   }
@@ -334,9 +315,9 @@ export function SystemPanel({
     : 0;
   const schutzGesamtAnzahl = datenschutz ? datenschutz.technische_schutzmassnahmen.length : 0;
   const druckHref =
-    aufbewahrungTage === 30
+    aktiveAufbewahrungTage === 30
       ? "/system/datenschutz-druck"
-      : `/system/datenschutz-druck?aufbewahrungTage=${aufbewahrungTage}`;
+      : `/system/datenschutz-druck?aufbewahrungTage=${aktiveAufbewahrungTage}`;
 
   return (
     <div className="grid gap-6 md:grid-cols-2">
@@ -415,8 +396,20 @@ export function SystemPanel({
           <div>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <h2 className="text-base font-semibold text-slate-900">Datenschutz &amp; Mitbestimmung (D1 / D2)</h2>
-              <Marke farbe={datenschutz.schul_rahmen.uebungsdaten_aktiv ? "gelb" : "gruen"}>
-                {datenschutz.schul_rahmen.uebungsdaten_aktiv ? "Übungsdaten" : "Produktivbetrieb"}
+              <Marke
+                farbe={
+                  !datenschutz.schul_rahmen.eingerichtet
+                    ? "grau"
+                    : datenschutz.schul_rahmen.uebungsdaten_aktiv
+                      ? "gelb"
+                      : "gruen"
+                }
+              >
+                {!datenschutz.schul_rahmen.eingerichtet
+                  ? "Noch nicht eingerichtet"
+                  : datenschutz.schul_rahmen.uebungsdaten_aktiv
+                    ? "Übungsdaten"
+                    : "Produktivbetrieb"}
               </Marke>
             </div>
             <p className="mt-1 text-xs text-slate-600">
@@ -504,10 +497,10 @@ export function SystemPanel({
                 {aufbewahrung
                   ? `${aufbewahrung.gesamtAnzahl} lokale Sicherung(en), ${formatiereGroesse(aufbewahrung.gesamtBytes)} gesamt` +
                     (aufbewahrung.aeltesteSicherung
-                      ? ` · älteste vom ${formatiereZeit(aufbewahrung.aeltesteSicherung)}`
+                      ? ` · älteste vom ${formatiereZeitpunktBerlin(aufbewahrung.aeltesteSicherung)}`
                       : "") +
                     ` · die ${aufbewahrung.mindestBehalten} neuesten bleiben immer geschützt.`
-                  : `${backups.length} Sicherung(en)`}
+                  : "Keine Aufbewahrungsbewertung geladen."}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -517,7 +510,7 @@ export function SystemPanel({
                   aria-label="Aufbewahrungsfrist für lokale Sicherungen"
                   disabled={busy}
                   optionen={FRIST_OPTIONEN}
-                  value={String(aufbewahrungTage)}
+                  value={String(aktiveAufbewahrungTage)}
                   onChange={(e) => void handleFristWechsel(Number.parseInt(e.target.value, 10))}
                   className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900"
                 />
@@ -554,13 +547,14 @@ export function SystemPanel({
                     {b.geschuetzt ? (
                       <Marke farbe="gruen">Geschützt (neueste {aufbewahrung?.mindestBehalten ?? 3})</Marke>
                     ) : b.abgelaufen ? (
-                      <Marke farbe="gelb">Abgelaufen (&gt; {aufbewahrungTage} Tage)</Marke>
+                      <Marke farbe="gelb">Abgelaufen (&gt; {aktiveAufbewahrungTage} Tage)</Marke>
                     ) : (
                       <Marke farbe="grau">Im Fristrahmen</Marke>
                     )}
                   </div>
                   <div className="text-[11px] text-slate-500">
-                    {formatiereGroesse(b.sizeBytes)} · {formatiereZeit(b.modifiedAt)} · Alter: {formatiereAlter(b.alterTage)}
+                    {formatiereGroesse(b.sizeBytes)} · {formatiereZeitpunktBerlin(b.modifiedAt)} · Alter:{" "}
+                    {formatiereAlter(b.alterTage)}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

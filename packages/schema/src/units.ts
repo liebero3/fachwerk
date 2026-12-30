@@ -42,3 +42,36 @@ export function hasSqliteMagicBytes(bytes: Uint8Array): boolean {
 export function hasZipMagicBytes(bytes: Uint8Array): boolean {
   return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
 }
+
+/** Formatiert Byte-Größen lesbar in B, KiB oder MiB (deutsches Dezimalkomma). */
+export function formatiereGroesse(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1).replace(".", ",")} MiB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
+  return `${bytes} B`;
+}
+
+/** Formatiert einen Zeitpunkt (Date oder ISO-String) in Europe/Berlin; bei leerem Wert `leer` (Standard „–“). */
+export function formatiereZeitpunktBerlin(
+  wert: Date | string | null | undefined,
+  optionen?: { mitUhr?: boolean; leer?: string },
+): string {
+  const leer = optionen?.leer ?? "–";
+  if (wert === null || wert === undefined || wert === "") return leer;
+  const date = wert instanceof Date ? wert : new Date(wert);
+  if (Number.isNaN(date.getTime())) {
+    return typeof wert === "string" ? wert.slice(0, 16).replace("T", " ") : leer;
+  }
+  const suffix = optionen?.mitUhr === false ? "" : " Uhr";
+  try {
+    return `${new Intl.DateTimeFormat("de-DE", {
+      timeZone: "Europe/Berlin",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date)}${suffix}`;
+  } catch {
+    return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  }
+}

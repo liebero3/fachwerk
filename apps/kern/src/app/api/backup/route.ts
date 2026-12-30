@@ -5,10 +5,10 @@ import { createVerifiedBackup } from "@fachwerk/schema";
 import {
   bereinigeAbgelaufeneSicherungen,
   bewerteSicherungsAufbewahrung,
-  Fachfehler,
   loescheSicherungSicher,
   MAX_AUFBEWAHRUNG_TAGE,
   MIN_AUFBEWAHRUNG_TAGE,
+  parseAufbewahrungTageQuery,
   STANDARD_AUFBEWAHRUNG_TAGE,
 } from "@fachwerk/fach";
 import { ersteMeldung, leseRoute, pruefeSchreibzugriff, schreibRoute } from "@/lib/api-route";
@@ -38,27 +38,6 @@ const deleteBackupSchema = z.discriminatedUnion("modus", [
     })
     .strict(),
 ]);
-
-function parseAufbewahrungTageQuery(query: URLSearchParams): number | undefined {
-  const raw = query.get("aufbewahrungTage");
-  if (raw === null || raw === "") return undefined;
-  if (!/^\d+$/.test(raw)) {
-    throw new Fachfehler(
-      `Parameter aufbewahrungTage muss eine ganze Zahl zwischen ${MIN_AUFBEWAHRUNG_TAGE} und ${MAX_AUFBEWAHRUNG_TAGE} sein.`,
-      400,
-      "UNGUELTIGE_AUFBEWAHRUNGSFRIST",
-    );
-  }
-  const n = Number.parseInt(raw, 10);
-  if (n < MIN_AUFBEWAHRUNG_TAGE || n > MAX_AUFBEWAHRUNG_TAGE) {
-    throw new Fachfehler(
-      `Aufbewahrungsfrist muss zwischen ${MIN_AUFBEWAHRUNG_TAGE} und ${MAX_AUFBEWAHRUNG_TAGE} Tagen liegen.`,
-      400,
-      "UNGUELTIGE_AUFBEWAHRUNGSFRIST",
-    );
-  }
-  return n;
-}
 
 export const GET = leseRoute(
   { fehler: "Sicherungen konnten nicht geladen werden.", antwort: NICHT_SPEICHERN },

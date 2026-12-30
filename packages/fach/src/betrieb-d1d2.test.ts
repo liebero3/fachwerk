@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   aenderungsprotokoll,
   openFachwerkDb,
   person,
   portal_kopplungscode,
+  portal_verbindung,
   rueckmeldung,
   svws_berichtigung,
   user,
@@ -22,6 +23,7 @@ import {
   klassifiziereSicherungsHerkunft,
   leseSicherungsDateien,
   loescheSicherungSicher,
+  parseAufbewahrungTageQuery,
   type SicherungsDateiInfo,
 } from "./index.ts";
 
@@ -39,13 +41,16 @@ function schreibeBackupDatei(dir: string, name: string, alterTage: number, jetzt
   return fullPath;
 }
 
-function erwarteFachfehler(fn: () => unknown, erwarteterStatus: number) {
+function erwarteFachfehler(fn: () => unknown, erwarteterStatus: number, erwarteterCode?: string) {
   try {
     fn();
     expect.fail(`Erwarteter Fachfehler mit Status ${erwarteterStatus} wurde nicht geworfen.`);
   } catch (err) {
     expect(err).toBeInstanceOf(Fachfehler);
     expect((err as Fachfehler).status).toBe(erwarteterStatus);
+    if (erwarteterCode) {
+      expect((err as Fachfehler).code).toBe(erwarteterCode);
+    }
   }
 }
 
@@ -65,6 +70,10 @@ describe("@fachwerk/fach – H2-Betrieb, Sicherungs-Aufbewahrung & D1/D2-Datensc
     });
     expect(klassifiziereSicherungsHerkunft("vor-uv-fassung-2026-12-01.sqlite")).toMatchObject({
       herkunft: "vor_uv_fassung",
+      kategorie: "automatisch",
+    });
+    expect(klassifiziereSicherungsHerkunft("vor-uebergang-planung-2026-12-01.sqlite")).toMatchObject({
+      herkunft: "vor_uebergang_planung",
       kategorie: "automatisch",
     });
     expect(klassifiziereSicherungsHerkunft("vor-gvp-fassung-2026-12-01.sqlite")).toMatchObject({
@@ -280,6 +289,179 @@ describe("@fachwerk/fach – H2-Betrieb, Sicherungs-Aufbewahrung & D1/D2-Datensc
       erwarteFachfehler(() => loescheSicherungSicher(backupDir, "sicherung-3.sqlite", { jetzt }), 409);
     } finally {
       fs.rmSync(rootTmp, { recursive: true, force: true });
+    }
+  });
+
+  it("parst den Query-Parameter aufbewahrungTage streng im Bereich 7–365", () => {
+    expect(parseAufbewahrungTageQuery(new URLSearchParams(""))).toBeUndefined();
+    expect(parseAufbewahrungTageQuery(new URLSearchParams("aufbewahrungTage="))).toBeUndefined();
+    expect(parseAufbewahrungTageQuery(new URLSearchParams("aufbewahrungTage=7"))).toBe(7);
+    expect(parseAufbewahrungTageQuery(new URLSearchParams("aufbewahrungTage=365"))).toBe(365);
+    expect(parseAufbewahrungTageQuery("90")).toBe(90);
+    for (const schlecht of ["6", "366", "0", "-10", "14.5", "abc"]) {
+      erwarteFachfehler(
+        () => parseAufbewahrungTageQuery(new URLSearchParams(`aufbewahrungTage=${schlecht}`)),
+        400,
+        "UNGUELTIGE_AUFBEWAHRUNGSFRIST",
+      );
+    }
+  });
+
+  it("bewahrt bei Teilfehler nach erstem unlink das Änderungsprotokoll und behandelt ENOENT sauber", () => {
+    const tmpDir = erstelleTempBackupOrdner();
+    const conn = openFachwerkDb(":memory:");
+    const jetzt = new Date("2026-12-29T12:00:00.000Z");
+    const jetztMs = jetzt.getTime();
+    try {
+      // Fall 1: Teilfehler beim 2. Kandidaten -> 1. Löschung bleibt im Änderungsprotokoll committed!
+      schreibeBackupDatei(tmpDir, "sicherung-neu-1.sqlite", 1, jetztMs, "a".repeat(100));
+      schreibeBackupDatei(tmpDir, "sicherung-neu-2.sqlite", 2, jetztMs, "b".repeat(100));
+      schreibeBackupDatei(tmpDir, "sicherung-neu-3.sqlite", 3, jetztMs, "c".repeat(100));
+      const alt5Path = schreibeBackupDatei(tmpDir, "vor-gvp-fassung-alt-5.sqlite", 45, jetztMs, "d".repeat(250));
+      const alt6Path = schreibeBackupDatei(tmpDir, "vor-portal-sync-alt-6.sqlite", 60, jetztMs, "e".repeat(350));
+
+      const realUnlink = fs.unlinkSync.bind(fs);
+      const teilfehlerSpy = vi.spyOn(fs, "unlinkSync").mockImplementation((p) => {
+        if (String(p) === alt5Path) {
+          throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+        }
+        return realUnlink(p);
+      });
+      try {
+        expect(() =>
+          bereinigeAbgelaufeneSicherungen(tmpDir, {
+            aufbewahrungTage: 30,
+            conn,
+            benutzer_kennung: "sl@schule.test",
+            jetzt,
+          }),
+        ).toThrow("EACCES");
+      } finally {
+        teilfehlerSpy.mockRestore();
+      }
+
+      expect(fs.existsSync(alt6Path)).toBe(false);
+      expect(fs.existsSync(alt5Path)).toBe(true);
+      const logsNachTeilfehler = conn.db.select().from(aenderungsprotokoll).all();
+      expect(logsNachTeilfehler).toHaveLength(1);
+      expect(logsNachTeilfehler[0]).toMatchObject({
+        tabelle: "backup",
+        datensatz_id: "bereinigung",
+        aktion: "sicherungen_bereinigt",
+      });
+      expect(JSON.parse(logsNachTeilfehler[0]!.alt_wert_json!)).toEqual({
+        anzahl: 1,
+        dateien: ["vor-portal-sync-alt-6.sqlite"],
+        freigegebenBytes: 350,
+      });
+      expect(JSON.parse(logsNachTeilfehler[0]!.neu_wert_json!)).toMatchObject({
+        verbleibend: 4,
+        aufbewahrungTage: 30,
+        mindestBehalten: 3,
+        teilfehler: true,
+      });
+
+      // Fall 2: ENOENT beim unlink in loescheSicherungSicher -> Fachfehler 404 ohne Protokolleintrag
+      const enoentEinzelPath = schreibeBackupDatei(tmpDir, "vor-variante-enoent.sqlite", 50, jetztMs, "f".repeat(120));
+      const enoentEinzelSpy = vi.spyOn(fs, "unlinkSync").mockImplementation((p) => {
+        if (String(p) === enoentEinzelPath) {
+          realUnlink(p);
+          throw Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" });
+        }
+        return realUnlink(p);
+      });
+      try {
+        erwarteFachfehler(
+          () =>
+            loescheSicherungSicher(tmpDir, "vor-variante-enoent.sqlite", {
+              conn,
+              benutzer_kennung: "sl@schule.test",
+              jetzt,
+            }),
+          404,
+          "SICHERUNG_NICHT_GEFUNDEN",
+        );
+      } finally {
+        enoentEinzelSpy.mockRestore();
+      }
+      expect(conn.db.select().from(aenderungsprotokoll).all()).toHaveLength(1);
+
+      // Fall 3: ENOENT beim 1. Kandidaten in bereinigeAbgelaufeneSicherungen -> überspringen, Rest frisch zählen & 2. löschen
+      const alt7Path = schreibeBackupDatei(tmpDir, "vor-import-alt-7.sqlite", 70, jetztMs, "g".repeat(180));
+      const enoentBatchSpy = vi.spyOn(fs, "unlinkSync").mockImplementation((p) => {
+        if (String(p) === alt7Path) {
+          realUnlink(p);
+          throw Object.assign(new Error("ENOENT: already gone"), { code: "ENOENT" });
+        }
+        return realUnlink(p);
+      });
+      let batchRes;
+      try {
+        batchRes = bereinigeAbgelaufeneSicherungen(tmpDir, {
+          aufbewahrungTage: 30,
+          conn,
+          benutzer_kennung: "sl@schule.test",
+          jetzt,
+        });
+      } finally {
+        enoentBatchSpy.mockRestore();
+      }
+      expect(batchRes).toMatchObject({
+        geloescht: ["vor-gvp-fassung-alt-5.sqlite"],
+        verbleibend: 3,
+        freigegebenBytes: 250,
+      });
+      expect(conn.db.select().from(aenderungsprotokoll).all()).toHaveLength(2);
+    } finally {
+      conn.sqlite.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("schützt die aktive SQLite-Datenbankdatei bei gemeinsamem DB- und Backup-Ordner", () => {
+    const gemeinsamerOrdner = erstelleTempBackupOrdner();
+    const aktiveDbPath = path.join(gemeinsamerOrdner, "fachwerk.sqlite");
+    const conn = openFachwerkDb(aktiveDbPath);
+    const jetzt = new Date("2026-12-29T12:00:00.000Z");
+    const jetztMs = jetzt.getTime();
+    try {
+      // Aktive DB bewusst auf 120 Tage zurückdatieren, damit sie ohne Schutz als abgelaufen erscheinen würde
+      const altMtime = new Date(jetztMs - 120 * 86_400_000);
+      fs.utimesSync(aktiveDbPath, altMtime, altMtime);
+
+      schreibeBackupDatei(gemeinsamerOrdner, "sicherung-neu-1.sqlite", 1, jetztMs, "a".repeat(100));
+      schreibeBackupDatei(gemeinsamerOrdner, "sicherung-neu-2.sqlite", 2, jetztMs, "b".repeat(100));
+      schreibeBackupDatei(gemeinsamerOrdner, "sicherung-neu-3.sqlite", 3, jetztMs, "c".repeat(100));
+      schreibeBackupDatei(gemeinsamerOrdner, "vor-import-alt-4.sqlite", 60, jetztMs, "d".repeat(200));
+
+      // Auflistung schließt die aktive DB aus
+      expect(leseSicherungsDateien(gemeinsamerOrdner, { conn }).map((d) => d.name)).toEqual([
+        "sicherung-neu-1.sqlite",
+        "sicherung-neu-2.sqlite",
+        "sicherung-neu-3.sqlite",
+        "vor-import-alt-4.sqlite",
+      ]);
+
+      // Gezieltes Löschen der aktiven DB wird mit 409 abgewiesen
+      erwarteFachfehler(
+        () => loescheSicherungSicher(gemeinsamerOrdner, "fachwerk.sqlite", { conn, jetzt }),
+        409,
+        "AKTIVE_DATENBANK_GESCHUETZT",
+      );
+      expect(fs.existsSync(aktiveDbPath)).toBe(true);
+
+      // Sammelbereinigung entfernt nur das abgelaufene Backup und lässt die aktive DB unangetastet
+      const res = bereinigeAbgelaufeneSicherungen(gemeinsamerOrdner, { conn, jetzt });
+      expect(res.geloescht).toEqual(["vor-import-alt-4.sqlite"]);
+      expect(res.verbleibend).toBe(3);
+      expect(fs.existsSync(aktiveDbPath)).toBe(true);
+
+      // Statusbericht zählt ebenfalls nur die 3 Sicherungen, nicht die aktive DB
+      const bericht = erstelleD1D2Statusbericht(conn, { backupDir: gemeinsamerOrdner, jetzt });
+      expect(bericht.speicherbegrenzung.sicherungen_anzahl).toBe(3);
+    } finally {
+      conn.sqlite.close();
+      fs.rmSync(gemeinsamerOrdner, { recursive: true, force: true });
     }
   });
 
@@ -505,6 +687,91 @@ describe("@fachwerk/fach – H2-Betrieb, Sicherungs-Aufbewahrung & D1/D2-Datensc
     } finally {
       conn.sqlite.close();
       fs.rmSync(tmpBackup, { recursive: true, force: true });
+    }
+  });
+
+  it("meldet bei leerer schule_einstellung eingerichtet=false und deckt 2FA-Testmodus, Portal-Kopplung sowie Klartext-Fund im Protokoll ab", () => {
+    const conn = openFachwerkDb(":memory:");
+    const jetzt = new Date("2026-12-29T12:00:00.000Z");
+    try {
+      // 1) Leere schule_einstellung + twoFactorRequired=false
+      const leerBericht = erstelleD1D2Statusbericht(conn, { twoFactorRequired: false, jetzt });
+      expect(leerBericht.schul_rahmen).toMatchObject({
+        eingerichtet: false,
+        uebungsdaten_aktiv: false,
+        schulform: "nicht gesetzt",
+      });
+      expect(leerBericht.technische_schutzmassnahmen.find((m) => m.id === "totp_2fa")).toMatchObject({
+        status: "hinweis",
+        statusLabel: "Testmodus (deaktiviert)",
+      });
+      expect(leerBericht.technische_schutzmassnahmen.find((m) => m.id === "sicherungs_aufbewahrung")).toMatchObject({
+        status: "hinweis",
+        statusLabel: "Keine lokale Sicherung",
+      });
+
+      // 2) Portal-Kopplung konfiguriert=true + Negativtest für protokoll_klartextausschluss ("text_inhalt" & "ziel")
+      conn.db
+        .insert(portal_verbindung)
+        .values({
+          id: 1,
+          kern_sign_jwk_json: '{"kty":"EC"}',
+          kern_enc_jwk_json: '{"kty":"EC"}',
+          portal_sign_pub_jwk_json: '{"kty":"EC"}',
+          portal_enc_pub_jwk_json: '{"kty":"EC"}',
+          kanal_id: "kanal-test-1",
+          aktualisiert_am: jetzt.toISOString(),
+        })
+        .run();
+
+      conn.db
+        .insert(aenderungsprotokoll)
+        .values([
+          {
+            log_id: "LOG_KLARTEXT_WUNSCH",
+            zeitpunkt: jetzt.toISOString(),
+            benutzer_kennung: "test",
+            tabelle: "wunsch",
+            datensatz_id: "W_1",
+            aktion: "insert",
+            alt_wert_json: null,
+            neu_wert_json: JSON.stringify({ text_inhalt: "GEHEIMER_WUNSCH_IM_PROTOKOLL" }),
+          },
+          {
+            log_id: "LOG_KLARTEXT_VEREINBARUNG",
+            zeitpunkt: jetzt.toISOString(),
+            benutzer_kennung: "test",
+            tabelle: "vereinbarung",
+            datensatz_id: "V_1",
+            aktion: "update",
+            alt_wert_json: JSON.stringify({ ziel: "GEHEIMES_ZIEL_IM_PROTOKOLL" }),
+            neu_wert_json: null,
+          },
+        ])
+        .run();
+
+      const pruefBericht = erstelleD1D2Statusbericht(conn, { twoFactorRequired: false, jetzt });
+      expect(pruefBericht.d2_selbstauskunft_vereinbarungen.portal_kopplung.konfiguriert).toBe(true);
+      expect(pruefBericht.technische_schutzmassnahmen.find((m) => m.id === "portal_jwe_jws")).toMatchObject({
+        status: "aktiv",
+        statusLabel: "Aktiv (JWE+JWS konfiguriert)",
+      });
+      expect(
+        pruefBericht.technische_schutzmassnahmen.find((m) => m.id === "protokoll_klartextausschluss"),
+      ).toMatchObject({
+        status: "inaktiv",
+        statusLabel: "Prüfbedarf",
+      });
+      expect(
+        pruefBericht.technische_schutzmassnahmen.find((m) => m.id === "protokoll_klartextausschluss")?.detail,
+      ).toContain("2 Protokolleinträge");
+
+      // Auch bei Prüfbedarf-Treffer dürfen die Klartext-Werte aus dem Protokoll selbst NICHT im Bericht erscheinen
+      const json = JSON.stringify(pruefBericht);
+      expect(json).not.toContain("GEHEIMER_WUNSCH_IM_PROTOKOLL");
+      expect(json).not.toContain("GEHEIMES_ZIEL_IM_PROTOKOLL");
+    } finally {
+      conn.sqlite.close();
     }
   });
 });

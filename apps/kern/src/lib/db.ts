@@ -21,7 +21,7 @@ export function getKernConnection(): FachwerkConnection {
   return globalThis.__fachwerkConn;
 }
 
-/** Vorhandene reguläre Sicherungsdateien (ohne Symlinks), neueste zuerst. */
+/** Vorhandene reguläre Sicherungsdateien (ohne Symlinks und ohne aktive DB), neueste zuerst. */
 export function listeSicherungen(): SicherungsDateiInfo[] {
-  return leseSicherungsDateien(getBackupDir());
+  return leseSicherungsDateien(getBackupDir(), { aktiveDbPfad: getDbPath() });
 }

@@ -109,7 +109,6 @@ export default async function SystemPage({
       )}
 
       <SystemPanel
-        initialBackups={backups}
         initialAufbewahrung={aufbewahrung}
         initialDatenschutz={datenschutz}
         twoFactorEnabled={twoFactorEnabled}

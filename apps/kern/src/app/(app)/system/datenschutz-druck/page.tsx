@@ -1,39 +1,17 @@
 import Link from "next/link";
 import {
   erstelleD1D2Statusbericht,
-  MAX_AUFBEWAHRUNG_TAGE,
-  MIN_AUFBEWAHRUNG_TAGE,
+  parseAufbewahrungTageQuery,
   STANDARD_AUFBEWAHRUNG_TAGE,
   type TechnischeSchutzmassnahme,
 } from "@fachwerk/fach";
 import { PrintButton } from "@/app/(app)/uv/druck/PrintButton";
 import { Marke, type Farbe } from "@/components/ui-formular";
+import { formatiereGroesse, formatiereZeitpunktBerlin } from "@/lib/anzeige";
 import { getBackupDir, getKernConnection } from "@/lib/db";
 import { isTwoFactorRequired, requireSchulleitung } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
-
-function formatiereGroesse(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1).replace(".", ",")} MiB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
-  return `${bytes} B`;
-}
-
-function formatiereZeitpunktDe(iso: string | null): string {
-  if (!iso) return "–";
-  try {
-    return `${new Intl.DateTimeFormat("de-DE", {
-      timeZone: "Europe/Berlin",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(new Date(iso))} Uhr`;
-  } catch {
-    return iso.slice(0, 16).replace("T", " ");
-  }
-}
 
 function statusFarbe(status: TechnischeSchutzmassnahme["status"]): Farbe {
   if (status === "aktiv") return "gruen";
@@ -42,10 +20,11 @@ function statusFarbe(status: TechnischeSchutzmassnahme["status"]): Farbe {
 }
 
 function parseFristParam(raw: string | undefined): number {
-  if (!raw || !/^\d+$/.test(raw)) return STANDARD_AUFBEWAHRUNG_TAGE;
-  const n = Number.parseInt(raw, 10);
-  if (n < MIN_AUFBEWAHRUNG_TAGE || n > MAX_AUFBEWAHRUNG_TAGE) return STANDARD_AUFBEWAHRUNG_TAGE;
-  return n;
+  try {
+    return parseAufbewahrungTageQuery(raw) ?? STANDARD_AUFBEWAHRUNG_TAGE;
+  } catch {
+    return STANDARD_AUFBEWAHRUNG_TAGE;
+  }
 }
 
 export default async function DatenschutzDruckPage({
@@ -122,7 +101,13 @@ export default async function DatenschutzDruckPage({
                     </span>
                     <span>
                       Betriebsmodus:{" "}
-                      <strong>{bericht.schul_rahmen.uebungsdaten_aktiv ? "Übungsdaten" : "Produktivbetrieb"}</strong>
+                      <strong>
+                        {!bericht.schul_rahmen.eingerichtet
+                          ? "Noch nicht eingerichtet"
+                          : bericht.schul_rahmen.uebungsdaten_aktiv
+                            ? "Übungsdaten"
+                            : "Produktivbetrieb"}
+                      </strong>
                     </span>
                     <span>
                       Schulform: <strong>{bericht.schul_rahmen.schulform}</strong>
@@ -144,7 +129,13 @@ export default async function DatenschutzDruckPage({
                       <div className="font-semibold text-slate-900">Systemrahmen</div>
                       <div>
                         Übungsdaten-Modus:{" "}
-                        <strong>{bericht.schul_rahmen.uebungsdaten_aktiv ? "Ja (aktiv)" : "Nein (Produktivbetrieb)"}</strong>
+                        <strong>
+                          {!bericht.schul_rahmen.eingerichtet
+                            ? "Noch nicht eingerichtet"
+                            : bericht.schul_rahmen.uebungsdaten_aktiv
+                              ? "Ja (aktiv)"
+                              : "Nein (Produktivbetrieb)"}
+                        </strong>
                       </div>
                       <div>
                         Schulform: <strong>{bericht.schul_rahmen.schulform}</strong>
@@ -317,7 +308,7 @@ export default async function DatenschutzDruckPage({
                     <div className="rounded border border-slate-200 p-2.5">
                       <div className="text-slate-600">Älteste Sicherung</div>
                       <div className="mt-0.5 font-semibold text-slate-900">
-                        {formatiereZeitpunktDe(spb.aelteste_sicherung)}
+                        {formatiereZeitpunktBerlin(spb.aelteste_sicherung)}
                       </div>
                     </div>
                     <div className="rounded border border-slate-200 p-2.5">
