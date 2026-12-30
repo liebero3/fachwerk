@@ -10,6 +10,7 @@ import type {
 import { Meldung, Tabelle } from "@/components/ui";
 import { Knopf, TextFeld, umschalter } from "@/components/ui-formular";
 import { useAktion, useFormular } from "@/lib/formular";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 
 interface SzenarioBundle {
   szenario: PrognoseszenarioRec;
@@ -102,13 +103,24 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
   const [selectedId, setSelectedId] = useState(bundles[0]?.szenario.szenario_id ?? NEU);
   const suche = (id: string) => bundles.find((b) => b.szenario.szenario_id === id);
   const f = useFormular(() => formularWerte(suche(selectedId)));
+  const [gespeichertStand, setGespeichertStand] = useState(() => JSON.stringify(formularWerte(suche(selectedId))));
   const { eingangsprognosen, uebergangsannahmen, kurs_max_gk, kurs_max_lk } = f.werte;
   const { busy: saving, msg, setMsg, sende } = useAktion();
 
-  function loadBundle(id: string) {
+  const geaendert = JSON.stringify(f.werte) !== gespeichertStand;
+  useUngespeichert(geaendert);
+
+  function zeige(id: string) {
+    const werte = formularWerte(suche(id));
     setSelectedId(id);
+    f.setze(werte);
+    setGespeichertStand(JSON.stringify(werte));
+  }
+
+  function loadBundle(id: string) {
+    if (!darfVerwerfen(geaendert)) return;
     setMsg(null);
-    f.setze(formularWerte(suche(id)));
+    zeige(id);
   }
 
   function aendereEingang(idx: number, teil: Partial<Eingang>) {
@@ -121,17 +133,26 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    const gespeichert = {
+      ...f.werte,
+      bezeichnung: f.werte.bezeichnung.trim(),
+      beschreibung: f.werte.beschreibung.trim(),
+      eingangsprognosen: f.werte.eingangsprognosen.map((ep) => ({ ...ep, grundlage: ep.grundlage.trim() })),
+      uebergangsannahmen: f.werte.uebergangsannahmen.map((ua) => ({ ...ua, grundlage: ua.grundlage.trim() })),
+    };
     await sende<{ szenario_id?: string }>(
       "/api/szenarien",
       {
         szenario_id: selectedId === NEU ? null : selectedId,
-        ...f.werte,
-        beschreibung: f.werte.beschreibung || null,
+        ...gespeichert,
+        beschreibung: gespeichert.beschreibung || null,
       },
       {
         fallback: "Speichern fehlgeschlagen.",
         erfolg: "Prognoseszenario gespeichert.",
         danach: (data) => {
+          f.setze(gespeichert);
+          setGespeichertStand(JSON.stringify(gespeichert));
           if (data.szenario_id) setSelectedId(data.szenario_id);
           router.refresh();
         },
@@ -145,8 +166,9 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
     await sende("/api/szenarien", { szenario_id: selectedId }, {
       method: "DELETE",
       fallback: "Löschen fehlgeschlagen.",
+      erfolg: `Prognoseszenario „${f.werte.bezeichnung}“ gelöscht.`,
       danach: () => {
-        loadBundle(NEU);
+        zeige(NEU);
         router.refresh();
       },
     });

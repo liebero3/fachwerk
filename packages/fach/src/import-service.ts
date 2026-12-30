@@ -1289,7 +1289,7 @@ export function uebernehmeImportPaketInTransaktion(
     }
   }
 
-  // 9. Stufe 3 Sekretariatsliste „Im SVWS zu berichtigen“ synchronisieren & behobene automatisch abhaken (P2-2, P2-3)
+  // 10. Stufe 3 Sekretariatsliste „Im SVWS zu berichtigen“ synchronisieren & behobene automatisch abhaken (P2-2, P2-3)
   const aktiveSvwsSchluessel = new Set<string>();
   const jetztIso = new Date().toISOString();
   const existingByKey = new Map(

@@ -1,11 +1,11 @@
 import Link from "next/link";
-import { berechneUvWorkspace, hatRueckgaengigeUvAktion, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { redirect } from "next/navigation";
+import { berechneUvWorkspace, hatRueckgaengigeUvAktion, ladePlanAbzugAusDb, lokalesDatumDe } from "@fachwerk/fach";
 import { Kontexthinweis } from "@/components/AppShell";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
 import { UvWorkspaceClient } from "./UvWorkspaceClient";
-import type { AbgleichSicht } from "./Schritt5Abgleich";
 
 export const dynamic = "force-dynamic";
 
@@ -19,13 +19,15 @@ export default async function UvPage({
   const conn = getKernConnection();
   const abzug = ladePlanAbzugAusDb(conn.db);
 
-  // Wenn kein ?plan angegeben ist, bevorzuge den ersten Planungs-Stand (falls vorhanden), sonst Standard
   const planungsPlaene = abzug.planstaende
     .filter((p) => p.art === "Planung")
     .sort((a, b) => a.halbjahr.localeCompare(b.halbjahr));
-  const defaultPlanId = sp.plan ?? planungsPlaene[0]?.plan_id;
+  // Ohne Planangabe führt die Seite zur ersten Planung; erst mit der Adresse zeigt auch die Kopfzeile diesen Planstand
+  if (!sp.plan && planungsPlaene[0]) {
+    redirect(`/uv?${new URLSearchParams({ ...sp, plan: planungsPlaene[0].plan_id })}`);
+  }
 
-  const ctx = loesePlanKontext(abzug, defaultPlanId, sp.variante);
+  const ctx = loesePlanKontext(abzug, sp.plan, sp.variante);
   if (!ctx.planId) {
     return (
       <section className="space-y-4">
@@ -41,8 +43,7 @@ export default async function UvPage({
     );
   }
 
-  const heute = new Date().toISOString().slice(0, 10);
-  const ws = berechneUvWorkspace(abzug, ctx.planId, heute, {
+  const ws = berechneUvWorkspace(abzug, ctx.planId, lokalesDatumDe(), {
     zuteilungenOverride: ctx.zuteilungenOverride,
     varianteBezeichnung: ctx.variante?.bezeichnung ?? null,
     hatRueckgaengig: !ctx.variante && hatRueckgaengigeUvAktion(conn, ctx.planId),
@@ -57,18 +58,6 @@ export default async function UvPage({
     );
   }
 
-  const parsedSchritt = Number.parseInt(sp.schritt ?? "", 10);
-  const initialSchritt =
-    parsedSchritt >= 1 && parsedSchritt <= 6 ? parsedSchritt : sp.lg ? 5 : ws.ist_planung ? 5 : 1;
-  const sichten: AbgleichSicht[] = ["konflikte", "tafel", "kurse", "lehrkraefte"];
-  const initialSicht = sichten.find((s) => s === sp.sicht) ?? "konflikte";
-  const initialFachId =
-    sp.fach && ws.faecher.some((f) => f.fach_id === sp.fach)
-      ? sp.fach
-      : ws.faecher[0]?.fach_id ?? "";
-  const initialLgId =
-    sp.lg && ws.lerngruppen.some((l) => l.lerngruppe_id === sp.lg) ? sp.lg : null;
-
   const alleFaecher = abzug.faecher
     .filter((f) => f.aktiv)
     .sort((a, b) => a.kuerzel.localeCompare(b.kuerzel, "de"))
@@ -78,13 +67,10 @@ export default async function UvPage({
     <section className="space-y-4">
       <Kontexthinweis text={ctx.kontextHinweis} />
       <UvWorkspaceClient
+        key={ctx.varianteId ?? ctx.planId}
         ws={ws}
         alleFaecher={alleFaecher}
         varianteId={ctx.varianteId}
-        initialSchritt={initialSchritt}
-        initialSicht={initialSicht}
-        initialFachId={initialFachId}
-        initialLgId={initialLgId}
         planungsPlaene={planungsPlaene.map(({ plan_id, halbjahr }) => ({ plan_id, halbjahr }))}
       />
     </section>

@@ -166,7 +166,13 @@ export function umschalter(gewaehlt: boolean, mass: string, an = "bg-slate-900 t
 /** Filter-Knöpfe, von denen genau einer gewählt ist. */
 export function FilterChips<T extends string>({ eintraege, aktiv, onWahl, mass = "px-2.5 py-1 font-medium" }: Wahl<T>) {
   return eintraege.map(([id, text]) => (
-    <button key={id} type="button" onClick={() => onWahl(id)} className={umschalter(aktiv === id, mass)}>
+    <button
+      key={id}
+      type="button"
+      aria-pressed={aktiv === id}
+      onClick={() => onWahl(id)}
+      className={umschalter(aktiv === id, mass)}
+    >
       {text}
     </button>
   ));
@@ -257,5 +263,21 @@ export function KleineMeldung({
     <div role={fehler ? "alert" : "status"} className={`${mass} ${farbe}`}>
       {msg.text}
     </div>
+  );
+}
+
+/**
+ * Bezeichnung einer anklickbaren Tabellen- oder Listenzeile als Knopf ohne eigene Handlung: Der Klick steigt zur Zeile
+ * auf, und mit der Tastatur ist sie über den Knopf erreichbar.
+ */
+export function ZeilenKnopf({
+  className = "text-left font-medium hover:underline",
+  children,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button type="button" {...rest} className={className}>
+      {children}
+    </button>
   );
 }

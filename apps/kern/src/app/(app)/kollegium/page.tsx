@@ -1,4 +1,4 @@
-import { berechneKollegiumListe, berechneKollegiumStufe3Daten, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { berechneKollegiumListe, berechneKollegiumStufe3Daten, ladePlanAbzugAusDb, lokalesDatumDe } from "@fachwerk/fach";
 import { KeinPlanstand, KontextHinweis } from "@/components/ui-formular";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
@@ -26,9 +26,8 @@ export default async function KollegiumPage({
     );
   }
 
-  const heute = new Date().toISOString().slice(0, 10);
   const zeilen = berechneKollegiumListe(abzug, ctx.plan.plan_id, ctx.zuteilungenOverride);
-  const stufe3 = berechneKollegiumStufe3Daten(abzug, ctx.plan.plan_id, heute, ctx.zuteilungenOverride)!;
+  const stufe3 = berechneKollegiumStufe3Daten(abzug, ctx.plan.plan_id, lokalesDatumDe(), ctx.zuteilungenOverride)!;
   const wechselCount = zeilen.filter((z) => z.wechsel_im_halbjahr).length;
   const befristetCount = zeilen.filter((z) => z.befristet_bis !== null).length;
 
@@ -42,8 +41,8 @@ export default async function KollegiumPage({
         <p className="mt-1 text-sm text-slate-600">
           Planstand <strong>{ctx.plan.halbjahr}</strong> ({ctx.plan.art})
           {ctx.variante ? ` · Variante „${ctx.variante.bezeichnung}“` : ""} · {zeilen.length} Personen ·{" "}
-          {befristetCount} befristet · {wechselCount} Wechsel im Halbjahr. Klick auf eine Zeile öffnet das
-          Personenblatt in der Schublade.
+          {befristetCount} befristet · {wechselCount} Wechsel im Halbjahr. Ein Klick auf die Zeile öffnet das
+          Personenblatt.
         </p>
       </div>
       <KollegiumStufe3Workspace
