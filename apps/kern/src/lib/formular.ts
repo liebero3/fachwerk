@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ChangeEvent } from "react";
+import { useRef, useState, type ChangeEvent } from "react";
 import type { RueckmeldungText } from "@/components/Rueckmeldung";
 import { sendeJson } from "./api-client";
 
@@ -38,8 +38,10 @@ interface AktionOptionen<T> {
 export function useAktion() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<RueckmeldungText | null>(null);
+  const offenRef = useRef(0);
 
   async function sende<T = Record<string, unknown>>(url: string, body: unknown, opt: AktionOptionen<T> = {}) {
+    offenRef.current += 1;
     setBusy(true);
     setMsg(null);
     try {
@@ -48,6 +50,12 @@ export function useAktion() {
         setMsg({ type: "err", text: erg.error });
         return null;
       }
+      try {
+        await opt.danach?.(erg.data);
+      } catch {
+        setMsg({ type: "err", text: "Gespeichert, aber die Anzeige ist nicht aktuell. Bitte die Seite neu laden." });
+        return erg.data;
+      }
       if (opt.erfolg) {
         setMsg({
           type: "ok",
@@ -55,14 +63,10 @@ export function useAktion() {
           rueckgaengig: opt.rueckgaengig?.(erg.data) ?? undefined,
         });
       }
-      try {
-        await opt.danach?.(erg.data);
-      } catch {
-        setMsg({ type: "err", text: "Gespeichert, aber die Anzeige ist nicht aktuell. Bitte die Seite neu laden." });
-      }
       return erg.data;
     } finally {
-      setBusy(false);
+      offenRef.current = Math.max(0, offenRef.current - 1);
+      if (offenRef.current === 0) setBusy(false);
     }
   }
 

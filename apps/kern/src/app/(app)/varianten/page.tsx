@@ -138,6 +138,7 @@ export default async function VariantenPage({
       </div>
 
       <VariantenClient
+        key={`${plan.plan_id}:${ctx.varianteId ?? ""}`}
         planId={plan.plan_id}
         planHalbjahr={plan.halbjahr}
         basisVersion={basisVersion}

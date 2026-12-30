@@ -46,6 +46,8 @@ export default async function AusfallPage({
     }))
     .sort((a, b) => a.kuerzel.localeCompare(b.kuerzel, "de"));
 
+  const uebungsdatenAktiv = Boolean(abzug.schule_einstellung?.uebungsdaten_aktiv);
+
   return (
     <section className="group space-y-4">
       {ctx.kontextHinweis && (
@@ -79,6 +81,7 @@ export default async function AusfallPage({
         key={ctx.plan.plan_id}
         planId={ctx.plan.plan_id}
         halbjahre={halbjahre}
+        uebungsdatenAktiv={uebungsdatenAktiv}
         planungsLink={
           ctx.plan.art !== "Planung" && planung
             ? { href: `/varianten/ausfall?plan=${encodeURIComponent(planung.plan_id)}`, halbjahr: planung.halbjahr }
