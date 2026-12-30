@@ -7,6 +7,7 @@ import type { ExcelRuecklaufPruefung, UvLerngruppeZeile, UvWorkspaceDaten } from
 import { Tabelle } from "@/components/ui";
 import { FACHSTATUS, formatiereDatumDe, lerngruppeMitJahrgang } from "@/lib/anzeige";
 import { KEINE_VERBINDUNG } from "@/lib/api-client";
+import { darfVerwerfen } from "@/lib/ungespeichert";
 import { Fachleiste, Knopf, lehrkraefteNachKuerzel, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 
 const STATUS_FARBE: Record<string, string> = {
@@ -294,7 +295,9 @@ export function Schritt4Ruecklaeufe() {
                 </span>
                 {offenHier > 0 && (
                   <Knopf
-                    onClick={verwirf}
+                    onClick={() => {
+                      if (darfVerwerfen(true)) verwirf();
+                    }}
                     className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                   >
                     Eingaben verwerfen

@@ -467,7 +467,7 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
             {pruefliste.summenprobe.abweichungen.length > 0 && (
               <ul className="mt-2 list-disc pl-5 text-xs">
                 {pruefliste.summenprobe.abweichungen.map((a, idx) => (
-                  <li key={idx}>{a}</li>
+                  <li key={idx}>{mitKomma(a)}</li>
                 ))}
               </ul>
             )}

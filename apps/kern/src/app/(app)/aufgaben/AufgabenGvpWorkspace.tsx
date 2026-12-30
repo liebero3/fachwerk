@@ -113,13 +113,10 @@ const FILTER_PRUEFUNG: Record<FilterId, (k: GvpAufgabeKnoten) => boolean> = {
 function filtereBereiche(ws: AufgabenGvpWorkspaceDaten, filter: FilterId, query: string) {
   const q = query.trim().toLowerCase();
   if (filter === "inaktiv") {
-    return [
-      {
-        bereich: "Inaktive / archivierte Aufgaben",
-        aufgaben: ws.inaktive_aufgaben.filter((k) => k.bezeichnung.toLowerCase().includes(q)),
-        summe_anrechnung_vergeben_ch: 0,
-      },
-    ];
+    const aufgaben = ws.inaktive_aufgaben.filter((k) => k.bezeichnung.toLowerCase().includes(q));
+    return aufgaben.length > 0
+      ? [{ bereich: "Inaktive / archivierte Aufgaben", aufgaben, summe_anrechnung_vergeben_ch: 0 }]
+      : [];
   }
   const passt = (k: GvpAufgabeKnoten) =>
     FILTER_PRUEFUNG[filter](k) &&
@@ -232,44 +229,38 @@ export function AufgabenGvpWorkspace({
     [alleKnoten, selectedId],
   );
 
-  // Neu-/Bearbeiten-Formular für Aufgaben (Ziel beim Öffnen festnageln, damit Hintergrund-Reloads/Rückgängig nicht umhängen)
+  // Neu-/Bearbeiten-Formular für Aufgaben (Ziel-ID festnageln, damit Reloads/Rückgängig nicht umhängen, aber Version/Sortierung aktuell bleiben)
   const [editMode, setEditMode] = useState<"none" | "new" | "edit">("none");
-  const [editZiel, setEditZiel] = useState<{
-    aufgabe_id: string;
-    bezeichnung: string;
-    version: number;
-    gvp_sortierung: number | null;
-    aktiv: boolean;
-    fuehrende_quelle: GvpAufgabeKnoten["fuehrende_quelle"];
-  } | null>(null);
-  const editModeRef = useRef(editMode);
-  editModeRef.current = editMode;
+  const [editAufgabeId, setEditAufgabeId] = useState<string | null>(null);
   const af = useFormular(NEUE_AUFGABE);
-  const bearbeitet = editMode === "edit" ? editZiel : null;
+  const bearbeitet = useMemo(
+    () => (editMode === "edit" && editAufgabeId ? alleKnoten.find((a) => a.aufgabe_id === editAufgabeId) ?? null : null),
+    [editMode, editAufgabeId, alleKnoten],
+  );
   const svwsGefuehrt = bearbeitet?.fuehrende_quelle === "SVWS";
 
   // Stand beim Öffnen des Formulars; Abweichungen davon sind noch nicht gespeichert
   const [afStart, setAfStart] = useState(NEUE_AUFGABE);
   const formularOffen = editMode !== "none" && JSON.stringify(af.werte) !== JSON.stringify(afStart);
-  useUngespeichert(formularOffen);
   const [fokusZiel, setFokusZiel] = useState<{ wohin: "formular" | "blatt"; nr: number } | null>(null);
   function schliesseFormular(zurueckInsBlatt = false) {
     if (zurueckInsBlatt) setFokusZiel((alt) => ({ wohin: "blatt", nr: (alt?.nr ?? 0) + 1 }));
     setEditMode("none");
-    setEditZiel(null);
+    setEditAufgabeId(null);
     setAfStart(NEUE_AUFGABE);
     af.setze(NEUE_AUFGABE);
   }
   function oeffneFormular(
     modus: "new" | "edit",
     werte: typeof NEUE_AUFGABE,
-    ziel: typeof editZiel = null,
+    zielId: string | null = null,
+    ohneRueckfrage = false,
   ) {
-    if (!darfVerwerfen(formularOffen)) return;
+    if (!ohneRueckfrage && !darfVerwerfen(formularOffen)) return;
     setFokusZiel((alt) => ({ wohin: "formular", nr: (alt?.nr ?? 0) + 1 }));
     setAfStart(werte);
     af.setze(werte);
-    setEditZiel(modus === "edit" ? ziel : null);
+    setEditAufgabeId(modus === "edit" ? zielId : null);
     setEditMode(modus);
   }
 
@@ -288,10 +279,23 @@ export function AufgabenGvpWorkspace({
   const kl = useFormular({ klasse: "", person_id: "", rolle: "Leitung" });
 
   // Tabellen-Einfügen
-  const [pasteText, setPasteText] = useState(
-    "Bezeichnung\tBereich\tKürzel\tRolle\tAnrechnung\tTopf\tHerkunft\tFundstelle\n",
-  );
+  const PASTE_VORLAGE = "Bezeichnung\tBereich\tKürzel\tRolle\tAnrechnung\tTopf\tHerkunft\tFundstelle\n";
+  const [pasteText, setPasteText] = useState(PASTE_VORLAGE);
   const [pastePreview, setPastePreview] = useState<GvpTabellenZeileGeparst[] | null>(null);
+
+  const pasteOffen = pasteText.trim() !== PASTE_VORLAGE.trim();
+  const vorgangOffen = Boolean(
+    !selectedAufgabe?.besetzungsvorgang &&
+      (bv.werte.notiz.trim() || bv.werte.ausschreibung_am || bv.werte.besetzt_ab || bv.werte.uebergabe_bis),
+  );
+  const [nachweisOffen, setNachweisOffen] = useState(false);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const vorgangOffenRef = useRef(vorgangOffen);
+  vorgangOffenRef.current = vorgangOffen;
+  const blattGesperrtRef = useRef(false);
+  blattGesperrtRef.current = editMode !== "none" || vorgangOffen;
+  useUngespeichert(formularOffen || pasteOffen || vorgangOffen);
 
   async function reloadWorkspace(selectAufgabeId?: string) {
     const r = await sendeJson<{ workspace?: AufgabenGvpWorkspaceDaten }>(
@@ -302,7 +306,13 @@ export function AufgabenGvpWorkspace({
     if (!r.ok || !r.data.workspace) throw new Error("Aufgaben konnten nicht neu geladen werden.");
     setWs(r.data.workspace);
     topf.setze(budgets(r.data.workspace.plan));
-    if (selectAufgabeId && editModeRef.current === "none") setSelectedId(selectAufgabeId);
+    if (r.data.workspace.zaehler.inaktiv === 0) {
+      setFilter((alt) => (alt === "inaktiv" ? "alle" : alt));
+    }
+    if (selectAufgabeId && !blattGesperrtRef.current) {
+      if (selectAufgabeId !== selectedIdRef.current) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
+      setSelectedId(selectAufgabeId);
+    }
   }
 
   type Antwort = Record<string, unknown>;
@@ -314,6 +324,7 @@ export function AufgabenGvpWorkspace({
     nextSelectId?: string,
     gegenaktion?: (json: Antwort) => Antwort | Antwort[] | null,
     teilabbruchHinweis?: string,
+    rueckgaengigSchutz?: { vor?: () => boolean; nach?: () => void },
   ) {
     return sende<Antwort>("/api/aufgaben", body, {
       erfolg,
@@ -323,14 +334,19 @@ export function AufgabenGvpWorkspace({
         const auftrag = gegenaktion?.(json);
         if (!auftrag) return null;
         return async () => {
+          if (rueckgaengigSchutz?.vor && !rueckgaengigSchutz.vor()) return;
           const auftraege = [auftrag].flat();
           for (const [i, a] of auftraege.entries()) {
             const letzter = i === auftraege.length - 1;
             const res = await sende<Antwort>("/api/aufgaben", a, {
               erfolg: letzter ? "Änderung zurückgenommen." : undefined,
               danach: letzter
-                ? (erg) =>
-                    reloadWorkspace(nextSelectId ?? (typeof erg.aufgabe_id === "string" ? erg.aufgabe_id : undefined))
+                ? (erg) => {
+                    rueckgaengigSchutz?.nach?.();
+                    return reloadWorkspace(
+                      nextSelectId ?? (typeof erg.aufgabe_id === "string" ? erg.aufgabe_id : undefined),
+                    );
+                  }
                 : undefined,
             });
             if (!res) {
@@ -377,15 +393,24 @@ export function AufgabenGvpWorkspace({
 
   /** Wechselt das Aufgabenblatt; nicht gespeicherte Formulareingaben nur nach Rückfrage. */
   function waehleAufgabe(aufgabeId: string | null, ohneRueckfrage = false) {
-    if (!ohneRueckfrage && !darfVerwerfen(formularOffen)) return false;
+    if (!ohneRueckfrage && !darfVerwerfen(formularOffen || vorgangOffen)) return false;
     setSelectedId(aufgabeId);
     if (editMode !== "none") schliesseFormular();
+    if (aufgabeId !== selectedId || vorgangOffen) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
     setWechselEinsatzId(null);
     return true;
   }
 
+  function wechsleTab(neu: TabId) {
+    if (neu === tab) return;
+    if (tab === "ausgabe" && nachweisOffen && !darfVerwerfen(true)) return;
+    setTab(neu);
+  }
+
   function zeigeAufgabe(aufgabeId: string, ohneRueckfrage = false) {
-    if (!waehleAufgabe(aufgabeId, ohneRueckfrage)) return;
+    const hatVerlust = formularOffen || vorgangOffen || (tab === "ausgabe" && nachweisOffen);
+    if (!ohneRueckfrage && !darfVerwerfen(hatVerlust)) return;
+    waehleAufgabe(aufgabeId, true);
     const inaktiv = ws.inaktive_aufgaben.some((a) => a.aufgabe_id === aufgabeId);
     setFilter(inaktiv ? "inaktiv" : "alle");
     setQuery("");
@@ -396,10 +421,11 @@ export function AufgabenGvpWorkspace({
   function filtere(neuerFilter: FilterId, neueSuche: string) {
     setFilter(neuerFilter);
     setQuery(neueSuche);
-    if (editMode !== "none") return;
+    if (editMode !== "none" || vorgangOffen) return;
     const sichtbar = filtereBereiche(ws, neuerFilter, neueSuche).flatMap((b) => b.aufgaben);
     if (sichtbar.some((a) => a.aufgabe_id === selectedId)) return;
     setSelectedId(sichtbar[0]?.aufgabe_id ?? null);
+    bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
     setWechselEinsatzId(null);
   }
 
@@ -450,8 +476,11 @@ export function AufgabenGvpWorkspace({
   }, [tab, editMode, fokusZiel]);
 
   function openNewAufgabe() {
+    const hatVerlust = formularOffen || vorgangOffen || (tab === "ausgabe" && nachweisOffen);
+    if (!darfVerwerfen(hatVerlust)) return;
+    if (vorgangOffen) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
     setTab("baum");
-    oeffneFormular("new", NEUE_AUFGABE);
+    oeffneFormular("new", NEUE_AUFGABE, null, true);
   }
 
   function openEditAufgabe(a: GvpAufgabeKnoten) {
@@ -474,14 +503,7 @@ export function AufgabenGvpWorkspace({
         anrechnung_aus: a.anrechnung_aus ?? TOPF_SCHULE,
         voraussetzung_ids: a.voraussetzungen.map((v) => v.qualifikation_id),
       },
-      {
-        aufgabe_id: a.aufgabe_id,
-        bezeichnung: a.bezeichnung,
-        version: a.version,
-        gvp_sortierung: a.gvp_sortierung,
-        aktiv: a.aktiv,
-        fuehrende_quelle: a.fuehrende_quelle,
-      },
+      a.aufgabe_id,
     );
   }
 
@@ -616,10 +638,23 @@ export function AufgabenGvpWorkspace({
       uebergabe_bis: a.uebergabe_bis || null,
       notiz: a.notiz || null,
     });
-    const res = await postAktion(auftrag(status, w), erfolg, aufgabe_id, () =>
-      alt ? auftrag(alt.status, alt) : auftrag("entfernen", LEERER_VORGANG),
+    const res = await postAktion(
+      auftrag(status, w),
+      erfolg,
+      aufgabe_id,
+      () => (alt ? auftrag(alt.status, alt) : auftrag("entfernen", LEERER_VORGANG)),
+      undefined,
+      alt
+        ? {
+            vor: () =>
+              selectedIdRef.current !== aufgabe_id || !vorgangOffenRef.current || darfVerwerfen(true),
+            nach: () => {
+              if (selectedIdRef.current === aufgabe_id) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
+            },
+          }
+        : undefined,
     );
-    if (res) bv.setze(LEERER_VORGANG);
+    if (res) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
   }
 
   function handleKlassenleitung(e: React.FormEvent) {
@@ -685,7 +720,10 @@ export function AufgabenGvpWorkspace({
       const hinweise = warn.length > 0 ? ` Hinweise: ${warn.join(" | ")}` : "";
       return `${json.aufgaben_angelegt} Aufgaben und ${json.einsaetze_angelegt} Zuständigkeiten übernommen.${hinweise}`;
     });
-    if (res) setPastePreview(null);
+    if (res) {
+      setPastePreview(null);
+      setPasteText(PASTE_VORLAGE);
+    }
   }
 
   const traegerAenderbar =
@@ -717,7 +755,7 @@ export function AufgabenGvpWorkspace({
               + Neue Aufgabe
             </Knopf>
           )}
-          <Knopf art="dunkel" mass="px-3.5 py-1.5 font-semibold" onClick={() => setTab("ausgabe")}>
+          <Knopf art="dunkel" mass="px-3.5 py-1.5 font-semibold" onClick={() => wechsleTab("ausgabe")}>
             GVP prüfen & ausgeben ({ws.vorab_pruefung.length})
           </Knopf>
         </div>
@@ -729,7 +767,7 @@ export function AufgabenGvpWorkspace({
       <Reiter
         mass="px-2.5 py-1.5"
         aktiv={tab}
-        onWahl={setTab}
+        onWahl={wechsleTab}
         eintraege={[
           ["baum", `GVP-Baum & Aufgabenblatt (${ws.zaehler.gesamt_aktiv})`],
           [
@@ -907,8 +945,8 @@ export function AufgabenGvpWorkspace({
             {/* Rechts: Aufgabenblatt oder Bearbeitungsformular */}
             <div
               ref={blattRef}
-              key={editMode === "none" ? selectedId : `${editMode}-${editZiel?.aufgabe_id ?? ""}`}
-              className="min-w-0 lg:sticky lg:top-3 lg:col-span-7 lg:max-h-[calc(100vh-1.5rem)] lg:self-start lg:overflow-y-auto"
+              key={editMode === "none" ? selectedId : `${editMode}-${editAufgabeId ?? ""}`}
+              className="min-w-0 scroll-mt-[calc(var(--kopf-hoehe,4rem)+0.75rem)] lg:sticky lg:top-[calc(var(--kopf-hoehe,4rem)+0.75rem)] lg:col-span-7 lg:max-h-[calc(100vh-var(--kopf-hoehe,4rem)-1.5rem)] lg:self-start lg:overflow-y-auto"
             >
               {!readOnly && editMode !== "none" ? (
                 <form
@@ -1971,7 +2009,7 @@ export function AufgabenGvpWorkspace({
                     <td className="px-2 py-1 font-medium">{z.bezeichnung}</td>
                     <td className="px-2 py-1">{z.bereich}</td>
                     <td className="px-2 py-1">{z.kuerzel || "N. N."} ({z.rolle})</td>
-                    <td className="px-2 py-1 font-mono">{z.anrechnung_std}</td>
+                    <td className="px-2 py-1 font-mono">{formatHours(Math.round(z.anrechnung_std * 100))}</td>
                     <td className="px-2 py-1">{z.fehler ? <span className="text-red-800 font-semibold">{z.fehler}</span> : "✓ OK"}</td>
                   </tr>
                 ))}
@@ -1988,6 +2026,7 @@ export function AufgabenGvpWorkspace({
           readOnly={readOnly}
           onSelectAufgabe={(id) => zeigeAufgabe(id)}
           onReload={() => reloadWorkspace()}
+          onNachweisOffen={setNachweisOffen}
           busy={busy}
           sende={sende}
         />

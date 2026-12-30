@@ -136,9 +136,26 @@ function AppShellHeader({
   const [meldetAb, setMeldetAb] = useState(false);
   const [abmeldeFehler, setAbmeldeFehler] = useState<string | null>(null);
   const trefferRefs = useRef<Array<HTMLAnchorElement | null>>([]);
+  const headerRef = useRef<HTMLElement>(null);
   const suchdialog = useDialog(searchOpen, () => setSearchOpen(false));
   const suchbegriff = searchQuery.trim();
   const sucheLaeuft = Boolean(suchbegriff) && (searchLoading || suchbegriff !== geladenQuery);
+
+  // Höhe der haftenden Kopfzeile (inkl. Varianten-/Archiv-Leiste) für mitlaufende Elemente bereitstellen
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const aktualisiere = () =>
+      document.documentElement.style.setProperty("--kopf-hoehe", `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    aktualisiere();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(aktualisiere);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      document.documentElement.style.removeProperty("--kopf-hoehe");
+    };
+  }, []);
 
   useEffect(() => {
     if (istSekretariat) return;
@@ -274,23 +291,23 @@ function AppShellHeader({
   const aufVarianten = pathname.startsWith("/varianten");
 
   return (
-    <div className="no-print">
+    <>
       <a
         href="#inhalt"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-2 focus:z-50 focus:rounded focus:bg-slate-900 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
+        className="no-print sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-2 focus:z-50 focus:rounded focus:bg-slate-900 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
       >
         Zum Inhalt springen
       </a>
       {uebungsdatenAktiv && (
         <div
           role="status"
-          className="border-b border-amber-300 bg-amber-100 px-4 py-1.5 text-center text-xs font-medium text-amber-950"
+          className="no-print border-b border-amber-300 bg-amber-100 px-4 py-1.5 text-center text-xs font-medium text-amber-950"
         >
           Übungs- / Testdaten aktiv ({schuleName}) – kein Produktivbestand
         </div>
       )}
 
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
+      <header ref={headerRef} className="no-print sticky top-0 z-20 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5">
           <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
             <Link href={withContext("/")} className="text-base font-bold tracking-tight text-slate-900">
@@ -488,7 +505,7 @@ function AppShellHeader({
       {/* Schnellsuche-Dialog (Strg+K) */}
       {searchOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/40 px-4 pt-20"
+          className="no-print fixed inset-0 z-50 flex items-start justify-center bg-slate-900/40 px-4 pt-20"
           onClick={() => setSearchOpen(false)}
         >
           <div
@@ -508,7 +525,7 @@ function AppShellHeader({
                 role="combobox"
                 aria-label="Kürzel, Name, Fach oder Aufgabe suchen"
                 aria-expanded={!suchhinweis}
-                aria-controls="suchtreffer"
+                aria-controls={suchhinweis ? undefined : "suchtreffer"}
                 aria-activedescendant={suchhinweis ? undefined : `suchtreffer-${gewaehlt}`}
                 onKeyDown={handleSuchtaste}
                 value={searchQuery}
@@ -572,7 +589,7 @@ function AppShellHeader({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }
 

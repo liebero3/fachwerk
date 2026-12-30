@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type {
@@ -106,6 +106,14 @@ export function LerngruppenSchublade({
   const [tauschOffen, setTauschOffen] = useState(false);
   const [tauschPartnerId, setTauschPartnerId] = useState("");
   const [tauschSuche, setTauschSuche] = useState("");
+  const tauschRef = useRef<HTMLDivElement>(null);
+  const tauschSucheRef = useRef<HTMLInputElement>(null);
+  const tauschKnopfRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!tauschOffen) return;
+    tauschRef.current?.scrollIntoView({ block: "nearest" });
+    tauschSucheRef.current?.focus({ preventScroll: true });
+  }, [tauschOffen]);
 
   const { busy, meldeFehler, sendeUv } = useUvAktion();
 
@@ -333,6 +341,9 @@ export function LerngruppenSchublade({
               )}
               {lg.wirksam && (
                 <Knopf
+                  ref={tauschKnopfRef}
+                  aria-expanded={tauschOffen}
+                  aria-controls={tauschOffen ? "uv-tausch-bereich" : undefined}
                   onClick={() => setTauschOffen((v) => !v)}
                   className="rounded border border-blue-300 bg-blue-50 px-2.5 py-1.5 font-medium text-blue-950 hover:bg-blue-100"
                 >
@@ -610,11 +621,16 @@ export function LerngruppenSchublade({
 
       {/* 1:1-Tauschdialog */}
       {darfBearbeiten && tauschOffen && (
-        <div className="rounded-lg border border-blue-300 bg-blue-50/50 p-3 space-y-2">
+        <div
+          id="uv-tausch-bereich"
+          ref={tauschRef}
+          className="rounded-lg border border-blue-300 bg-blue-50/50 p-3 space-y-2"
+        >
           <div className="font-semibold text-blue-950">
             1:1-Tausch mit anderer Lerngruppe (aktuell hier: {lg.wirksam?.person_kuerzel})
           </div>
           <input
+            ref={tauschSucheRef}
             type="search"
             value={tauschSuche}
             onChange={(e) => setTauschSuche(e.target.value)}
@@ -639,7 +655,10 @@ export function LerngruppenSchublade({
               Tauschen
             </Knopf>
             <Knopf
-              onClick={() => setTauschOffen(false)}
+              onClick={() => {
+                setTauschOffen(false);
+                tauschKnopfRef.current?.focus();
+              }}
               className="rounded border border-slate-300 bg-white px-2.5 py-1 text-slate-700"
             >
               Abbrechen

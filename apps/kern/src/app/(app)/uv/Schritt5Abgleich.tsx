@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatHours } from "@fachwerk/schema/client";
 import type {
   KonfliktBearbeitungsStatus,
@@ -10,6 +10,7 @@ import type {
 
 import { Tabelle } from "@/components/ui";
 import { ersetzeIsoDatenDe, mitKomma } from "@/lib/anzeige";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { Auswahl, Knopf, lehrkraefteNachKuerzel, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 import { GRUPPE_SEITENGROESSE, gruppiereUvKonflikte } from "./uv-gruppierung";
 
@@ -39,9 +40,11 @@ export type AbgleichSicht = (typeof ABGLEICH_SICHTEN)[number];
 export function Schritt5Abgleich({
   activeSicht,
   onChangeSicht,
+  onNotizOffen,
 }: {
   activeSicht: AbgleichSicht;
   onChangeSicht: (s: AbgleichSicht) => void;
+  onNotizOffen?: (offen: boolean) => void;
 }) {
   const { ws, kannSchreiben, oeffneLerngruppe, oeffnePerson, entwuerfe, setzeEntwuerfe } = useUv();
   const { istBusy, istBusyJetzt, meldeFehler, sendeUv } = useUvAktion();
@@ -53,6 +56,56 @@ export function Schritt5Abgleich({
   const [offeneGruppen, setOffeneGruppen] = useState<Record<string, boolean>>({});
   const [gruppenLimit, setGruppenLimit] = useState<Record<string, number>>({});
   const [editKonflikt, setEditKonflikt] = useState<Klaerung | null>(null);
+  const passtKonfliktFilter = useCallback(
+    (k: UvKonfliktErweitert, stufe: typeof kStufeFilter, status: StatusFilter) => {
+      if (stufe !== "alle" && k.stufe !== stufe) return false;
+      if (status === "offen_und_klaerung") return k.status !== "geklaert_bleibt_so";
+      return status === "alle" || k.status === status;
+    },
+    [],
+  );
+  const gefilterteKonflikte = useMemo(
+    () => ws.konflikte.filter((k) => passtKonfliktFilter(k, kStufeFilter, kStatusFilter)),
+    [ws.konflikte, kStufeFilter, kStatusFilter, passtKonfliktFilter],
+  );
+  const aktiverKonflikt = editKonflikt
+    ? gefilterteKonflikte.find((k) => k.konflikt_key === editKonflikt.key) ?? null
+    : null;
+  const konfliktNotizOffen = Boolean(
+    kannSchreiben &&
+      activeSicht === "konflikte" &&
+      aktiverKonflikt &&
+      editKonflikt &&
+      editKonflikt.notiz.trim() !== (aktiverKonflikt.notiz ?? "").trim(),
+  );
+  useEffect(() => {
+    if (editKonflikt && !aktiverKonflikt) setEditKonflikt(null);
+  }, [editKonflikt, aktiverKonflikt]);
+  useUngespeichert(konfliktNotizOffen);
+  useEffect(() => {
+    onNotizOffen?.(konfliktNotizOffen);
+    return () => onNotizOffen?.(false);
+  }, [konfliktNotizOffen, onNotizOffen]);
+  const aendereKonfliktFilter = useCallback(
+    (neueStufe: typeof kStufeFilter, neuerStatus: StatusFilter) => {
+      if (aktiverKonflikt && !passtKonfliktFilter(aktiverKonflikt, neueStufe, neuerStatus)) {
+        if (konfliktNotizOffen && !darfVerwerfen(true)) return;
+        setEditKonflikt(null);
+      }
+      setKStufeFilter(neueStufe);
+      setKStatusFilter(neuerStatus);
+    },
+    [aktiverKonflikt, konfliktNotizOffen, passtKonfliktFilter],
+  );
+  const wechsleSicht = useCallback(
+    (neu: AbgleichSicht) => {
+      if (neu === activeSicht) return;
+      if (!darfVerwerfen(konfliktNotizOffen)) return;
+      setEditKonflikt(null);
+      onChangeSicht(neu);
+    },
+    [activeSicht, konfliktNotizOffen, onChangeSicht],
+  );
 
   // Sichten 2 und 3: noch nicht gespeicherte Kürzel je Lerngruppe
   const setzeEntwurf = (lg: UvLerngruppeZeile, krz: string | null) =>
@@ -64,7 +117,6 @@ export function Schritt5Abgleich({
     });
   const offeneKuerzel = Object.keys(entwuerfe.kuerzel);
   const tafelRefs = useRef<Record<string, HTMLInputElement | null>>({});
-  const speichertLg = useRef(new Set<string>());
 
   // Sicht 3 Kursliste Filter
   const [kursFilter, setKursFilter] = useState({ jahrgang: "", fach: "", schiene: "", status: "alle" as KursStatus });
@@ -77,15 +129,6 @@ export function Schritt5Abgleich({
 
   const personByKrz = useMemo(() => lehrkraefteNachKuerzel(ws), [ws]);
 
-  const gefilterteKonflikte = useMemo(
-    () =>
-      ws.konflikte.filter((k) => {
-        if (kStufeFilter !== "alle" && k.stufe !== kStufeFilter) return false;
-        if (kStatusFilter === "offen_und_klaerung") return k.status !== "geklaert_bleibt_so";
-        return kStatusFilter === "alle" || k.status === kStatusFilter;
-      }),
-    [ws.konflikte, kStufeFilter, kStatusFilter],
-  );
   const konfliktGruppen = useMemo(() => gruppiereUvKonflikte(gefilterteKonflikte), [gefilterteKonflikte]);
   const anzahlStufe = (stufe: keyof typeof STUFEN_MARKE) => ws.konflikte.filter((k) => k.stufe === stufe).length;
 
@@ -128,7 +171,7 @@ export function Schritt5Abgleich({
   }, [ws.lehrkraefte, lkSuche, lkFachFilter, lkSort]);
 
   async function saveQuickKuerzel(lg: UvLerngruppeZeile) {
-    if (istBusyJetzt(lg.lerngruppe_id) || speichertLg.current.has(lg.lerngruppe_id)) return;
+    if (istBusyJetzt(lg.lerngruppe_id)) return;
     const krz = kuerzelWert(lg).trim().toUpperCase();
     if (!krz) {
       if (lg.wirksam) {
@@ -143,22 +186,17 @@ export function Schritt5Abgleich({
       meldeFehler(`Kürzel „${krz}“ nicht im Kollegium gefunden.`);
       return;
     }
-    speichertLg.current.add(lg.lerngruppe_id);
-    try {
-      const ok = await sendeUv(
-        "entscheidung_speichern",
-        { lerngruppe_id: lg.lerngruppe_id, unteraktion: "setzen", person_id: p.person_id },
-        {
-          key: lg.lerngruppe_id,
-          fehler: "Direkteingabe fehlgeschlagen.",
-          erfolg: `${lg.fach_kuerzel} ${lg.bezeichnung}: ${p.kuerzel} gespeichert.`,
-          umkehrbar: true,
-        },
-      );
-      if (ok) setzeEntwurf(lg, null);
-    } finally {
-      speichertLg.current.delete(lg.lerngruppe_id);
-    }
+    const ok = await sendeUv(
+      "entscheidung_speichern",
+      { lerngruppe_id: lg.lerngruppe_id, unteraktion: "setzen", person_id: p.person_id },
+      {
+        key: lg.lerngruppe_id,
+        fehler: "Direkteingabe fehlgeschlagen.",
+        erfolg: `${lg.fach_kuerzel} ${lg.bezeichnung}: ${p.kuerzel} gespeichert.`,
+        umkehrbar: true,
+      },
+    );
+    if (ok) setzeEntwurf(lg, null);
   }
 
   function handleTafelKeyNav(
@@ -251,7 +289,8 @@ export function Schritt5Abgleich({
             )}
             {kannSchreiben && (
               <Knopf
-                onClick={() =>
+                onClick={() => {
+                  if (konfliktNotizOffen && !darfVerwerfen(true)) return;
                   setEditKonflikt(
                     isEditing
                       ? null
@@ -260,8 +299,8 @@ export function Schritt5Abgleich({
                           status: k.status === "offen" ? "geklaert_bleibt_so" : k.status,
                           notiz: k.notiz ?? "",
                         },
-                  )
-                }
+                  );
+                }}
                 aria-label={`Status / Notiz: ${textLesbar}`}
                 className="rounded border border-blue-200 bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
               >
@@ -312,7 +351,7 @@ export function Schritt5Abgleich({
         <Umschalter
           tabs="Abgleich-Sichten"
           wert={activeSicht}
-          onWert={onChangeSicht}
+          onWert={wechsleSicht}
           optionen={[
             [
               "konflikte",
@@ -338,7 +377,9 @@ export function Schritt5Abgleich({
             verwirft.
           </span>
           <Knopf
-            onClick={() => setzeEntwuerfe("kuerzel", null)}
+            onClick={() => {
+              if (darfVerwerfen(true)) setzeEntwuerfe("kuerzel", null);
+            }}
             className="rounded border border-amber-400 bg-white px-2.5 py-1 font-medium hover:bg-amber-100"
           >
             Alle verwerfen
@@ -352,7 +393,7 @@ export function Schritt5Abgleich({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <Umschalter
               wert={kStufeFilter}
-              onWert={setKStufeFilter}
+              onWert={(neu) => aendereKonfliktFilter(neu, kStatusFilter)}
               optionen={[
                 ["alle", `Alle (${ws.konflikte.length})`],
                 ["blocker", `🔴 Blocker (${anzahlStufe("blocker")})`],
@@ -368,7 +409,21 @@ export function Schritt5Abgleich({
             <div className="flex flex-wrap items-center gap-2">
               <Umschalter
                 wert={kAnsicht}
-                onWert={setKAnsicht}
+                onWert={(neu) => {
+                  if (neu === "gruppiert" && editKonflikt) {
+                    const gruppe = konfliktGruppen.find((gr) =>
+                      gr.eintraege.some((e) => e.konflikt_key === editKonflikt.key),
+                    );
+                    if (gruppe) {
+                      const idx = gruppe.eintraege.findIndex((e) => e.konflikt_key === editKonflikt.key);
+                      setOffeneGruppen((alt) => ({ ...alt, [gruppe.schluessel]: true }));
+                      if (idx >= (gruppenLimit[gruppe.schluessel] ?? GRUPPE_SEITENGROESSE)) {
+                        setGruppenLimit((alt) => ({ ...alt, [gruppe.schluessel]: idx + 1 }));
+                      }
+                    }
+                  }
+                  setKAnsicht(neu);
+                }}
                 optionen={[
                   ["gruppiert", `Gruppiert (${konfliktGruppen.length})`],
                   ["einzeln", `Einzeln (${gefilterteKonflikte.length})`],
@@ -380,7 +435,7 @@ export function Schritt5Abgleich({
               <Auswahl
                 label="Statusfilter offene Punkte"
                 wert={kStatusFilter}
-                onWert={setKStatusFilter}
+                onWert={(neu) => aendereKonfliktFilter(kStufeFilter, neu)}
                 optionen={[
                   ["offen_und_klaerung", "Offen & in Klärung"],
                   ["offen", "Nur offen"],
@@ -416,10 +471,18 @@ export function Schritt5Abgleich({
                     <button
                       type="button"
                       aria-expanded={istOffen}
-                      aria-controls={panelId}
-                      onClick={() =>
-                        setOffeneGruppen((alt) => ({ ...alt, [g.schluessel]: !alt[g.schluessel] }))
-                      }
+                      aria-controls={istOffen ? panelId : undefined}
+                      onClick={() => {
+                        if (
+                          istOffen &&
+                          editKonflikt &&
+                          g.eintraege.some((e) => e.konflikt_key === editKonflikt.key)
+                        ) {
+                          if (konfliktNotizOffen && !darfVerwerfen(true)) return;
+                          setEditKonflikt(null);
+                        }
+                        setOffeneGruppen((alt) => ({ ...alt, [g.schluessel]: !alt[g.schluessel] }));
+                      }}
                       className="flex w-full flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2.5 text-left hover:bg-slate-100"
                     >
                       <span className="flex min-w-0 flex-wrap items-center gap-2">
@@ -488,12 +551,21 @@ export function Schritt5Abgleich({
                                 </>
                               ) : (
                                 <Knopf
-                                  onClick={() =>
+                                  onClick={() => {
+                                    if (
+                                      editKonflikt &&
+                                      g.eintraege
+                                        .slice(GRUPPE_SEITENGROESSE)
+                                        .some((e) => e.konflikt_key === editKonflikt.key)
+                                    ) {
+                                      if (konfliktNotizOffen && !darfVerwerfen(true)) return;
+                                      setEditKonflikt(null);
+                                    }
                                     setGruppenLimit((alt) => ({
                                       ...alt,
                                       [g.schluessel]: GRUPPE_SEITENGROESSE,
-                                    }))
-                                  }
+                                    }));
+                                  }}
                                   className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
                                 >
                                   Auf {GRUPPE_SEITENGROESSE} begrenzen

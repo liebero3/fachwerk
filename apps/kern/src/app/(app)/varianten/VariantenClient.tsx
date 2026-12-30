@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
@@ -180,6 +180,21 @@ export function VariantenClient({
   const [confirmBasisGeaendert, setConfirmBasisGeaendert] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Statusmeldung | null>(null);
+
+  // Beim Wechsel auf eine andere Variante nur die variantenbezogenen Eingaben zurücksetzen (Meldung nach Übernahme/Verwerfen bleibt sichtbar)
+  const varianteKey = vergleich?.variante_plan_id ?? null;
+  const vorigeVarianteRef = useRef(varianteKey);
+  useEffect(() => {
+    if (vorigeVarianteRef.current === varianteKey) return;
+    vorigeVarianteRef.current = varianteKey;
+    setConfirmBasisGeaendert(false);
+    setUmbesetzung({
+      lgId: lerngruppen[0]?.lerngruppe_id ?? "",
+      personId: personen[0]?.person_id ?? "",
+      zeitraum: "zuteilung",
+      begruendung: "",
+    });
+  }, [varianteKey, lerngruppen, personen]);
 
   const selectedLg = lerngruppen.find((l) => l.lerngruppe_id === umbesetzung.lgId);
   const zuteilungRange = selectedLg

@@ -17,7 +17,7 @@ import {
 import { formatiereDatumDe } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { useAktion, useFormular } from "@/lib/formular";
-import { useUngespeichert } from "@/lib/ungespeichert";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 
 const NACHWEIS_STATUS: Record<string, [Farbe, string]> = {
   fehlt_bei_traeger: ["rot", "▲ Nachweis fehlt"],
@@ -58,7 +58,11 @@ export function SekretariatClient({
   // Externer Vertrag bearbeiten
   const [extEditId, setExtEditId] = useState<string | null>(null);
   const ext = useFormular({ dienstherr: "", befristet_bis: "" });
-  useUngespeichert(Boolean(nw.werte.nachweis || (!nw.werte.unbefristet && nw.werte.gueltig_bis) || ber.werte.text || extEditId));
+  const [extStart, setExtStart] = useState({ dienstherr: "", befristet_bis: "" });
+  const extOffen = Boolean(
+    extEditId && (ext.werte.dienstherr !== extStart.dienstherr || ext.werte.befristet_bis !== extStart.befristet_bis),
+  );
+  useUngespeichert(Boolean(nw.werte.nachweis || (!nw.werte.unbefristet && nw.werte.gueltig_bis) || ber.werte.text || extOffen));
 
   async function reload() {
     const qs = ws.plan_id ? `?plan=${encodeURIComponent(ws.plan_id)}` : "";
@@ -347,7 +351,9 @@ export function SekretariatClient({
                               Speichern
                             </Knopf>
                             <Knopf
-                              onClick={() => setExtEditId(null)}
+                              onClick={() => {
+                                if (darfVerwerfen(extOffen)) setExtEditId(null);
+                              }}
                               className="rounded border border-slate-300 px-2 py-0.5"
                             >
                               Abbrechen
@@ -357,8 +363,11 @@ export function SekretariatClient({
                           <Knopf
                             mass="px-2 py-0.5"
                             onClick={() => {
+                              if (extEditId && !darfVerwerfen(extOffen)) return;
+                              const werte = { dienstherr: e.dienstherr, befristet_bis: e.befristet_bis ?? "" };
+                              setExtStart(werte);
+                              ext.setze(werte);
                               setExtEditId(e.person_id);
-                              ext.setze({ dienstherr: e.dienstherr, befristet_bis: e.befristet_bis ?? "" });
                             }}
                           >
                             Bearbeiten

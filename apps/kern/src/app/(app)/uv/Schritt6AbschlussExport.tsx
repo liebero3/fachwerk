@@ -6,6 +6,7 @@ import { formatHours } from "@fachwerk/schema/client";
 import type { UvFassungAenderung } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
 import { FACHSTATUS, heuteDe, mitKomma } from "@/lib/anzeige";
+import { darfVerwerfen } from "@/lib/ungespeichert";
 import { Auswahl, Knopf, Marke, rechts, useUv, useUvAktion } from "./uv-bausteine";
 
 const fassungsVorschlag = (nummer: number) => `Fassung ${nummer} (${heuteDe()})`;
@@ -16,7 +17,7 @@ interface Fassungsvergleich {
 }
 
 export function Schritt6AbschlussExport() {
-  const { ws, varianteId, kannSchreiben } = useUv();
+  const { ws, varianteId, kannSchreiben, entwuerfe, setzeEntwuerfe } = useUv();
   const [fassungName, setFassungName] = useState(fassungsVorschlag(ws.fassungen.length + 1));
   const [selectedFassungId, setSelectedFassungId] = useState<string>(ws.fassungen[0]?.fassung_id ?? "");
   const [diffResult, setDiffResult] = useState<Fassungsvergleich | null>(null);
@@ -26,7 +27,12 @@ export function Schritt6AbschlussExport() {
   if (varianteId) planQs.set("variante", varianteId);
 
   async function toggleFachAbschluss(fachId: string, aktuellEntschieden: boolean) {
-    await sendeUv(
+    const fachLgIds = ws.lerngruppen.filter((l) => l.fach_id === fachId).map((l) => l.lerngruppe_id);
+    const hatFachEntwuerfe =
+      !aktuellEntschieden &&
+      fachLgIds.some((id) => Boolean(entwuerfe.raster[id]) || id in entwuerfe.kuerzel);
+    if (hatFachEntwuerfe && !darfVerwerfen(true)) return;
+    const ok = await sendeUv(
       "fachschaftsstatus_setzen",
       { fach_id: fachId, status: aktuellEntschieden ? "eingelesen" : "entschieden" },
       {
@@ -36,6 +42,11 @@ export function Schritt6AbschlussExport() {
           : "Fach als „entschieden“ festgeschrieben (gesperrt).",
       },
     );
+    if (ok && hatFachEntwuerfe) {
+      const leer = Object.fromEntries(fachLgIds.map((id) => [id, null]));
+      setzeEntwuerfe("raster", leer);
+      setzeEntwuerfe("kuerzel", leer);
+    }
   }
 
   async function handleCreateFassung(e: React.FormEvent) {
