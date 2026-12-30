@@ -192,7 +192,8 @@ export function UvWorkspaceClient({
     if (!kannSchreiben || !hatRueckgaengig || istBusyJetzt()) return;
     const hatKuerzelEntwuerfe = Object.keys(entwuerfeAktiv.kuerzel).length > 0;
     const hatSchubladeEntwurf = schubladeUngespeichertRef.current;
-    if ((hatKuerzelEntwuerfe || hatSchubladeEntwurf) && !darfVerwerfen(true)) return;
+    const hatSchritt5Notiz = schritt5NotizOffenRef.current;
+    if ((hatKuerzelEntwuerfe || hatSchubladeEntwurf || hatSchritt5Notiz) && !darfVerwerfen(true)) return;
     const ok = await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
       fehler: "Rückgängig fehlgeschlagen.",
       erfolg: "Letzte Änderung zurückgenommen.",

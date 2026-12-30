@@ -97,7 +97,7 @@ function Veraenderungen({ titel, leer, zeilen }: { titel: string; leer: string; 
   );
 }
 
-const NEUER_PLATZHALTER = { krz: "", bez: "", stdHj1: "25.5", stdHj2: "25.5", fachIds: [] as string[] };
+const NEUER_PLATZHALTER = { krz: "", bez: "", stdHj1: "25,5", stdHj2: "25,5", fachIds: [] as string[] };
 
 export function Schritt1Ausgangslage({
   alleFaecher,

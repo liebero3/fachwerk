@@ -112,13 +112,10 @@ const FILTER_PRUEFUNG: Record<FilterId, (k: GvpAufgabeKnoten) => boolean> = {
 function filtereBereiche(ws: AufgabenGvpWorkspaceDaten, filter: FilterId, query: string) {
   const q = query.trim().toLowerCase();
   if (filter === "inaktiv") {
-    return [
-      {
-        bereich: "Inaktive / archivierte Aufgaben",
-        aufgaben: ws.inaktive_aufgaben.filter((k) => k.bezeichnung.toLowerCase().includes(q)),
-        summe_anrechnung_vergeben_ch: 0,
-      },
-    ];
+    const aufgaben = ws.inaktive_aufgaben.filter((k) => k.bezeichnung.toLowerCase().includes(q));
+    return aufgaben.length > 0
+      ? [{ bereich: "Inaktive / archivierte Aufgaben", aufgaben, summe_anrechnung_vergeben_ch: 0 }]
+      : [];
   }
   const passt = (k: GvpAufgabeKnoten) =>
     FILTER_PRUEFUNG[filter](k) &&
@@ -308,6 +305,9 @@ export function AufgabenGvpWorkspace({
     if (!r.ok || !r.data.workspace) throw new Error("Aufgaben konnten nicht neu geladen werden.");
     setWs(r.data.workspace);
     topf.setze(budgets(r.data.workspace.plan));
+    if (r.data.workspace.zaehler.inaktiv === 0) {
+      setFilter((alt) => (alt === "inaktiv" ? "alle" : alt));
+    }
     if (selectAufgabeId && !blattGesperrtRef.current) setSelectedId(selectAufgabeId);
   }
 
@@ -1986,7 +1986,7 @@ export function AufgabenGvpWorkspace({
                     <td className="px-2 py-1 font-medium">{z.bezeichnung}</td>
                     <td className="px-2 py-1">{z.bereich}</td>
                     <td className="px-2 py-1">{z.kuerzel || "N. N."} ({z.rolle})</td>
-                    <td className="px-2 py-1 font-mono">{z.anrechnung_std}</td>
+                    <td className="px-2 py-1 font-mono">{formatHours(Math.round(z.anrechnung_std * 100))}</td>
                     <td className="px-2 py-1">{z.fehler ? <span className="text-red-800 font-semibold">{z.fehler}</span> : "✓ OK"}</td>
                   </tr>
                 ))}
