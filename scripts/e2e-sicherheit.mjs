@@ -152,6 +152,8 @@ async function main() {
         ["POST", "/api/uv"],
         ["GET", "/api/uv/vorlage?plan=2027/28-1&fach=F_CH"],
         ["GET", "/api/uv/export?plan=2027/28-1&format=csv"],
+        ["GET", "/api/uv/untis?planId=2027/28-1"],
+        ["GET", "/api/uv/untis?planId=2027/28-1&format=txt"],
         ["GET", "/api/aufgaben?plan=2026/27-1"],
         ["POST", "/api/aufgaben"],
         ["GET", "/api/aufgaben/gvp?profil=struktur&plan=2026/27-1"],
@@ -438,6 +440,76 @@ async function main() {
         "Stufe 2: Weg-1-Übergabeliste Excel (.xlsx) erzeugt",
       );
 
+      // Stufe 2b Live-Checks: Weg-2-Untis-Export (/api/uv/untis): Cross-Site-Schutz, Same-Origin-Vorschau/TXT, Header, Varianten-Sperre & Datenschutz
+      const untisCrossSiteVorschau = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=vorschau`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "cross-site" },
+      });
+      assert(untisCrossSiteVorschau.status === 403, "Stufe 2b: /api/uv/untis (vorschau) Cross-Site -> 403");
+
+      const untisCrossSiteTxt = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=txt`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "cross-site" },
+      });
+      assert(untisCrossSiteTxt.status === 403, "Stufe 2b: /api/uv/untis (txt) Cross-Site -> 403");
+
+      const untisCrossOrigin = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=txt`, {
+        headers: { Cookie: cookies, Origin: "https://evil.example" },
+      });
+      assert(untisCrossOrigin.status === 403, "Stufe 2b: /api/uv/untis fremder Origin -> 403");
+
+      const untisCrossReferer = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=txt`, {
+        headers: { Cookie: cookies, Referer: "https://evil.example/angriff" },
+      });
+      assert(untisCrossReferer.status === 403, "Stufe 2b: /api/uv/untis fremder Referer -> 403");
+
+      const untisVorschau = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=vorschau`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "same-origin" },
+      });
+      const untisVorschauText = await untisVorschau.text();
+      const untisVorschauJson = JSON.parse(untisVorschauText);
+      assert(
+        untisVorschau.status === 200 &&
+          untisVorschau.headers.get("cache-control")?.includes("no-store") &&
+          untisVorschauJson.ok === true &&
+          untisVorschauJson.zeilenAnzahl > 500 &&
+          !("warnungenNachTyp" in untisVorschauJson),
+        "Stufe 2b: /api/uv/untis Same-Origin Vorschau -> 200 (Cache-Control: no-store)",
+      );
+
+      const untisTxt = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=txt`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "same-origin" },
+      });
+      const untisTxtBody = await untisTxt.text();
+      const untisErsteZeile = untisTxtBody.split("\r\n")[0] ?? "";
+      assert(
+        untisTxt.status === 200 &&
+          untisTxt.headers.get("content-disposition") === 'attachment; filename="GPU002-2027-28-1.txt"' &&
+          untisTxt.headers.get("cache-control")?.includes("no-store") &&
+          untisTxt.headers.get("x-content-type-options") === "nosniff" &&
+          untisErsteZeile.split(";").length === 46,
+        "Stufe 2b: /api/uv/untis TXT-Download -> 200 mit 46 Spalten & Sicherheits-Headern",
+      );
+
+      for (const gd of geburtsdaten) {
+        if (
+          untisVorschauText.includes(gd) ||
+          untisVorschauText.includes(gd.replace(/-/g, "")) ||
+          untisTxtBody.includes(gd) ||
+          untisTxtBody.includes(gd.replace(/-/g, ""))
+        ) {
+          throw new Error(`DATENSCHUTZ-LEAK im Untis-Export: Geburtsdatum ${gd}`);
+        }
+      }
+      console.log(`  OK: Stufe 2b: Keines der ${geburtsdaten.length} Geburtsdaten im Untis-Export (Vorschau & TXT)`);
+
+      const untisVarAufGueltig = await fetch(
+        `${base}/api/uv/untis?planId=2026/27-1&variante=2027/28-1-V1&format=vorschau`,
+        { headers: { Cookie: cookies, "Sec-Fetch-Site": "same-origin" } },
+      );
+      assert(
+        untisVarAufGueltig.status === 400,
+        "Stufe 2b: Variante auf gültigem Planstand an /api/uv/untis abgewiesen (400)",
+      );
+
       // UV-Mutation auf gültigem Plan abgewiesen (400)
       const uvOnGueltig = await fetch(`${base}/api/uv`, {
         method: "POST",
@@ -589,6 +661,8 @@ async function main() {
         ["GET", "/api/personen/P_001"],
         ["GET", "/api/uv?plan=2027/28-1"],
         ["POST", "/api/uv"],
+        ["GET", "/api/uv/untis?planId=2027/28-1"],
+        ["GET", "/api/uv/untis?planId=2027/28-1&format=txt"],
         ["GET", "/api/aufgaben?plan=2026/27-1"],
         ["POST", "/api/aufgaben"],
         ["POST", "/api/ausfall"],
@@ -1131,6 +1205,14 @@ async function main() {
 
       const r2faApi = await fetch(`${srv.base}/api/suche?q=HOF`, { headers: { Cookie: cookies } });
       assert(r2faApi.status === 403, "API ohne 2FA (SL) -> 403 2FA_REQUIRED");
+      const r2faUntis = await fetch(`${srv.base}/api/uv/untis?planId=2027/28-1`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "same-origin" },
+      });
+      assert(r2faUntis.status === 403, "GET /api/uv/untis ohne 2FA (SL) -> 403");
+      const r2faUntisTxt = await fetch(`${srv.base}/api/uv/untis?planId=2027/28-1&format=txt`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "same-origin" },
+      });
+      assert(r2faUntisTxt.status === 403, "GET /api/uv/untis (txt) ohne 2FA (SL) -> 403");
       const r2faAusfall = await fetch(`${srv.base}/api/ausfall`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookies, Origin: srv.base },
