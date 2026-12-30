@@ -27,7 +27,7 @@ export function saldoFarbe(saldo_ch: number) {
 
 /** Stundenangaben innerhalb eines Satzes; Gliederungsnummern („1.1 Schulleitung“) und Datumsangaben bleiben außen vor. */
 const STUNDEN_IM_TEXT =
-  /(?<![\d.,-]|\d-)(-?\d+)\.(\d{1,2})(?= Std\b| freie| →| ±)|(?<=→ )(-?\d+)\.(\d{1,2})(?=$|[),;]| ·)/g;
+  /(?<![\d.,-]|\d-)(-?\d+)\.(\d{1,2})(?= Std\b| freie| →| ±|\/-?\d+(?:\.\d{1,2})? Std\b)|(?<=→ )(-?\d+)\.(\d{1,2})(?=$|[),;]| ·)/g;
 
 /** Setzt in Meldungstexten des Servers das Dezimalkomma, z. B. „2.5 Std.“ zu „2,5 Std.“ und „24.0 Std.“ zu „24 Std.“. */
 export const mitKomma = (text: string) =>
@@ -37,11 +37,11 @@ export const mitKomma = (text: string) =>
     return nach ? `${ganz},${nach}` : ganz;
   });
 
-/** Lerngruppe mit Jahrgang davor, sofern die Bezeichnung ihn nicht schon enthält („5a“, „Q2 LK1“). */
+const ohneNullen = (text: string) => text.replace(/^0+/, "").toUpperCase();
+
+/** Lerngruppe mit Jahrgang davor, sofern die Bezeichnung ihn nicht schon enthält („5a“, „07a“, „Q2 LK1“). */
 export const lerngruppeMitJahrgang = (jahrgang: string, bezeichnung: string) =>
-  bezeichnung.toUpperCase().startsWith(jahrgang.replace(/^0+/, "").toUpperCase())
-    ? bezeichnung
-    : `${jahrgang} ${bezeichnung}`;
+  ohneNullen(bezeichnung).startsWith(ohneNullen(jahrgang)) ? bezeichnung : `${jahrgang} ${bezeichnung}`;
 
 /** Bearbeitungsstand eines Fachs in der Unterrichtsverteilung. */
 export const FACHSTATUS: Record<string, string> = {

@@ -33,14 +33,14 @@ const uebernahmeText = (r: UebernahmeErgebnis) =>
 
 export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string) => void }) {
   const { ws, kannSchreiben } = useUv();
-  const { busyKey, sendeUv } = useUvAktion();
+  const { istBusy, sendeUv } = useUvAktion();
 
   /** Druckblatt und Excel-Vorlage setzen ein offenes Fach auf „Vorlage ausgegeben“. */
-  function markAusgegeben(f: UvWorkspaceDaten["faecher"][number]) {
+  function markAusgegeben(f: UvWorkspaceDaten["faecher"][number], quelle: "Druckblatt" | "Excel-Vorlage") {
     if (!kannSchreiben || f.status !== "offen") return;
     void sendeUv(
       "fachschaftsstatus_setzen",
-      { fach_id: f.fach_id, status: "vorlage_ausgegeben", quelle_formular: "Druckblatt" },
+      { fach_id: f.fach_id, status: "vorlage_ausgegeben", quelle_formular: quelle },
       { key: f.fach_id, fehler: "Status konnte nicht geändert werden.", erfolg: "Status auf „Vorlage ausgegeben“ gesetzt." },
     );
   }
@@ -91,7 +91,7 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
                     <Link
                       href={`/uv/druck?typ=vorlage&plan=${encodeURIComponent(ws.plan.plan_id)}&fach=${encodeURIComponent(f.fach_id)}`}
                       target="_blank"
-                      onClick={() => markAusgegeben(f)}
+                      onClick={() => markAusgegeben(f, "Druckblatt")}
                       className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-800 hover:bg-slate-50"
                     >
                       Druckblatt
@@ -99,13 +99,13 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
                     <a
                       href={`/api/uv/vorlage?plan=${encodeURIComponent(ws.plan.plan_id)}&fach=${encodeURIComponent(f.fach_id)}&format=xlsx`}
                       download
-                      onClick={() => markAusgegeben(f)}
+                      onClick={() => markAusgegeben(f, "Excel-Vorlage")}
                       className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 font-medium text-emerald-950 hover:bg-emerald-100"
                     >
                       Excel (.xlsx)
                     </a>
                     <Knopf
-                      disabled={busyKey === f.fach_id}
+                      disabled={istBusy(f.fach_id)}
                       onClick={() => onRuecklauf(f.fach_id)}
                       className="rounded border border-blue-300 bg-blue-50 px-2 py-1 font-medium text-blue-950 hover:bg-blue-100"
                     >
@@ -150,7 +150,8 @@ export function Schritt4Ruecklaeufe() {
   const setzeEntwurf = (lg: UvLerngruppeZeile, teil: { krz?: string; bem?: string }) => {
     const neu = { ...entwurf(lg), ...teil };
     const alt = gespeichert(lg);
-    setzeEntwuerfe("raster", { [lg.lerngruppe_id]: neu.krz === alt.krz && neu.bem === alt.bem ? null : neu });
+    const gleich = neu.krz.trim().toUpperCase() === alt.krz.trim().toUpperCase() && neu.bem === alt.bem;
+    setzeEntwuerfe("raster", { [lg.lerngruppe_id]: gleich ? null : neu });
   };
   const verwirf = () => setzeEntwuerfe("raster", Object.fromEntries(fachLgs.map((lg) => [lg.lerngruppe_id, null])));
   const offeneLgs = ws.lerngruppen.filter((lg) => entwuerfe.raster[lg.lerngruppe_id]);
@@ -208,6 +209,7 @@ export function Schritt4Ruecklaeufe() {
   async function handleExcelUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    melde(null);
     setGelesen(null);
     setLiestDatei(true);
     try {
@@ -217,7 +219,7 @@ export function Schritt4Ruecklaeufe() {
         headers: { "Content-Type": "application/octet-stream" },
         body: bytes,
       });
-      const json = (await res.json()) as { ok?: boolean; pruefung?: ExcelRuecklaufPruefung; error?: string };
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; pruefung?: ExcelRuecklaufPruefung; error?: string };
       if (!res.ok || !json.ok || !json.pruefung) {
         meldeFehler(json.error || "Excel-Datei konnte nicht geprüft werden.");
         return;
@@ -236,7 +238,7 @@ export function Schritt4Ruecklaeufe() {
   }
 
   async function handleCommitExcel() {
-    if (!excelPruefung || excelPruefung.fehler_anzahl > 0) return;
+    if (!excelPruefung || excelPruefung.fehler_anzahl > 0 || !kannSchreiben || fachGesperrt) return;
     const eintraege: Vorschlagseintrag[] = excelPruefung.zeilen.map((z) => ({
       lerngruppe_id: z.lerngruppe_id,
       person_id: z.aufgeloest_person_id,
@@ -255,7 +257,10 @@ export function Schritt4Ruecklaeufe() {
         erfolg: (r) => `Excel-Rücklauf übernommen: ${uebernahmeText(r)}.`,
       },
     );
-    if (ok) setGelesen(null);
+    if (ok) {
+      setzeEntwuerfe("raster", Object.fromEntries(excelPruefung.zeilen.map((z) => [z.lerngruppe_id, null])));
+      setGelesen(null);
+    }
   }
 
   return (
@@ -430,7 +435,7 @@ export function Schritt4Ruecklaeufe() {
                   </strong>
                 </div>
                 <Knopf
-                  disabled={busy || excelPruefung.fehler_anzahl > 0 || !kannSchreiben}
+                  disabled={busy || excelPruefung.fehler_anzahl > 0 || !kannSchreiben || fachGesperrt}
                   onClick={handleCommitExcel}
                   className="rounded bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
                 >

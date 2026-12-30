@@ -5,6 +5,7 @@ import type { PortalRueckImportErgebnis, PortalStatusAnsicht } from "@fachwerk/f
 import { Meldung, Tabelle } from "@/components/ui";
 import { Knopf, Marke, TextBereich, TextFeld } from "@/components/ui-formular";
 import { formatiereDatumDe, formatiereZeitpunktDe } from "@/lib/anzeige";
+import { sendeJson } from "@/lib/api-client";
 import { useAktion } from "@/lib/formular";
 
 type Schluessel = PortalStatusAnsicht["kern_public_keys"];
@@ -228,8 +229,12 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
       {
         danach: async (res) => {
           setErzeugterCode(res.kopplungscode);
-          const rj = (await (await fetch("/api/portal")).json()) as Partial<MitStatus>;
-          if (rj.status) setStatus(rj.status);
+          const r = await sendeJson<Partial<MitStatus>>("/api/portal", undefined, {
+            method: "GET",
+            fallback: "Portal-Status konnte nicht aktualisiert werden.",
+          });
+          if (!r.ok) throw new Error(r.error);
+          if (r.data.status) setStatus(r.data.status);
         },
       },
     );

@@ -448,10 +448,12 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
     };
 
     if (d.aktion === "delete") {
+      const doppel = payload.doppelbesetzung;
       kopie = kopie.flatMap((z) =>
         z.lerngruppe_id === payload.lerngruppe_id &&
         z.person_id === payload.person_id &&
-        (!payload.ebene || z.ebene === payload.ebene)
+        (!payload.ebene || z.ebene === payload.ebene) &&
+        (doppel === undefined || z.doppelbesetzung === doppel)
           ? restAusserhalb(z, payload.gilt_ab, payload.gilt_bis)
           : [z],
       );
@@ -464,10 +466,11 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
     const ebene = payload.ebene ?? EBENE_ENTSCHEIDUNG;
     const giltAb = payload.gilt_ab ?? "";
     const giltBis = payload.gilt_bis ?? "";
+    const doppel = Boolean(payload.doppelbesetzung);
     // „set“ kürzt zusätzlich die Zuteilung der ersetzten Person
     const ersetztePerson = d.aktion === "set" ? (payload.ersetzt_person_id ?? payload.person_id) : null;
     kopie = kopie.flatMap((z) => {
-      if (z.lerngruppe_id !== payload.lerngruppe_id) return [z];
+      if (z.lerngruppe_id !== payload.lerngruppe_id || z.doppelbesetzung !== doppel) return [z];
       // Zuteilung der ersetzten Person (erhält Partner-HJ!) sowie überlappende Zuteilung derselben
       // Zielperson auf gleicher Ebene zeitlich split-sicher kürzen
       const betroffen = z.person_id === ersetztePerson || (z.person_id === payload.person_id && z.ebene === ebene);
@@ -481,7 +484,7 @@ export function wendeDeltaVarianteAn(abzug: PlanAbzug, variantePlanId: string): 
       gilt_bis: giltBis,
       wochenstunden_ch: payload.wochenstunden_ch ?? Math.round((payload.wochenstunden ?? 0) * 100),
       deputat_stunden_ch: payload.deputat_stunden_ch ?? Math.round((payload.deputat_stunden ?? 0) * 100),
-      doppelbesetzung: Boolean(payload.doppelbesetzung),
+      doppelbesetzung: doppel,
     });
   }
   return kopie;

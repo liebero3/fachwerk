@@ -44,7 +44,7 @@ export function Schritt5Abgleich({
   onChangeSicht: (s: AbgleichSicht) => void;
 }) {
   const { ws, kannSchreiben, oeffneLerngruppe, oeffnePerson, entwuerfe, setzeEntwuerfe } = useUv();
-  const { busyKey, meldeFehler, sendeUv } = useUvAktion();
+  const { istBusy, istBusyJetzt, meldeFehler, sendeUv } = useUvAktion();
 
   // Sicht 1 Filter, Gruppierung & inline Notiz-Editor
   const [kStufeFilter, setKStufeFilter] = useState<"alle" | "blocker" | "entscheiden" | "hinweis">("alle");
@@ -56,9 +56,15 @@ export function Schritt5Abgleich({
 
   // Sichten 2 und 3: noch nicht gespeicherte Kürzel je Lerngruppe
   const setzeEntwurf = (lg: UvLerngruppeZeile, krz: string | null) =>
-    setzeEntwuerfe("kuerzel", { [lg.lerngruppe_id]: krz === (lg.wirksam?.person_kuerzel ?? "") ? null : krz });
+    setzeEntwuerfe("kuerzel", {
+      [lg.lerngruppe_id]:
+        krz === null || krz.trim().toUpperCase() === (lg.wirksam?.person_kuerzel ?? "").trim().toUpperCase()
+          ? null
+          : krz,
+    });
   const offeneKuerzel = Object.keys(entwuerfe.kuerzel);
   const tafelRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const speichertLg = useRef(new Set<string>());
 
   // Sicht 3 Kursliste Filter
   const [kursFilter, setKursFilter] = useState({ jahrgang: "", fach: "", schiene: "", status: "alle" as KursStatus });
@@ -122,6 +128,7 @@ export function Schritt5Abgleich({
   }, [ws.lehrkraefte, lkSuche, lkFachFilter, lkSort]);
 
   async function saveQuickKuerzel(lg: UvLerngruppeZeile) {
+    if (istBusyJetzt(lg.lerngruppe_id) || speichertLg.current.has(lg.lerngruppe_id)) return;
     const krz = kuerzelWert(lg).trim().toUpperCase();
     if (!krz) {
       if (lg.wirksam) {
@@ -136,17 +143,22 @@ export function Schritt5Abgleich({
       meldeFehler(`Kürzel „${krz}“ nicht im Kollegium gefunden.`);
       return;
     }
-    const ok = await sendeUv(
-      "entscheidung_speichern",
-      { lerngruppe_id: lg.lerngruppe_id, unteraktion: "setzen", person_id: p.person_id },
-      {
-        key: lg.lerngruppe_id,
-        fehler: "Direkteingabe fehlgeschlagen.",
-        erfolg: `${lg.fach_kuerzel} ${lg.bezeichnung}: ${p.kuerzel} gespeichert.`,
-        umkehrbar: true,
-      },
-    );
-    if (ok) setzeEntwurf(lg, null);
+    speichertLg.current.add(lg.lerngruppe_id);
+    try {
+      const ok = await sendeUv(
+        "entscheidung_speichern",
+        { lerngruppe_id: lg.lerngruppe_id, unteraktion: "setzen", person_id: p.person_id },
+        {
+          key: lg.lerngruppe_id,
+          fehler: "Direkteingabe fehlgeschlagen.",
+          erfolg: `${lg.fach_kuerzel} ${lg.bezeichnung}: ${p.kuerzel} gespeichert.`,
+          umkehrbar: true,
+        },
+      );
+      if (ok) setzeEntwurf(lg, null);
+    } finally {
+      speichertLg.current.delete(lg.lerngruppe_id);
+    }
   }
 
   function handleTafelKeyNav(
@@ -281,7 +293,7 @@ export function Schritt5Abgleich({
               className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs sm:min-w-52"
             />
             <Knopf
-              disabled={busyKey === k.konflikt_key}
+              disabled={istBusy(k.konflikt_key)}
               onClick={() => saveKonfliktStatusNow(k, editKonflikt.status, editKonflikt.notiz)}
               className="rounded bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-800"
             >
@@ -326,7 +338,7 @@ export function Schritt5Abgleich({
             verwirft.
           </span>
           <Knopf
-            onClick={() => setzeEntwuerfe("kuerzel", Object.fromEntries(offeneKuerzel.map((id) => [id, null])))}
+            onClick={() => setzeEntwuerfe("kuerzel", null)}
             className="rounded border border-amber-400 bg-white px-2.5 py-1 font-medium hover:bg-amber-100"
           >
             Alle verwerfen
@@ -572,7 +584,7 @@ export function Schritt5Abgleich({
                                   }}
                                   type="text"
                                   value={displayVal}
-                                  readOnly={busyKey === lg.lerngruppe_id}
+                                  readOnly={istBusy(lg.lerngruppe_id)}
                                   aria-label={`${kl} ${f.kuerzel} (${formatHours(lg.wochenstunden_ch)} Std.)`}
                                   onChange={(e) => setzeEntwurf(lg, e.target.value.toUpperCase())}
                                   onKeyDown={(e) => handleTafelKeyNav(rIdx, cIdx, lg, e)}
@@ -693,7 +705,7 @@ export function Schritt5Abgleich({
                         <input
                           type="text"
                           value={val}
-                          readOnly={busyKey === k.lerngruppe_id}
+                          readOnly={istBusy(k.lerngruppe_id)}
                           aria-label={`Lehrkraft für Kurs ${k.bezeichnung}`}
                           onChange={(e) => setzeEntwurf(k, e.target.value.toUpperCase())}
                           onKeyDown={(e) => {

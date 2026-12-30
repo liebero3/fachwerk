@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type { UvFachStatusZeile, UvLehrkraftZeile, UvWorkspaceDaten } from "@fachwerk/fach";
 import type { Spalte, Statusmeldung } from "@/components/ui";
@@ -15,34 +15,59 @@ interface AktionsOptionen<T> {
   /** Kennung der laufenden Aktion, wenn nur eine Zeile gesperrt werden soll. */
   key?: string;
   /** Die Erfolgsmeldung bietet „Rückgängig“ an. */
-  umkehrbar?: boolean;
+  umkehrbar?: boolean | ((daten: T) => boolean);
 }
 
-export type Melde = (msg: Statusmeldung & { umkehrbar?: boolean }) => void;
+export type Melde = (msg: (Statusmeldung & { umkehrbar?: boolean }) | null) => void;
+
+export type UvAktionApi = ReturnType<typeof useAktion>;
 
 /** Sperre und Rückmeldung für schreibende API-Aufrufe; `sende` liefert die Antwort oder bei Fehlern `null`. */
 export function useAktion(melde: Melde) {
   const router = useRouter();
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const meldeFehler = (text: string) => melde({ type: "err", text });
+  const laufendRef = useRef<Map<string, number>>(new Map());
+  const offenRef = useRef(0);
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const meldeFehler = useCallback((text: string) => melde({ type: "err", text }), [melde]);
 
-  async function sende<T = unknown>(url: string, body: unknown, opts: AktionsOptionen<T> = {}): Promise<T | null> {
-    setBusyKey(opts.key ?? "aktion");
-    const r = await sendeJson<T>(url, body, { fallback: opts.fehler });
-    setBusyKey(null);
-    if (!r.ok) {
-      meldeFehler(r.error);
-      return null;
-    }
-    if (opts.erfolg) {
-      const text = typeof opts.erfolg === "string" ? opts.erfolg : opts.erfolg(r.data);
-      melde({ type: "ok", text, umkehrbar: opts.umkehrbar });
-      router.refresh();
-    }
-    return r.data;
-  }
+  const istBusy = useCallback((key?: string) => (key ? busyKeys.has(key) : busyKeys.size > 0), [busyKeys]);
+  const istBusyJetzt = useCallback(
+    (key?: string) => (key ? (laufendRef.current.get(key) ?? 0) > 0 : offenRef.current > 0),
+    [],
+  );
 
-  return { busy: busyKey !== null, busyKey, meldeFehler, sende };
+  const sende = useCallback(
+    async <T = unknown,>(url: string, body: unknown, opts: AktionsOptionen<T> = {}): Promise<T | null> => {
+      const key = opts.key ?? "aktion";
+      melde(null);
+      offenRef.current += 1;
+      laufendRef.current.set(key, (laufendRef.current.get(key) ?? 0) + 1);
+      setBusyKeys(new Set(laufendRef.current.keys()));
+      try {
+        const r = await sendeJson<T>(url, body, { fallback: opts.fehler });
+        if (!r.ok) {
+          meldeFehler(r.error);
+          return null;
+        }
+        if (opts.erfolg) {
+          const text = typeof opts.erfolg === "string" ? opts.erfolg : opts.erfolg(r.data);
+          const umkehrbar = typeof opts.umkehrbar === "function" ? opts.umkehrbar(r.data) : opts.umkehrbar;
+          melde({ type: "ok", text, umkehrbar });
+          router.refresh();
+        }
+        return r.data;
+      } finally {
+        offenRef.current = Math.max(0, offenRef.current - 1);
+        const rest = (laufendRef.current.get(key) ?? 1) - 1;
+        if (rest <= 0) laufendRef.current.delete(key);
+        else laufendRef.current.set(key, rest);
+        setBusyKeys(new Set(laufendRef.current.keys()));
+      }
+    },
+    [melde, meldeFehler, router],
+  );
+
+  return { busy: busyKeys.size > 0, istBusy, istBusyJetzt, meldeFehler, sende };
 }
 
 /** Noch nicht übernommene Eingaben je Lerngruppe; sie überstehen Schritt-, Sicht- und Fachwechsel. */
@@ -64,9 +89,15 @@ interface UvKontext {
   oeffnePerson: (personId: string) => void;
   oeffneLerngruppe: (lgId: string) => void;
   melde: Melde;
+  aktion: UvAktionApi;
   entwuerfe: UvEntwuerfe;
-  /** Setzt oder verwirft (`null`) die Eingabe zu einzelnen Lerngruppen. */
-  setzeEntwuerfe: <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null>) => void;
+  /** Setzt oder verwirft (`null`) die Eingabe zu einzelnen Lerngruppen; `null` statt Objekt leert die ganze Art. */
+  setzeEntwuerfe: <A extends keyof UvEntwuerfe>(
+    art: A,
+    teil: Record<string, UvEntwuerfe[A][string] | null> | null,
+  ) => void;
+  /** Meldet, ob eine geöffnete Schublade ungespeicherte Texteingaben hält (z. B. Kurzbegründung). */
+  setzeSchubladeUngespeichert: (offen: boolean) => void;
 }
 
 const Kontext = createContext<UvKontext | null>(null);
@@ -78,14 +109,14 @@ export function useUv(): UvKontext {
   return kontext;
 }
 
-/** Wie `useAktion`, fest auf `/api/uv` und den geöffneten Planstand bezogen. */
+/** Wie `useAktion`, fest auf `/api/uv` und den geöffneten Planstand bezogen (teilt Sperrzustand im UV-Kontext). */
 export function useUvAktion() {
-  const { ws, melde } = useUv();
-  const { sende, ...rest } = useAktion(melde);
+  const { ws, aktion } = useUv();
+  const { sende, ...rest } = aktion;
   return {
     ...rest,
-    sendeUv: <T = unknown,>(aktion: string, felder: Record<string, unknown>, opts?: AktionsOptionen<T>) =>
-      sende<T>("/api/uv", { aktion, plan_id: ws.plan.plan_id, ...felder }, opts),
+    sendeUv: <T = unknown,>(aktionName: string, felder: Record<string, unknown>, opts?: AktionsOptionen<T>) =>
+      sende<T>("/api/uv", { aktion: aktionName, plan_id: ws.plan.plan_id, ...felder }, opts),
   };
 }
 

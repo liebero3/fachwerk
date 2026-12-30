@@ -327,7 +327,7 @@ export function GvpAusgabeUndFassungenPanel({
                   {f.aktenzeichen && <span>Az.: <strong>{f.aktenzeichen}</strong></span>}
                 </div>
 
-                {editFassungId === f.fassung_id && (
+                {!readOnly && editFassungId === f.fassung_id && (
                   <form onSubmit={handleSaveNachweise} className="mt-2 grid gap-2 rounded bg-slate-50 p-3 sm:grid-cols-3">
                     <TextFeld label="Geprüft am" type="date" {...nw.feld("geprueft_am")} {...NACHWEIS_STIL} />
                     <TextFeld label="Benehmen am" type="date" {...nw.feld("benehmen_am")} {...NACHWEIS_STIL} />

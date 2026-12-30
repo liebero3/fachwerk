@@ -168,7 +168,7 @@ export function PersonenblattClient({
           >
             {showAbgangSim ? "Abgangsvorschau ausblenden" : "Abgangsvorschau simulieren"}
           </button>
-          {blatt.person.personalgruppe === "Lehrkraft" && (
+          {blatt.person.personalgruppe === "Lehrkraft" && !blatt.person.ist_platzhalter && (
             <Link
               href={`/varianten/ausfall?plan=${encodeURIComponent(blatt.planstand.plan_id)}&person=${encodeURIComponent(blatt.person.person_id)}`}
               className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"

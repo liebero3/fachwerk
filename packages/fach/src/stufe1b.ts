@@ -803,6 +803,7 @@ function pruefeDeltaGegenBestand(
     ersetzt_person_id?: string | null;
     gilt_ab: string;
     gilt_bis: string;
+    doppelbesetzung?: boolean;
   },
   aktuelleZuteilungen: ZuteilungRec[],
 ): { ok: true } | { ok: false; grund: string; status: number; istKonflikt?: boolean } {
@@ -855,12 +856,18 @@ function pruefeDeltaGegenBestand(
     if (!abzug.personen.some((p) => p.person_id === payload.ersetzt_person_id)) {
       return ungueltig(`Zu ersetzende Person nicht gefunden: ${payload.ersetzt_person_id}`);
     }
-    if (!imZeitraum.some((z) => z.person_id === payload.ersetzt_person_id)) {
+    if (
+      !imZeitraum.some(
+        (z) =>
+          z.person_id === payload.ersetzt_person_id &&
+          (payload.doppelbesetzung === undefined || z.doppelbesetzung === payload.doppelbesetzung),
+      )
+    ) {
       return konflikt(
         `Konflikt mit Hauptplan: Die zu ersetzende Zuteilung von ${payload.ersetzt_person_id} an Lerngruppe ${lg.bezeichnung} existiert im Zeitraum ${zeitraum} nicht mehr.`,
       );
     }
-  } else {
+  } else if (!payload.doppelbesetzung) {
     // N3: Ohne ersetzt_person_id darf keine andere aktive Hauptbesetzung still dupliziert werden
     const fremde = imZeitraum.find((z) => !z.doppelbesetzung && z.person_id !== payload.person_id);
     if (fremde) {
@@ -907,6 +914,7 @@ export function vergleicheVarianteMitHauptplan(
       gilt_bis?: string;
       deputat_stunden?: number;
       deputat_stunden_ch?: number;
+      doppelbesetzung?: boolean;
       begruendung?: string;
     };
     const entfernt = d.aktion === "delete";
@@ -925,6 +933,7 @@ export function vergleicheVarianteMitHauptplan(
         ersetzt_person_id: p.ersetzt_person_id ?? null,
         gilt_ab: giltAb,
         gilt_bis: giltBis,
+        doppelbesetzung: p.doppelbesetzung,
       },
       simZuteilungen,
     );
@@ -1041,6 +1050,7 @@ export function speichereVarianteZuteilungDelta(
     gilt_bis: string;
     wochenstunden_ch: Centihours;
     deputat_stunden_ch: Centihours;
+    doppelbesetzung?: boolean;
     begruendung?: string | null;
     benutzer_kennung: string;
     /** „delete“ nimmt die Zuteilung von `person_id` im Zeitraum heraus, die Lerngruppe bleibt offen. */
@@ -1057,9 +1067,15 @@ export function speichereVarianteZuteilungDelta(
       throw new Fachfehler("Zielplan ist keine gültige Arbeitsvariante.", 404);
     }
 
+    const doppel = Boolean(params.doppelbesetzung);
     // Aktuellen Varianten-Zustand nach bisherigen Deltas prüfen (erlaubt verkettete Deltas, blockt ungültige!)
     const zustandVorher = wendeDeltaVarianteAn(abzug, params.variante_plan_id);
-    const check = pruefeDeltaGegenBestand(abzug, vPlan.basis_plan_id, params, zustandVorher);
+    const check = pruefeDeltaGegenBestand(
+      abzug,
+      vPlan.basis_plan_id,
+      { ...params, doppelbesetzung: doppel },
+      zustandVorher,
+    );
     if (!check.ok) {
       throw new Fachfehler(check.grund, check.status, check.istKonflikt ? "DELTA_KONFLIKT" : "DELTA_UNGUELTIG");
     }
@@ -1073,7 +1089,7 @@ export function speichereVarianteZuteilungDelta(
       // Beim Herausnehmen ohne Ebene, damit keine tiefere Ebene derselben Person nachrückt.
       ebene: aktion === "set" ? "Entscheidung der Schulleitung" : undefined,
       ...felder(params, "gilt_ab", "gilt_bis", "wochenstunden_ch", "deputat_stunden_ch"),
-      doppelbesetzung: false,
+      doppelbesetzung: doppel,
       begruendung: params.begruendung?.trim() || undefined,
     };
 
@@ -1127,6 +1143,7 @@ export function erstelleDeltaVarianteMitAenderungen(
       gilt_bis: string;
       wochenstunden_ch: Centihours;
       deputat_stunden_ch: Centihours;
+      doppelbesetzung?: boolean;
       begruendung?: string | null;
     }>;
   },
@@ -1280,6 +1297,7 @@ export function uebernehmeDeltaVariante(
       ersetzt_person_id?: string;
       gilt_ab?: string;
       gilt_bis?: string;
+      doppelbesetzung?: boolean;
     };
     assertFachNichtAbgeschlossen(vorabAbzug, basisRow, p.lerngruppe_id);
     const check = pruefeDeltaGegenBestand(
@@ -1346,12 +1364,14 @@ export function uebernehmeDeltaVariante(
       const zielFuerLg = zielZuteilungen.filter((z) => z.lerngruppe_id === lgId);
       const altZeilen = conn.db.select().from(zuteilung).where(eq(zuteilung.lerngruppe_id, lgId)).all();
       const altMeta = new Map(
-        altZeilen.map((a) => [`${a.person_id}|${a.ebene}|${a.gilt_ab}|${a.gilt_bis}`, a]),
+        altZeilen.map((a) => [`${a.person_id}|${a.ebene}|${a.gilt_ab}|${a.gilt_bis}|${Number(a.doppelbesetzung)}`, a]),
       );
 
       conn.db.delete(zuteilung).where(eq(zuteilung.lerngruppe_id, lgId)).run();
       for (const z of zielFuerLg) {
-        const unveraendert = altMeta.get(`${z.person_id}|${z.ebene}|${z.gilt_ab}|${z.gilt_bis}`);
+        const unveraendert = altMeta.get(
+          `${z.person_id}|${z.ebene}|${z.gilt_ab}|${z.gilt_bis}|${Number(z.doppelbesetzung)}`,
+        );
         conn.db
           .insert(zuteilung)
           .values({

@@ -18,6 +18,10 @@ describe("mitKomma", () => {
     ["Bereich 1.1 Schulleitung → 1.2 Verwaltung", "Bereich 1.1 Schulleitung → 1.2 Verwaltung"],
     ["vom 01.02.2028 bis 2028-07-31", "vom 01.02.2028 bis 2028-07-31"],
     ["12.25 Std.", "12,25 Std."],
+    [
+      "Stunden/Deputat weichen ab: UV = 2.5/2.5 Std. vs. SVWS = 3.0/3.0 Std.",
+      "Stunden/Deputat weichen ab: UV = 2,5/2,5 Std. vs. SVWS = 3/3 Std.",
+    ],
   ])("%s", (vorher, nachher) => expect(mitKomma(vorher)).toBe(nachher));
 });
 
@@ -25,6 +29,9 @@ describe("lerngruppeMitJahrgang", () => {
   it.each([
     ["Q2", "Q2 LK1", "Q2 LK1"],
     ["05", "5a", "5a"],
+    ["05", "05a", "05a"],
+    ["07", "07a", "07a"],
+    ["7", "07a", "07a"],
     ["9", "WP Informatik", "9 WP Informatik"],
   ])("%s und %s", (jahrgang, bezeichnung, text) => expect(lerngruppeMitJahrgang(jahrgang, bezeichnung)).toBe(text));
 });

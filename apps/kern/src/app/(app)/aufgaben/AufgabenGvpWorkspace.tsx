@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type {
   AufgabenGvpWorkspaceDaten,
@@ -231,20 +232,44 @@ export function AufgabenGvpWorkspace({
     [alleKnoten, selectedId],
   );
 
-  // Neu-/Bearbeiten-Formular für Aufgaben
+  // Neu-/Bearbeiten-Formular für Aufgaben (Ziel beim Öffnen festnageln, damit Hintergrund-Reloads/Rückgängig nicht umhängen)
   const [editMode, setEditMode] = useState<"none" | "new" | "edit">("none");
+  const [editZiel, setEditZiel] = useState<{
+    aufgabe_id: string;
+    bezeichnung: string;
+    version: number;
+    gvp_sortierung: number | null;
+    aktiv: boolean;
+    fuehrende_quelle: GvpAufgabeKnoten["fuehrende_quelle"];
+  } | null>(null);
+  const editModeRef = useRef(editMode);
+  editModeRef.current = editMode;
   const af = useFormular(NEUE_AUFGABE);
-  const bearbeitet = editMode === "edit" ? selectedAufgabe : null;
+  const bearbeitet = editMode === "edit" ? editZiel : null;
   const svwsGefuehrt = bearbeitet?.fuehrende_quelle === "SVWS";
 
   // Stand beim Öffnen des Formulars; Abweichungen davon sind noch nicht gespeichert
   const [afStart, setAfStart] = useState(NEUE_AUFGABE);
   const formularOffen = editMode !== "none" && JSON.stringify(af.werte) !== JSON.stringify(afStart);
   useUngespeichert(formularOffen);
-  function oeffneFormular(modus: "new" | "edit", werte: typeof NEUE_AUFGABE) {
+  const [fokusZiel, setFokusZiel] = useState<{ wohin: "formular" | "blatt"; nr: number } | null>(null);
+  function schliesseFormular(zurueckInsBlatt = false) {
+    if (zurueckInsBlatt) setFokusZiel((alt) => ({ wohin: "blatt", nr: (alt?.nr ?? 0) + 1 }));
+    setEditMode("none");
+    setEditZiel(null);
+    setAfStart(NEUE_AUFGABE);
+    af.setze(NEUE_AUFGABE);
+  }
+  function oeffneFormular(
+    modus: "new" | "edit",
+    werte: typeof NEUE_AUFGABE,
+    ziel: typeof editZiel = null,
+  ) {
     if (!darfVerwerfen(formularOffen)) return;
+    setFokusZiel((alt) => ({ wohin: "formular", nr: (alt?.nr ?? 0) + 1 }));
     setAfStart(werte);
     af.setze(werte);
+    setEditZiel(modus === "edit" ? ziel : null);
     setEditMode(modus);
   }
 
@@ -277,7 +302,7 @@ export function AufgabenGvpWorkspace({
     if (!r.ok || !r.data.workspace) throw new Error("Aufgaben konnten nicht neu geladen werden.");
     setWs(r.data.workspace);
     topf.setze(budgets(r.data.workspace.plan));
-    if (selectAufgabeId) setSelectedId(selectAufgabeId);
+    if (selectAufgabeId && editModeRef.current === "none") setSelectedId(selectAufgabeId);
   }
 
   type Antwort = Record<string, unknown>;
@@ -288,6 +313,7 @@ export function AufgabenGvpWorkspace({
     erfolg?: string | ((json: Antwort) => string),
     nextSelectId?: string,
     gegenaktion?: (json: Antwort) => Antwort | Antwort[] | null,
+    teilabbruchHinweis?: string,
   ) {
     return sende<Antwort>("/api/aufgaben", body, {
       erfolg,
@@ -300,7 +326,34 @@ export function AufgabenGvpWorkspace({
           const auftraege = [auftrag].flat();
           for (const [i, a] of auftraege.entries()) {
             const letzter = i === auftraege.length - 1;
-            if (!(await postAktion(a, letzter ? "Änderung zurückgenommen." : undefined, nextSelectId))) return;
+            const res = await sende<Antwort>("/api/aufgaben", a, {
+              erfolg: letzter ? "Änderung zurückgenommen." : undefined,
+              danach: letzter
+                ? (erg) =>
+                    reloadWorkspace(nextSelectId ?? (typeof erg.aufgabe_id === "string" ? erg.aufgabe_id : undefined))
+                : undefined,
+            });
+            if (!res) {
+              if (auftraege.length > 1 && i > 0) {
+                const basisHinweis =
+                  teilabbruchHinweis ??
+                  "Rückgängig nur teilweise ausgeführt: Der erste Schritt wurde bereits ausgeführt, der Folgeschritt ist jedoch fehlgeschlagen. Bitte den aktuellen Stand prüfen und ggf. manuell wiederherstellen.";
+                let neuGeladen = true;
+                try {
+                  await reloadWorkspace(nextSelectId);
+                } catch {
+                  neuGeladen = false;
+                }
+                const ladeZusatz = neuGeladen
+                  ? ""
+                  : " Zudem konnte die Anzeige nicht aktualisiert werden – bitte die Seite neu laden.";
+                setMsg((alt) => ({
+                  type: "err",
+                  text: `${basisHinweis}${alt?.text ? ` (Ursache: ${alt.text})` : ""}${ladeZusatz}`,
+                }));
+              }
+              return;
+            }
           }
         };
       },
@@ -323,16 +376,16 @@ export function AufgabenGvpWorkspace({
   const entferneEinsatz = (json: Antwort) => ({ aktion: "entferne_einsatz", einsatz_id: json.einsatz_id });
 
   /** Wechselt das Aufgabenblatt; nicht gespeicherte Formulareingaben nur nach Rückfrage. */
-  function waehleAufgabe(aufgabeId: string | null) {
-    if (!darfVerwerfen(formularOffen)) return false;
+  function waehleAufgabe(aufgabeId: string | null, ohneRueckfrage = false) {
+    if (!ohneRueckfrage && !darfVerwerfen(formularOffen)) return false;
     setSelectedId(aufgabeId);
-    setEditMode("none");
+    if (editMode !== "none") schliesseFormular();
     setWechselEinsatzId(null);
     return true;
   }
 
-  function zeigeAufgabe(aufgabeId: string) {
-    if (!waehleAufgabe(aufgabeId)) return;
+  function zeigeAufgabe(aufgabeId: string, ohneRueckfrage = false) {
+    if (!waehleAufgabe(aufgabeId, ohneRueckfrage)) return;
     const inaktiv = ws.inaktive_aufgaben.some((a) => a.aufgabe_id === aufgabeId);
     setFilter(inaktiv ? "inaktiv" : "alle");
     setQuery("");
@@ -350,11 +403,26 @@ export function AufgabenGvpWorkspace({
     setWechselEinsatzId(null);
   }
 
-  // Treffer der Schnellsuche öffnen, auch wenn die Seite schon geladen ist
-  const gesucht = useRef(initialAufgabeId);
+  // Treffer der Schnellsuche oder URL-Wechsel öffnen und danach aus der Adresse entfernen,
+  // damit ein erneuter Aufruf derselben Aufgabe wieder auslöst (Links prüft `vorLink`).
+  const adresse = useSearchParams();
+  const gesuchteAufgabe = adresse.get("aufgabe");
+  const gesucht = useRef<string | null>(null);
   useEffect(() => {
-    if (initialAufgabeId && initialAufgabeId !== gesucht.current) zeigeAufgabe(initialAufgabeId);
-    gesucht.current = initialAufgabeId;
+    if (gesuchteAufgabe && gesuchteAufgabe !== gesucht.current) {
+      gesucht.current = gesuchteAufgabe;
+      zeigeAufgabe(gesuchteAufgabe, true);
+      const params = new URLSearchParams(window.location.search);
+      params.delete("aufgabe");
+      const qs = params.toString();
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
+      );
+      return;
+    }
+    if (!gesuchteAufgabe) gesucht.current = null;
   });
 
   // Neben dem Baum läuft das Blatt mit; unter der Breite `lg` steht es darunter und wird herangerollt
@@ -364,38 +432,67 @@ export function AufgabenGvpWorkspace({
     if (blatt && !window.matchMedia("(min-width: 64rem)").matches) blatt.scrollIntoView({ block: "start" });
   }
 
+  // Beim Öffnen/Schließen des Aufgabenformulars den Tastaturfokus im rechten Bereich halten
+  useEffect(() => {
+    if (tab !== "baum" || !fokusZiel) return;
+    if (fokusZiel.wohin === "formular" && editMode !== "none") {
+      rolleZumBlatt();
+      const ziel = blattRef.current?.querySelector<HTMLElement>(
+        "form input:not(:disabled), form select:not(:disabled), form textarea:not(:disabled), form h2",
+      );
+      ziel?.focus({ preventScroll: true });
+      setFokusZiel(null);
+    } else if (fokusZiel.wohin === "blatt" && editMode === "none") {
+      const ziel = blattRef.current?.querySelector<HTMLElement>("[data-bearbeiten-knopf], h2");
+      ziel?.focus({ preventScroll: true });
+      setFokusZiel(null);
+    }
+  }, [tab, editMode, fokusZiel]);
+
   function openNewAufgabe() {
     setTab("baum");
     oeffneFormular("new", NEUE_AUFGABE);
   }
 
   function openEditAufgabe(a: GvpAufgabeKnoten) {
-    oeffneFormular("edit", {
-      bezeichnung: a.bezeichnung,
-      art: a.art,
-      funktionsart: a.funktionsart ?? "",
-      gvp_bereich: a.gvp_bereich ?? "",
-      aufgabenbeschreibung: a.aufgabenbeschreibung ?? "",
-      uebergeordnete_aufgabe_id: a.uebergeordnete_aufgabe_id ?? "",
-      ziel_id: a.ziel_id ?? "",
-      fundstelle: a.fundstelle ?? "",
-      besetzung_durch: a.besetzung_durch ?? "Schulleitung",
-      herkunft: a.herkunft || "Organisation",
-      soll_personen: a.soll_personen?.toString() ?? "",
-      soll_vertretung: a.soll_vertretung?.toString() ?? "",
-      anrechnung_vorgesehen: formatHours(a.anrechnung_vorgesehen_ch),
-      anrechnung_aus: a.anrechnung_aus ?? TOPF_SCHULE,
-      voraussetzung_ids: a.voraussetzungen.map((v) => v.qualifikation_id),
-    });
+    oeffneFormular(
+      "edit",
+      {
+        bezeichnung: a.bezeichnung,
+        art: a.art,
+        funktionsart: a.funktionsart ?? "",
+        gvp_bereich: a.gvp_bereich ?? "",
+        aufgabenbeschreibung: a.aufgabenbeschreibung ?? "",
+        uebergeordnete_aufgabe_id: a.uebergeordnete_aufgabe_id ?? "",
+        ziel_id: a.ziel_id ?? "",
+        fundstelle: a.fundstelle ?? "",
+        besetzung_durch: a.besetzung_durch ?? "Schulleitung",
+        herkunft: a.herkunft || "Organisation",
+        soll_personen: a.soll_personen?.toString() ?? "",
+        soll_vertretung: a.soll_vertretung?.toString() ?? "",
+        anrechnung_vorgesehen: formatHours(a.anrechnung_vorgesehen_ch),
+        anrechnung_aus: a.anrechnung_aus ?? TOPF_SCHULE,
+        voraussetzung_ids: a.voraussetzungen.map((v) => v.qualifikation_id),
+      },
+      {
+        aufgabe_id: a.aufgabe_id,
+        bezeichnung: a.bezeichnung,
+        version: a.version,
+        gvp_sortierung: a.gvp_sortierung,
+        aktiv: a.aktiv,
+        fuehrende_quelle: a.fuehrende_quelle,
+      },
+    );
   }
 
   async function handleSaveAufgabe(e: React.FormEvent) {
     e.preventDefault();
+    if (editMode === "edit" && !bearbeitet) return;
     const { anrechnung_vorgesehen, ...w } = af.werte;
     const res = await postAktion(
       {
         aktion: "speichere_aufgabe",
-        aufgabe_id: editMode === "edit" ? selectedAufgabe?.aufgabe_id : null,
+        aufgabe_id: editMode === "edit" ? bearbeitet!.aufgabe_id : null,
         plan_id: planId,
         erwartete_version: bearbeitet?.version,
         ...w,
@@ -415,7 +512,10 @@ export function AufgabenGvpWorkspace({
       },
       editMode === "edit" ? "Aufgabe gespeichert." : "Neue Aufgabe angelegt.",
     );
-    if (res) setEditMode("none");
+    if (res) {
+      schliesseFormular(true);
+      if (typeof res.aufgabe_id === "string") setSelectedId(res.aufgabe_id);
+    }
   }
 
   function handleToggleAktiv(a: GvpAufgabeKnoten) {
@@ -469,6 +569,11 @@ export function AufgabenGvpWorkspace({
     const { person_id, datum } = wf.werte;
     if (!wechselEinsatzId || !person_id || !datum) return;
     const bisher = selectedAufgabe?.traeger.find((t) => t.einsatz_id === wechselEinsatzId);
+    const bisherEndeHinweis = bisher
+      ? bisher.endet_am
+        ? `Enddatum von ${bisher.kuerzel} (zuvor ${bisher.endet_am})`
+        : `Enddatum von ${bisher.kuerzel} (zuvor ohne Enddatum)`
+      : "Enddatum des bisherigen Einsatzes";
     const res = await postAktion(
       { aktion: "wechsel_ab_datum", einsatz_id: wechselEinsatzId, nachfolge_person_id: person_id, ab_datum: datum },
       (json) => {
@@ -489,6 +594,7 @@ export function AufgabenGvpWorkspace({
               { aktion: "entferne_einsatz", einsatz_id: json.neuer_einsatz_id },
               { ...einsatzAuftrag(selectedAufgabe.aufgabe_id, bisher), einsatz_id: bisher.einsatz_id },
             ],
+      `Rückgängig nur teilweise ausgeführt: Der neue Einsatz wurde bereits entfernt, der zweite Schritt (Wiederherstellen des bisherigen Einsatzes) ist jedoch fehlgeschlagen. Bitte das ${bisherEndeHinweis} prüfen und ggf. wiederherstellen.`,
     );
     if (res) {
       setWechselEinsatzId(null);
@@ -801,21 +907,21 @@ export function AufgabenGvpWorkspace({
             {/* Rechts: Aufgabenblatt oder Bearbeitungsformular */}
             <div
               ref={blattRef}
-              key={editMode === "none" ? selectedId : editMode}
+              key={editMode === "none" ? selectedId : `${editMode}-${editZiel?.aufgabe_id ?? ""}`}
               className="min-w-0 lg:sticky lg:top-3 lg:col-span-7 lg:max-h-[calc(100vh-1.5rem)] lg:self-start lg:overflow-y-auto"
             >
-              {editMode !== "none" ? (
+              {!readOnly && editMode !== "none" ? (
                 <form
                   onSubmit={handleSaveAufgabe}
                   className="rounded-lg border border-slate-200 bg-white p-4 space-y-3 text-xs"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="min-w-0 break-words text-base font-semibold text-slate-900">
-                      {editMode === "new" ? "Neue Aufgabe anlegen" : `Aufgabe bearbeiten: ${selectedAufgabe?.bezeichnung}`}
+                    <h2 tabIndex={-1} className="min-w-0 break-words text-base font-semibold text-slate-900 outline-none">
+                      {editMode === "new" ? "Neue Aufgabe anlegen" : `Aufgabe bearbeiten: ${bearbeitet?.bezeichnung ?? ""}`}
                     </h2>
                     <Knopf
                       onClick={() => {
-                        if (darfVerwerfen(formularOffen)) setEditMode("none");
+                        if (darfVerwerfen(formularOffen)) schliesseFormular(true);
                       }}
                       className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-600"
                     >
@@ -994,7 +1100,9 @@ export function AufgabenGvpWorkspace({
                           </span>
                         )}
                       </div>
-                      <h2 className="mt-1.5 break-words text-lg font-semibold text-slate-900">{selectedAufgabe.bezeichnung}</h2>
+                      <h2 tabIndex={-1} className="mt-1.5 break-words text-lg font-semibold text-slate-900 outline-none">
+                        {selectedAufgabe.bezeichnung}
+                      </h2>
                       <p className="mt-0.5 text-slate-600">
                         {selectedAufgabe.art}
                         {selectedAufgabe.funktionsart ? ` · ${selectedAufgabe.funktionsart}` : ""}
@@ -1004,11 +1112,20 @@ export function AufgabenGvpWorkspace({
                     </div>
                     {!readOnly && (
                       <div className="flex flex-wrap items-center gap-2">
-                        <Knopf mass="px-2.5 py-1 font-medium" onClick={() => openEditAufgabe(selectedAufgabe)}>
+                        <Knopf
+                          data-bearbeiten-knopf=""
+                          mass="px-2.5 py-1 font-medium"
+                          onClick={() => openEditAufgabe(selectedAufgabe)}
+                        >
                           Bearbeiten
                         </Knopf>
                         {!(selectedAufgabe.fuehrende_quelle === "SVWS" && selectedAufgabe.aktiv) && (
-                          <Knopf mass="px-2.5 py-1 font-medium" onClick={() => handleToggleAktiv(selectedAufgabe)}>
+                          <Knopf
+                            mass="px-2.5 py-1 font-medium"
+                            zusatz="disabled:opacity-50"
+                            disabled={busy}
+                            onClick={() => handleToggleAktiv(selectedAufgabe)}
+                          >
                             {selectedAufgabe.aktiv ? "Deaktivieren" : "Reaktivieren"}
                           </Knopf>
                         )}
@@ -1114,16 +1231,18 @@ export function AufgabenGvpWorkspace({
                                     </Knopf>
                                   )}
                                   <Knopf
+                                    disabled={busy}
                                     onClick={() =>
                                       postAktion(
                                         { aktion: "entferne_einsatz", einsatz_id: t.einsatz_id },
                                         `${t.kuerzel} als ${t.rolle} entfernt.`,
                                         selectedAufgabe.aufgabe_id,
-                                        // Eine Befristung ließe sich nicht wieder eintragen
-                                        () => (t.befristet_bis ? null : einsatzAuftrag(selectedAufgabe.aufgabe_id, t)),
+                                        selectedAufgabe.aktiv
+                                          ? () => einsatzAuftrag(selectedAufgabe.aufgabe_id, t)
+                                          : undefined,
                                       )
                                     }
-                                    className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-800 hover:bg-red-50"
+                                    className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-800 hover:bg-red-50 disabled:opacity-50"
                                   >
                                     Entfernen
                                   </Knopf>
@@ -1150,7 +1269,7 @@ export function AufgabenGvpWorkspace({
                               )}
                             </div>
 
-                            {wechselEinsatzId === t.einsatz_id && (
+                            {traegerAenderbar && wechselEinsatzId === t.einsatz_id && (
                               <form
                                 onSubmit={handleWechselAbDatum}
                                 className="mt-2 flex flex-wrap items-end gap-2 rounded bg-blue-50/70 p-2"
@@ -1337,10 +1456,11 @@ export function AufgabenGvpWorkspace({
                         </div>
                         {!readOnly && (
                           <Knopf
+                            disabled={busy}
                             onClick={() =>
                               speichereVorgang("entfernen", LEERER_VORGANG, "Besetzungsvorgang abgeschlossen/entfernt.")
                             }
-                            className="rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-950"
+                            className="rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-950 disabled:opacity-50"
                           >
                             Abschließen
                           </Knopf>
@@ -1866,7 +1986,7 @@ export function AufgabenGvpWorkspace({
         <GvpAusgabeUndFassungenPanel
           ws={ws}
           readOnly={readOnly}
-          onSelectAufgabe={zeigeAufgabe}
+          onSelectAufgabe={(id) => zeigeAufgabe(id)}
           onReload={() => reloadWorkspace()}
           busy={busy}
           sende={sende}

@@ -58,7 +58,7 @@ export function SekretariatClient({
   // Externer Vertrag bearbeiten
   const [extEditId, setExtEditId] = useState<string | null>(null);
   const ext = useFormular({ dienstherr: "", befristet_bis: "" });
-  useUngespeichert(Boolean(nw.werte.nachweis || nw.werte.gueltig_bis || ber.werte.text || extEditId));
+  useUngespeichert(Boolean(nw.werte.nachweis || (!nw.werte.unbefristet && nw.werte.gueltig_bis) || ber.werte.text || extEditId));
 
   async function reload() {
     const qs = ws.plan_id ? `?plan=${encodeURIComponent(ws.plan_id)}` : "";
@@ -200,7 +200,16 @@ export function SekretariatClient({
                   className={`${EINGABE} disabled:bg-slate-100`}
                 />
                 <label className="mt-1.5 flex items-center gap-1.5 text-slate-700">
-                  <input type="checkbox" {...nw.haken("unbefristet")} />
+                  <input
+                    type="checkbox"
+                    checked={nw.werte.unbefristet}
+                    onChange={(e) =>
+                      nw.setze({
+                        unbefristet: e.target.checked,
+                        ...(e.target.checked ? { gueltig_bis: "" } : {}),
+                      })
+                    }
+                  />
                   <span>unbefristet gültig</span>
                 </label>
               </div>

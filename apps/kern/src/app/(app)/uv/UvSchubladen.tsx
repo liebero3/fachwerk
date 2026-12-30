@@ -31,17 +31,18 @@ function VorschauPerson({
   titel,
   person,
   rang,
+  onOeffnePerson,
 }: {
   titel: string;
   person: NonNullable<UmbesetzungsVorschauDaten["abgebende_person"]>;
   rang?: string;
+  onOeffnePerson: (personId: string) => void;
 }) {
-  const { oeffnePerson } = useUv();
   return (
     <div className="rounded border border-slate-200 bg-white p-2">
       <div className="text-[10px] text-slate-500">{titel}</div>
       <Knopf
-        onClick={() => oeffnePerson(person.person_id)}
+        onClick={() => onOeffnePerson(person.person_id)}
         className="font-mono font-semibold text-slate-900 hover:underline"
       >
         {person.kuerzel} ({person.name})
@@ -89,8 +90,9 @@ export function LerngruppenSchublade({
   rueckwegPerson: UvLehrkraftZeile | null;
   onClose: () => void;
 }) {
-  const { ws, varianteId, kannSchreiben, oeffnePerson } = useUv();
+  const { ws, varianteId, kannSchreiben, oeffnePerson, setzeEntwuerfe, setzeSchubladeUngespeichert } = useUv();
   const [wahl, setWahl] = useState(() => startwerte(ws, lg));
+  const [basis, setBasis] = useState(() => startwerte(ws, lg));
   const { personId: selectedPersonId, giltAb, giltBis, bemerkung } = wahl;
   const [zeigeAlle, setZeigeAlle] = useState(false);
   const [suchFilter, setSuchFilter] = useState("");
@@ -109,12 +111,18 @@ export function LerngruppenSchublade({
 
   // Nach dem Speichern oder Rückgängigmachen gelten die neuen Werte; andere Aktualisierungen lassen die Eingaben stehen
   const start = JSON.stringify(startwerte(ws, lg));
-  const geaendert = JSON.stringify(wahl) !== start;
-  const begruendungOffen = bemerkung !== (JSON.parse(start) as typeof wahl).bemerkung;
+  const geaendert = JSON.stringify(wahl) !== JSON.stringify(basis);
+  const begruendungOffen = bemerkung !== basis.bemerkung;
   useUngespeichert(begruendungOffen);
+  useEffect(() => {
+    setzeSchubladeUngespeichert(begruendungOffen);
+    return () => setzeSchubladeUngespeichert(false);
+  }, [begruendungOffen, setzeSchubladeUngespeichert]);
 
   useEffect(() => {
-    setWahl(JSON.parse(start) as typeof wahl);
+    const anfang = JSON.parse(start) as typeof wahl;
+    setWahl(anfang);
+    setBasis(anfang);
     setTauschOffen(false);
     setTauschPartnerId("");
   }, [start]);
@@ -148,7 +156,7 @@ export function LerngruppenSchublade({
       setVorschauLaedt(false);
     });
     return () => ctrl.abort();
-  }, [ws.plan.plan_id, varianteId, lg.lerngruppe_id, selectedPersonId, giltAb, giltBis]);
+  }, [ws, varianteId, lg.lerngruppe_id, selectedPersonId, giltAb, giltBis]);
 
   // Neutrale Liste qualifizierter Lehrkräfte in FESTER alphabetischer Ordnung nach Kürzel (kein Ranking!)
   const kandidaten = useMemo(() => {
@@ -206,14 +214,47 @@ export function LerngruppenSchublade({
 
   async function handleSaveEntscheidung() {
     if (!selectedPersonId) return;
-    await entscheide(
+    const gespeichert = {
+      personId: selectedPersonId,
+      giltAb,
+      giltBis,
+      bemerkung: bemerkung.trim(),
+    };
+    const ok = await entscheide(
       "setzen",
-      { person_id: selectedPersonId, gilt_ab: giltAb, gilt_bis: giltBis, bemerkung: bemerkung.trim() || null },
+      {
+        person_id: gespeichert.personId,
+        gilt_ab: gespeichert.giltAb,
+        gilt_bis: gespeichert.giltBis,
+        bemerkung: gespeichert.bemerkung || null,
+      },
       {
         fehler: "Entscheidung konnte nicht gespeichert werden.",
         erfolg: `Entscheidung für ${lg.bezeichnung} (${lg.fach_kuerzel}) gespeichert.`,
       },
     );
+    if (ok) {
+      setWahl(gespeichert);
+      setBasis(gespeichert);
+      setzeEntwuerfe("kuerzel", { [lg.lerngruppe_id]: null });
+    }
+  }
+
+  async function handleZurueckAufVorschlag() {
+    const ok = await entscheide(
+      "zurueck_auf_vorschlag",
+      {},
+      {
+        fehler: "Zurücksetzen fehlgeschlagen.",
+        erfolg: `${lg.bezeichnung} auf Vorbelegung/Vorschlag zurückgesetzt.`,
+      },
+    );
+    if (ok) {
+      const anfang = JSON.parse(start) as typeof wahl;
+      setWahl(anfang);
+      setBasis(anfang);
+      setzeEntwuerfe("kuerzel", { [lg.lerngruppe_id]: null });
+    }
   }
 
   async function handleAddDoppelbesetzung() {
@@ -236,16 +277,25 @@ export function LerngruppenSchublade({
 
   async function handleTausch() {
     if (!tauschPartnerId) return;
+    const partnerLgId = tauschPartnerId;
     const ok = await sendeUv(
       "tausch_1zu1",
-      { lerngruppe_a_id: lg.lerngruppe_id, lerngruppe_b_id: tauschPartnerId },
+      { lerngruppe_a_id: lg.lerngruppe_id, lerngruppe_b_id: partnerLgId },
       {
         fehler: "1:1-Tausch fehlgeschlagen.",
         erfolg: "1:1-Tausch durchgeführt.",
         umkehrbar: true,
       },
     );
-    if (ok) setTauschOffen(false);
+    if (ok) {
+      setzeEntwuerfe("kuerzel", { [lg.lerngruppe_id]: null, [partnerLgId]: null });
+      setTauschOffen(false);
+    }
+  }
+
+  function wechsleZuPerson(personId: string) {
+    if (!darfVerwerfen(begruendungOffen)) return;
+    oeffnePerson(personId);
   }
 
   return (
@@ -275,12 +325,7 @@ export function LerngruppenSchublade({
               {lg.entscheidung && (
                 <Knopf
                   disabled={busy}
-                  onClick={() =>
-                    entscheide("zurueck_auf_vorschlag", {}, {
-                      fehler: "Zurücksetzen fehlgeschlagen.",
-                      erfolg: `${lg.bezeichnung} auf Vorbelegung/Vorschlag zurückgesetzt.`,
-                    })
-                  }
+                  onClick={handleZurueckAufVorschlag}
                   className="rounded border border-slate-300 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                 >
                   Zurück auf Vorschlag
@@ -302,7 +347,7 @@ export function LerngruppenSchublade({
         <>
           {rueckwegPerson && (
             <Knopf
-              onClick={() => oeffnePerson(rueckwegPerson.person_id)}
+              onClick={() => wechsleZuPerson(rueckwegPerson.person_id)}
               className="mb-1 text-xs font-medium text-blue-700 hover:underline"
             >
               ← Zurück zu {rueckwegPerson.kuerzel} ({rueckwegPerson.name})
@@ -397,13 +442,18 @@ export function LerngruppenSchublade({
           <div className="space-y-2">
             <div className="grid gap-2 sm:grid-cols-2">
               {vorschau.abgebende_person && (
-                <VorschauPerson titel="Abgebende Person" person={vorschau.abgebende_person} />
+                <VorschauPerson
+                  titel="Abgebende Person"
+                  person={vorschau.abgebende_person}
+                  onOeffnePerson={wechsleZuPerson}
+                />
               )}
               {vorschau.aufnehmende_person && (
                 <VorschauPerson
                   titel="Aufnehmende Person"
                   person={vorschau.aufnehmende_person}
                   rang={vorschau.aufnehmende_person.rang}
+                  onOeffnePerson={wechsleZuPerson}
                 />
               )}
             </div>
@@ -613,13 +663,14 @@ export function LerngruppenSchublade({
                 </span>
                 {darfBearbeiten && (
                   <Knopf
+                    disabled={busy}
                     onClick={() =>
                       entscheide("doppelbesetzung_entfernen", { person_id: d.person_id }, {
                         fehler: "Doppelbesetzung konnte nicht entfernt werden.",
                         erfolg: "Doppelbesetzung entfernt.",
                       })
                     }
-                    className="text-red-700 hover:underline"
+                    className="text-red-700 hover:underline disabled:opacity-40"
                   >
                     Entfernen
                   </Knopf>
