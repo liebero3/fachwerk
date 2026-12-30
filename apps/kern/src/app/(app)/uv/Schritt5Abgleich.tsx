@@ -263,7 +263,9 @@ export function Schritt5Abgleich({
             verwirft.
           </span>
           <Knopf
-            onClick={() => setzeEntwuerfe("kuerzel", null)}
+            onClick={() => {
+              if (darfVerwerfen(true)) setzeEntwuerfe("kuerzel", null);
+            }}
             className="rounded border border-amber-400 bg-white px-2.5 py-1 font-medium hover:bg-amber-100"
           >
             Alle verwerfen

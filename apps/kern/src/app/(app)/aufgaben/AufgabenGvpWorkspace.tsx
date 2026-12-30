@@ -292,6 +292,10 @@ export function AufgabenGvpWorkspace({
       (bv.werte.notiz.trim() || bv.werte.ausschreibung_am || bv.werte.besetzt_ab || bv.werte.uebergabe_bis),
   );
   const [nachweisOffen, setNachweisOffen] = useState(false);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const vorgangOffenRef = useRef(vorgangOffen);
+  vorgangOffenRef.current = vorgangOffen;
   const blattGesperrtRef = useRef(false);
   blattGesperrtRef.current = editMode !== "none" || vorgangOffen;
   useUngespeichert(formularOffen || pasteOffen || vorgangOffen);
@@ -308,7 +312,10 @@ export function AufgabenGvpWorkspace({
     if (r.data.workspace.zaehler.inaktiv === 0) {
       setFilter((alt) => (alt === "inaktiv" ? "alle" : alt));
     }
-    if (selectAufgabeId && !blattGesperrtRef.current) setSelectedId(selectAufgabeId);
+    if (selectAufgabeId && !blattGesperrtRef.current) {
+      if (selectAufgabeId !== selectedIdRef.current) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
+      setSelectedId(selectAufgabeId);
+    }
   }
 
   type Antwort = Record<string, unknown>;
@@ -320,6 +327,7 @@ export function AufgabenGvpWorkspace({
     nextSelectId?: string,
     gegenaktion?: (json: Antwort) => Antwort | Antwort[] | null,
     teilabbruchHinweis?: string,
+    rueckgaengigSchutz?: { vor?: () => boolean; nach?: () => void },
   ) {
     return sende<Antwort>("/api/aufgaben", body, {
       erfolg,
@@ -329,14 +337,19 @@ export function AufgabenGvpWorkspace({
         const auftrag = gegenaktion?.(json);
         if (!auftrag) return null;
         return async () => {
+          if (rueckgaengigSchutz?.vor && !rueckgaengigSchutz.vor()) return;
           const auftraege = [auftrag].flat();
           for (const [i, a] of auftraege.entries()) {
             const letzter = i === auftraege.length - 1;
             const res = await sende<Antwort>("/api/aufgaben", a, {
               erfolg: letzter ? "Änderung zurückgenommen." : undefined,
               danach: letzter
-                ? (erg) =>
-                    reloadWorkspace(nextSelectId ?? (typeof erg.aufgabe_id === "string" ? erg.aufgabe_id : undefined))
+                ? (erg) => {
+                    rueckgaengigSchutz?.nach?.();
+                    return reloadWorkspace(
+                      nextSelectId ?? (typeof erg.aufgabe_id === "string" ? erg.aufgabe_id : undefined),
+                    );
+                  }
                 : undefined,
             });
             if (!res) {
@@ -386,7 +399,7 @@ export function AufgabenGvpWorkspace({
     if (!ohneRueckfrage && !darfVerwerfen(formularOffen || vorgangOffen)) return false;
     setSelectedId(aufgabeId);
     if (editMode !== "none") schliesseFormular();
-    if (vorgangOffen) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
+    if (aufgabeId !== selectedId || vorgangOffen) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
     setWechselEinsatzId(null);
     return true;
   }
@@ -415,6 +428,7 @@ export function AufgabenGvpWorkspace({
     const sichtbar = filtereBereiche(ws, neuerFilter, neueSuche).flatMap((b) => b.aufgaben);
     if (sichtbar.some((a) => a.aufgabe_id === selectedId)) return;
     setSelectedId(sichtbar[0]?.aufgabe_id ?? null);
+    bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
     setWechselEinsatzId(null);
   }
 
@@ -634,10 +648,23 @@ export function AufgabenGvpWorkspace({
       uebergabe_bis: a.uebergabe_bis || null,
       notiz: a.notiz || null,
     });
-    const res = await postAktion(auftrag(status, w), erfolg, aufgabe_id, () =>
-      alt ? auftrag(alt.status, alt) : auftrag("entfernen", LEERER_VORGANG),
+    const res = await postAktion(
+      auftrag(status, w),
+      erfolg,
+      aufgabe_id,
+      () => (alt ? auftrag(alt.status, alt) : auftrag("entfernen", LEERER_VORGANG)),
+      undefined,
+      alt
+        ? {
+            vor: () =>
+              selectedIdRef.current !== aufgabe_id || !vorgangOffenRef.current || darfVerwerfen(true),
+            nach: () => {
+              if (selectedIdRef.current === aufgabe_id) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
+            },
+          }
+        : undefined,
     );
-    if (res) bv.setze(LEERER_VORGANG);
+    if (res) bv.setze({ status: "in_ausschreibung", ...LEERER_VORGANG });
   }
 
   function handleKlassenleitung(e: React.FormEvent) {
