@@ -75,12 +75,23 @@ describe("gruppiereUvKonflikte", () => {
       stufe: "entscheiden",
       code: "SALDO_TOLERANZ",
     });
+    const halbjahresUeberdeckungHinweis = beispielKonflikt({
+      konflikt_key: "SALDO_TOLERANZ|2027/28-1|p4",
+      stufe: "hinweis",
+      code: "SALDO_TOLERANZ",
+    });
 
-    const gruppen = gruppiereUvKonflikte([freieStdHinweis, ueberdeckung, starkeUnterdeckung]);
+    const gruppen = gruppiereUvKonflikte([
+      freieStdHinweis,
+      ueberdeckung,
+      starkeUnterdeckung,
+      halbjahresUeberdeckungHinweis,
+    ]);
     expect(gruppen.map((g) => [g.schluessel, g.titel])).toEqual([
       ["entscheiden::SALDO_TOLERANZ", "Deputatsüberdeckung außerhalb Toleranz"],
       ["entscheiden::SALDO_UNTERDECKUNG", "Starke Unterdeckung (freie Stunden)"],
       ["hinweis::SALDO_UNTERDECKUNG", "Freie Stunden / Halbjahresausgleich"],
+      ["hinweis::SALDO_TOLERANZ", "Halbjahres-Überdeckung mit Jahresausgleich"],
     ]);
   });
 
@@ -98,7 +109,19 @@ describe("gruppiereUvKonflikte", () => {
         status: "geklaert_bleibt_so",
       }),
       beispielKonflikt({
+        konflikt_key: "SALDO_BLOCKER|2027/28-1|p1",
+        stufe: "blocker",
+        code: "SALDO_BLOCKER",
+        status: "offen",
+      }),
+      beispielKonflikt({
         konflikt_key: "UNBESETZTE_LERNGRUPPE|lg1|",
+        stufe: "blocker",
+        code: "UNBESETZTE_LERNGRUPPE",
+        status: "offen",
+      }),
+      beispielKonflikt({
+        konflikt_key: "UNBESETZTE_LERNGRUPPE|lg2|",
         stufe: "blocker",
         code: "UNBESETZTE_LERNGRUPPE",
         status: "offen",
@@ -108,6 +131,7 @@ describe("gruppiereUvKonflikte", () => {
     const gruppen = gruppiereUvKonflikte(konflikte);
     expect(gruppen.map((g) => g.schluessel)).toEqual([
       "blocker::UNBESETZTE_LERNGRUPPE",
+      "blocker::SALDO_BLOCKER",
       "blocker::PERSON_ABWESEND",
       "hinweis::DOPPELTE_SCHIENE",
     ]);

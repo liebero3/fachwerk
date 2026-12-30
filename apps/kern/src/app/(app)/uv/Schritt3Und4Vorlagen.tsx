@@ -458,7 +458,7 @@ export function Schritt4Ruecklaeufe() {
                 </div>
               )}
 
-              <div className="max-h-80 overflow-y-auto rounded border border-slate-200">
+              <div className="max-h-80 max-w-full overflow-auto rounded border border-slate-200">
                 <Tabelle
                   zelle="px-2.5 py-1.5"
                   kopf={["Lerngruppe", "📌 Vorbel.", "Excel-Vorschlag", "SL-Entscheidung", "Bewertung"]}

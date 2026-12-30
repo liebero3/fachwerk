@@ -5,7 +5,7 @@ import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { UvFassungAenderung } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
-import { FACHSTATUS, formatiereDatumDe, formatiereZeitpunktDe, heuteDe, mitKomma } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, FACHSTATUS, formatiereDatumDe, formatiereZeitpunktDe, heuteDe, mitKomma } from "@/lib/anzeige";
 import { darfVerwerfen } from "@/lib/ungespeichert";
 import { Auswahl, Knopf, Marke, rechts, useUv, useUvAktion } from "./uv-bausteine";
 
@@ -239,7 +239,7 @@ export function Schritt6AbschlussExport() {
                       <li key={`${a.lerngruppe_id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
                         <div>
                           <span className="font-mono font-semibold text-slate-900">{a.fach_kuerzel}</span>{" "}
-                          <strong>{a.bezeichnung}</strong> (Jg. {a.jahrgang}): {mitKomma(a.detail)}
+                          <strong>{a.bezeichnung}</strong> (Jg. {a.jahrgang}): {ersetzeIsoDatenDe(mitKomma(a.detail))}
                         </div>
                         <Marke farbe="blau" form="px-1.5 py-0.5 text-[10px] font-semibold uppercase">
                           {a.typ}

@@ -82,15 +82,15 @@ export default async function PersonenblattPage({
   return (
     <section className="space-y-4">
       <KontextHinweis text={ctx.kontextHinweis} className="no-print " />
-      <div className="no-print flex items-center justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-900">
+      <div className="no-print flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="break-words text-2xl font-semibold text-slate-900">
             Personenblatt: {blatt.person.kuerzel} – {nameVorname(blatt.person)}
           </h1>
         </div>
         <Link
           href={`/kollegium?${backQs.toString()}`}
-          className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          className="shrink-0 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
         >
           ← Zurück zum Kollegium
         </Link>

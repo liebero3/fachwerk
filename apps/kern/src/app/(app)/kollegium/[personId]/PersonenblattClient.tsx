@@ -22,9 +22,9 @@ const ABGANGSARTEN = [
   "Abordnung-Ende",
   "Sonstiges",
 ];
-const FELD = { rahmen: "min-w-0 space-y-1", beschriftung: "block font-medium text-slate-700" };
-const DATUM = "w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono";
-const LISTE = "w-full rounded border border-slate-300 bg-white px-2.5 py-1.5";
+const FELD = { rahmen: "block min-w-0 space-y-1", beschriftung: "block font-medium text-slate-700" };
+const DATUM = "w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono";
+const LISTE = "w-full min-w-0 max-w-full rounded border border-slate-300 bg-white px-2.5 py-1.5";
 const TABELLE = {
   zelle: "px-2 py-1.5",
   className: "mt-3 min-w-full divide-y divide-slate-200 text-left text-xs",
