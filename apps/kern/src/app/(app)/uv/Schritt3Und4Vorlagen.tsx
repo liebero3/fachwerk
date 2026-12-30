@@ -36,11 +36,11 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
   const { busyKey, sendeUv } = useUvAktion();
 
   /** Druckblatt und Excel-Vorlage setzen ein offenes Fach auf „Vorlage ausgegeben“. */
-  function markAusgegeben(f: UvWorkspaceDaten["faecher"][number]) {
+  function markAusgegeben(f: UvWorkspaceDaten["faecher"][number], quelle: "Druckblatt" | "Excel-Vorlage") {
     if (!kannSchreiben || f.status !== "offen") return;
     void sendeUv(
       "fachschaftsstatus_setzen",
-      { fach_id: f.fach_id, status: "vorlage_ausgegeben", quelle_formular: "Druckblatt" },
+      { fach_id: f.fach_id, status: "vorlage_ausgegeben", quelle_formular: quelle },
       { key: f.fach_id, fehler: "Status konnte nicht geändert werden.", erfolg: "Status auf „Vorlage ausgegeben“ gesetzt." },
     );
   }
@@ -91,7 +91,7 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
                     <Link
                       href={`/uv/druck?typ=vorlage&plan=${encodeURIComponent(ws.plan.plan_id)}&fach=${encodeURIComponent(f.fach_id)}`}
                       target="_blank"
-                      onClick={() => markAusgegeben(f)}
+                      onClick={() => markAusgegeben(f, "Druckblatt")}
                       className="rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-800 hover:bg-slate-50"
                     >
                       Druckblatt
@@ -99,7 +99,7 @@ export function Schritt3Vorlagen({ onRuecklauf }: { onRuecklauf: (fachId: string
                     <a
                       href={`/api/uv/vorlage?plan=${encodeURIComponent(ws.plan.plan_id)}&fach=${encodeURIComponent(f.fach_id)}&format=xlsx`}
                       download
-                      onClick={() => markAusgegeben(f)}
+                      onClick={() => markAusgegeben(f, "Excel-Vorlage")}
                       className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 font-medium text-emerald-950 hover:bg-emerald-100"
                     >
                       Excel (.xlsx)

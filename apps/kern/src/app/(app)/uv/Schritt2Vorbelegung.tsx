@@ -301,6 +301,7 @@ export function Schritt2Vorbelegung() {
                   {kannSchreiben && (
                     <td className="px-2.5 py-1.5 text-right">
                       <Knopf
+                        disabled={busy}
                         onClick={() =>
                           sendeUv(
                             "fachrahmen_entfernen",
@@ -311,7 +312,7 @@ export function Schritt2Vorbelegung() {
                             },
                           )
                         }
-                        className="text-red-700 hover:underline"
+                        className="text-red-700 hover:underline disabled:opacity-40"
                       >
                         Entfernen
                       </Knopf>

@@ -288,6 +288,7 @@ export function AufgabenGvpWorkspace({
     erfolg?: string | ((json: Antwort) => string),
     nextSelectId?: string,
     gegenaktion?: (json: Antwort) => Antwort | Antwort[] | null,
+    teilabbruchHinweis?: string,
   ) {
     return sende<Antwort>("/api/aufgaben", body, {
       erfolg,
@@ -300,7 +301,34 @@ export function AufgabenGvpWorkspace({
           const auftraege = [auftrag].flat();
           for (const [i, a] of auftraege.entries()) {
             const letzter = i === auftraege.length - 1;
-            if (!(await postAktion(a, letzter ? "Änderung zurückgenommen." : undefined, nextSelectId))) return;
+            const res = await sende<Antwort>("/api/aufgaben", a, {
+              erfolg: letzter ? "Änderung zurückgenommen." : undefined,
+              danach: letzter
+                ? (erg) =>
+                    reloadWorkspace(nextSelectId ?? (typeof erg.aufgabe_id === "string" ? erg.aufgabe_id : undefined))
+                : undefined,
+            });
+            if (!res) {
+              if (auftraege.length > 1 && i > 0) {
+                const basisHinweis =
+                  teilabbruchHinweis ??
+                  "Rückgängig nur teilweise ausgeführt: Der erste Schritt wurde bereits ausgeführt, der Folgeschritt ist jedoch fehlgeschlagen. Bitte den aktuellen Stand prüfen und ggf. manuell wiederherstellen.";
+                let neuGeladen = true;
+                try {
+                  await reloadWorkspace(nextSelectId);
+                } catch {
+                  neuGeladen = false;
+                }
+                const ladeZusatz = neuGeladen
+                  ? ""
+                  : " Zudem konnte die Anzeige nicht aktualisiert werden – bitte die Seite neu laden.";
+                setMsg((alt) => ({
+                  type: "err",
+                  text: `${basisHinweis}${alt?.text ? ` (Ursache: ${alt.text})` : ""}${ladeZusatz}`,
+                }));
+              }
+              return;
+            }
           }
         };
       },
@@ -488,6 +516,11 @@ export function AufgabenGvpWorkspace({
     const { person_id, datum } = wf.werte;
     if (!wechselEinsatzId || !person_id || !datum) return;
     const bisher = selectedAufgabe?.traeger.find((t) => t.einsatz_id === wechselEinsatzId);
+    const bisherEndeHinweis = bisher
+      ? bisher.endet_am
+        ? `Enddatum von ${bisher.kuerzel} (zuvor ${bisher.endet_am})`
+        : `Enddatum von ${bisher.kuerzel} (zuvor ohne Enddatum)`
+      : "Enddatum des bisherigen Einsatzes";
     const res = await postAktion(
       { aktion: "wechsel_ab_datum", einsatz_id: wechselEinsatzId, nachfolge_person_id: person_id, ab_datum: datum },
       (json) => {
@@ -508,6 +541,7 @@ export function AufgabenGvpWorkspace({
               { aktion: "entferne_einsatz", einsatz_id: json.neuer_einsatz_id },
               { ...einsatzAuftrag(selectedAufgabe.aufgabe_id, bisher), einsatz_id: bisher.einsatz_id },
             ],
+      `Rückgängig nur teilweise ausgeführt: Der neue Einsatz wurde bereits entfernt, der zweite Schritt (Wiederherstellen des bisherigen Einsatzes) ist jedoch fehlgeschlagen. Bitte das ${bisherEndeHinweis} prüfen und ggf. wiederherstellen.`,
     );
     if (res) {
       setWechselEinsatzId(null);
@@ -1027,7 +1061,12 @@ export function AufgabenGvpWorkspace({
                           Bearbeiten
                         </Knopf>
                         {!(selectedAufgabe.fuehrende_quelle === "SVWS" && selectedAufgabe.aktiv) && (
-                          <Knopf mass="px-2.5 py-1 font-medium" onClick={() => handleToggleAktiv(selectedAufgabe)}>
+                          <Knopf
+                            mass="px-2.5 py-1 font-medium"
+                            zusatz="disabled:opacity-50"
+                            disabled={busy}
+                            onClick={() => handleToggleAktiv(selectedAufgabe)}
+                          >
                             {selectedAufgabe.aktiv ? "Deaktivieren" : "Reaktivieren"}
                           </Knopf>
                         )}
@@ -1133,6 +1172,7 @@ export function AufgabenGvpWorkspace({
                                     </Knopf>
                                   )}
                                   <Knopf
+                                    disabled={busy}
                                     onClick={() =>
                                       postAktion(
                                         { aktion: "entferne_einsatz", einsatz_id: t.einsatz_id },
@@ -1143,7 +1183,7 @@ export function AufgabenGvpWorkspace({
                                           : undefined,
                                       )
                                     }
-                                    className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-800 hover:bg-red-50"
+                                    className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-800 hover:bg-red-50 disabled:opacity-50"
                                   >
                                     Entfernen
                                   </Knopf>
@@ -1351,10 +1391,11 @@ export function AufgabenGvpWorkspace({
                         </div>
                         {!readOnly && (
                           <Knopf
+                            disabled={busy}
                             onClick={() =>
                               speichereVorgang("entfernen", LEERER_VORGANG, "Besetzungsvorgang abgeschlossen/entfernt.")
                             }
-                            className="rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-950"
+                            className="rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-950 disabled:opacity-50"
                           >
                             Abschließen
                           </Knopf>
