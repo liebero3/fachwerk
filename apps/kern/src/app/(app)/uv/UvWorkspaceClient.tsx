@@ -144,6 +144,17 @@ export function UvWorkspaceClient({
 
   const [entwuerfe, setEntwuerfe] = useState<UvEntwuerfe>({ raster: {}, kuerzel: {} });
   useUngespeichert(Object.values(entwuerfe).some((art) => Object.keys(art).length > 0));
+  const setzeEntwuerfe = useCallback(
+    <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null> | null) =>
+      setEntwuerfe((alt) => ({
+        ...alt,
+        [art]:
+          teil === null
+            ? {}
+            : Object.fromEntries(Object.entries({ ...alt[art], ...teil }).filter(([, wert]) => wert !== null)),
+      })),
+    [],
+  );
 
   // Aktionsleiste: Rückmeldung, Sicherungspunkt, Variante anlegen, neues Planungsjahr
   const [msg, setMsg] = useState<Parameters<Melde>[0] | null>(null);
@@ -158,11 +169,12 @@ export function UvWorkspaceClient({
 
   const handleUndo = useCallback(async () => {
     if (!kannSchreiben || !hatRueckgaengig || busyGlobal) return;
-    await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
+    const ok = await sende("/api/uv", { aktion: "rueckgaengig", plan_id: planId }, {
       fehler: "Rückgängig fehlgeschlagen.",
       erfolg: "Letzte Änderung zurückgenommen.",
     });
-  }, [kannSchreiben, hatRueckgaengig, busyGlobal, sende, planId]);
+    if (ok) setzeEntwuerfe("kuerzel", null);
+  }, [kannSchreiben, hatRueckgaengig, busyGlobal, sende, planId, setzeEntwuerfe]);
 
   const rueckmeldung = useMemo(
     () =>
@@ -240,11 +252,7 @@ export function UvWorkspaceClient({
     oeffneLerngruppe: (lgId: string) => oeffne({ lgId }),
     melde: setMsg,
     entwuerfe,
-    setzeEntwuerfe: <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null>) =>
-      setEntwuerfe((alt) => ({
-        ...alt,
-        [art]: Object.fromEntries(Object.entries({ ...alt[art], ...teil }).filter(([, wert]) => wert !== null)),
-      })),
+    setzeEntwuerfe,
   };
 
   return (

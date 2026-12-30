@@ -130,17 +130,25 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    const gespeichert = {
+      ...f.werte,
+      bezeichnung: f.werte.bezeichnung.trim(),
+      beschreibung: f.werte.beschreibung.trim(),
+      eingangsprognosen: f.werte.eingangsprognosen.map((ep) => ({ ...ep, grundlage: ep.grundlage.trim() })),
+      uebergangsannahmen: f.werte.uebergangsannahmen.map((ua) => ({ ...ua, grundlage: ua.grundlage.trim() })),
+    };
     await sende<{ szenario_id?: string }>(
       "/api/szenarien",
       {
         szenario_id: selectedId === NEU ? null : selectedId,
-        ...f.werte,
-        beschreibung: f.werte.beschreibung || null,
+        ...gespeichert,
+        beschreibung: gespeichert.beschreibung || null,
       },
       {
         fallback: "Speichern fehlgeschlagen.",
         erfolg: "Prognoseszenario gespeichert.",
         danach: (data) => {
+          f.setze(gespeichert);
           if (data.szenario_id) setSelectedId(data.szenario_id);
           router.refresh();
         },

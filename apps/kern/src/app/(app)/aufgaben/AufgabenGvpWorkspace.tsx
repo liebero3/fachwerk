@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type {
   AufgabenGvpWorkspaceDaten,
@@ -353,11 +354,26 @@ export function AufgabenGvpWorkspace({
     setWechselEinsatzId(null);
   }
 
-  // Treffer der Schnellsuche oder URL-Wechsel öffnen, auch wenn die Seite schon geladen ist (Links prüft `vorLink`)
-  const gesucht = useRef(initialAufgabeId);
+  // Treffer der Schnellsuche oder URL-Wechsel öffnen und danach aus der Adresse entfernen,
+  // damit ein erneuter Aufruf derselben Aufgabe wieder auslöst (Links prüft `vorLink`).
+  const adresse = useSearchParams();
+  const gesuchteAufgabe = adresse.get("aufgabe");
+  const gesucht = useRef<string | null>(null);
   useEffect(() => {
-    if (initialAufgabeId && initialAufgabeId !== gesucht.current) zeigeAufgabe(initialAufgabeId, true);
-    gesucht.current = initialAufgabeId;
+    if (gesuchteAufgabe && gesuchteAufgabe !== gesucht.current) {
+      gesucht.current = gesuchteAufgabe;
+      zeigeAufgabe(gesuchteAufgabe, true);
+      const params = new URLSearchParams(window.location.search);
+      params.delete("aufgabe");
+      const qs = params.toString();
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
+      );
+      return;
+    }
+    if (!gesuchteAufgabe) gesucht.current = null;
   });
 
   // Neben dem Baum läuft das Blatt mit; unter der Breite `lg` steht es darunter und wird herangerollt
@@ -1122,7 +1138,9 @@ export function AufgabenGvpWorkspace({
                                         { aktion: "entferne_einsatz", einsatz_id: t.einsatz_id },
                                         `${t.kuerzel} als ${t.rolle} entfernt.`,
                                         selectedAufgabe.aufgabe_id,
-                                        () => einsatzAuftrag(selectedAufgabe.aufgabe_id, t),
+                                        selectedAufgabe.aktiv
+                                          ? () => einsatzAuftrag(selectedAufgabe.aufgabe_id, t)
+                                          : undefined,
                                       )
                                     }
                                     className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-800 hover:bg-red-50"

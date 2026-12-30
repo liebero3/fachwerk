@@ -15,7 +15,7 @@ interface AktionsOptionen<T> {
   /** Kennung der laufenden Aktion, wenn nur eine Zeile gesperrt werden soll. */
   key?: string;
   /** Die Erfolgsmeldung bietet „Rückgängig“ an. */
-  umkehrbar?: boolean;
+  umkehrbar?: boolean | ((daten: T) => boolean);
 }
 
 export type Melde = (msg: Statusmeldung & { umkehrbar?: boolean }) => void;
@@ -37,7 +37,8 @@ export function useAktion(melde: Melde) {
       }
       if (opts.erfolg) {
         const text = typeof opts.erfolg === "string" ? opts.erfolg : opts.erfolg(r.data);
-        melde({ type: "ok", text, umkehrbar: opts.umkehrbar });
+        const umkehrbar = typeof opts.umkehrbar === "function" ? opts.umkehrbar(r.data) : opts.umkehrbar;
+        melde({ type: "ok", text, umkehrbar });
         router.refresh();
       }
       return r.data;
@@ -68,8 +69,11 @@ interface UvKontext {
   oeffneLerngruppe: (lgId: string) => void;
   melde: Melde;
   entwuerfe: UvEntwuerfe;
-  /** Setzt oder verwirft (`null`) die Eingabe zu einzelnen Lerngruppen. */
-  setzeEntwuerfe: <A extends keyof UvEntwuerfe>(art: A, teil: Record<string, UvEntwuerfe[A][string] | null>) => void;
+  /** Setzt oder verwirft (`null`) die Eingabe zu einzelnen Lerngruppen; `null` statt Objekt leert die ganze Art. */
+  setzeEntwuerfe: <A extends keyof UvEntwuerfe>(
+    art: A,
+    teil: Record<string, UvEntwuerfe[A][string] | null> | null,
+  ) => void;
 }
 
 const Kontext = createContext<UvKontext | null>(null);
