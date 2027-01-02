@@ -1,26 +1,28 @@
 import { eq } from "drizzle-orm";
 import {
-  aenderungsprotokoll,
   newId,
   person,
   person_qualifikation,
-  planstand,
   qualifikation,
   rueckmeldung,
   svws_berichtigung,
-  withImmediateTransaction,
   type FachwerkConnection,
 } from "@fachwerk/schema";
 import { ermittleAktuellsteNachweise, istFormaleQualifikation, lokalesDatumDe } from "./stufe3-helfer.ts";
-import { Fachfehler, istGueltigesIsoDatum } from "./validierung.ts";
-import type { PlanAbzug } from "./types.ts";
-
-function addMonthsIso(isoDate: string, months: number): string {
-  const d = new Date(`${isoDate}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return isoDate;
-  d.setUTCMonth(d.getUTCMonth() + months);
-  return d.toISOString().slice(0, 10);
-}
+import {
+  addMonthsIso,
+  gruppiere,
+  ladePerson,
+  ladePlan,
+  nachText,
+  nichtGefunden,
+  PERSON_KURZ,
+  pruefeDatum,
+  schreibe,
+  waehle,
+} from "./stufe3-intern.ts";
+import { Fachfehler } from "./validierung.ts";
+import type { PersonKurz, PersonRec, PlanAbzug, QualifikationRec, SvwsBerichtigungRec } from "./types.ts";
 
 const GESPERRTE_SEKRETARIAT_QUAL_ARTEN = [
   "Lehrbefähigung",
@@ -34,12 +36,8 @@ export function istSekretariatQualifikationErlaubt(q: { fach_id: string | null; 
   return !GESPERRTE_SEKRETARIAT_QUAL_ARTEN.some((g) => artLower.startsWith(g.toLowerCase()));
 }
 
-export interface SekretariatNachweisZeile {
+export interface SekretariatNachweisZeile extends PersonKurz {
   key: string;
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
   personalgruppe: string;
   qualifikation_id: string;
   qualifikation_bezeichnung: string;
@@ -52,29 +50,14 @@ export interface SekretariatNachweisZeile {
   betroffene_aufgaben: string[];
 }
 
-export interface SekretariatExternerVertragZeile {
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
-  personalgruppe: string;
-  dienstherr: string;
-  befristet_bis: string | null;
+const VERTRAG_FELDER = [...PERSON_KURZ, "personalgruppe", "dienstherr", "befristet_bis"] as const;
+
+export interface SekretariatExternerVertragZeile extends Pick<PersonRec, (typeof VERTRAG_FELDER)[number]> {
   status: "abgelaufen" | "bald_ablaufend" | "ok" | "unbefristet";
 }
 
-export interface SekretariatBerichtigungZeile {
-  berichtigung_id: string;
-  plan_id: string | null;
-  code: string;
-  text_inhalt: string;
-  bezug: string | null;
-  quelle: string;
+export interface SekretariatBerichtigungZeile extends Omit<SvwsBerichtigungRec, "schluessel" | "status"> {
   status: "offen" | "erledigt";
-  erstellt_am: string;
-  erledigt_am: string | null;
-  erledigt_von: string | null;
-  notiz: string | null;
   ist_rueckmeldung?: boolean;
 }
 
@@ -92,8 +75,8 @@ export interface SekretariatWorkspaceDaten {
   nachweise: SekretariatNachweisZeile[];
   externe_vertraege: SekretariatExternerVertragZeile[];
   berichtigungen: SekretariatBerichtigungZeile[];
-  personen_optionen: Array<{ person_id: string; kuerzel: string; name: string; vorname: string }>;
-  qualifikationen_optionen: Array<{ qualifikation_id: string; bezeichnung: string; art: string }>;
+  personen_optionen: PersonKurz[];
+  qualifikationen_optionen: Array<Pick<QualifikationRec, "qualifikation_id" | "bezeichnung" | "art">>;
 }
 
 /** Einheitliche Prüfung auf Landes-Dienstherr inkl. NFKC-Normalisierung & Schutz vor Zero-Width-/Kyrillisch-Tricks (P2-6). */
@@ -132,9 +115,7 @@ export function berechneSekretariatWorkspace(
       "VARIANTE_NICHT_ZULAESSIG",
     );
   }
-  if (zielPlanId && !plan) {
-    throw new Fachfehler(`Planstand nicht gefunden: ${zielPlanId}`, 404);
-  }
+  if (zielPlanId && !plan) throw nichtGefunden("Planstand", zielPlanId);
 
   const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
   const qualById = new Map(abzug.qualifikationen.map((q) => [q.qualifikation_id, q]));
@@ -144,28 +125,16 @@ export function berechneSekretariatWorkspace(
   const in12Monaten = addMonthsIso(heuteIso, 12);
 
   // Aktive Personen im Planstand (oder alle Nicht-Platzhalter falls noch kein Planstand)
-  const aktivePersonIds = new Set<string>();
-  if (plan) {
-    for (const k of abzug.kapazitaeten) {
-      if (k.plan_id === plan.plan_id) aktivePersonIds.add(k.person_id);
-    }
-    for (const e of abzug.einsaetze) {
-      if (e.plan_id === plan.plan_id) aktivePersonIds.add(e.person_id);
-    }
-  } else {
-    for (const p of abzug.personen) {
-      if (!p.ist_platzhalter) aktivePersonIds.add(p.person_id);
-    }
-  }
+  const planZeilen = plan
+    ? [...abzug.kapazitaeten, ...abzug.einsaetze].filter((x) => x.plan_id === plan.plan_id)
+    : abzug.personen.filter((p) => !p.ist_platzhalter);
+  const aktivePersonIds = new Set(planZeilen.map((x) => x.person_id));
 
   // Alle Pflicht-Voraussetzungen je Aufgabe und welche Personen diese Aufgabe tragen
-  const pflichtByAufgabe = new Map<string, string[]>();
-  for (const v of abzug.voraussetzungen) {
-    if (!v.pflicht) continue;
-    const arr = pflichtByAufgabe.get(v.aufgabe_id) ?? [];
-    arr.push(v.qualifikation_id);
-    pflichtByAufgabe.set(v.aufgabe_id, arr);
-  }
+  const pflichtByAufgabe = gruppiere(
+    abzug.voraussetzungen.filter((v) => v.pflicht),
+    (v) => v.aufgabe_id,
+  );
 
   // P2-20: Für Sekretariat keine noch ungeprüften GVP-Entwurfsbesetzungen aus Planungs-Plänen preisgeben
   const aufgabenPlan =
@@ -180,8 +149,7 @@ export function berechneSekretariatWorkspace(
       if (e.endet_am && e.endet_am < heuteIso) continue;
       const aufg = aufgabeById.get(e.aufgabe_id);
       if (!aufg || aufg.art === "Unterricht" || aufg.aktiv === false) continue;
-      const qids = pflichtByAufgabe.get(e.aufgabe_id) ?? [];
-      for (const qid of qids) {
+      for (const { qualifikation_id: qid } of pflichtByAufgabe.get(e.aufgabe_id) ?? []) {
         const key = `${e.person_id}::${qid}`;
         const arr = aufgabenFuerPersonQual.get(key) ?? [];
         if (!arr.includes(aufg.bezeichnung)) arr.push(aufg.bezeichnung);
@@ -237,10 +205,7 @@ export function berechneSekretariatWorkspace(
 
     nachweise.push({
       key,
-      person_id: p.person_id,
-      kuerzel: p.kuerzel,
-      name: p.name,
-      vorname: p.vorname,
+      ...waehle(p, PERSON_KURZ),
       personalgruppe: p.personalgruppe,
       qualifikation_id: q.qualifikation_id,
       qualifikation_bezeichnung: q.bezeichnung,
@@ -279,16 +244,7 @@ export function berechneSekretariatWorkspace(
           : p.befristet_bis <= in6Monaten
             ? "bald_ablaufend"
             : "ok";
-      return {
-        person_id: p.person_id,
-        kuerzel: p.kuerzel,
-        name: p.name,
-        vorname: p.vorname,
-        personalgruppe: p.personalgruppe,
-        dienstherr: p.dienstherr,
-        befristet_bis: p.befristet_bis,
-        status,
-      };
+      return { ...waehle(p, VERTRAG_FELDER), status };
     })
     .sort((a, b) => (a.befristet_bis ?? "9999-99-99").localeCompare(b.befristet_bis ?? "9999-99-99") || a.name.localeCompare(b.name, "de"));
 
@@ -296,17 +252,9 @@ export function berechneSekretariatWorkspace(
   const berichtigungen: SekretariatBerichtigungZeile[] = (abzug.svws_berichtigungen ?? [])
     .filter((b) => b.status === "offen" || b.plan_id === null || !plan || b.plan_id === plan.plan_id)
     .map((b) => ({
-      berichtigung_id: b.berichtigung_id,
-      plan_id: b.plan_id,
-      code: b.code,
-      text_inhalt: b.text_inhalt,
-      bezug: b.bezug,
-      quelle: b.quelle,
+      ...waehle(b, ["berichtigung_id", "plan_id", "code", "text_inhalt", "bezug", "quelle"]),
       status: b.status === "erledigt" ? ("erledigt" as const) : ("offen" as const),
-      erstellt_am: b.erstellt_am,
-      erledigt_am: b.erledigt_am,
-      erledigt_von: b.erledigt_von,
-      notiz: b.notiz,
+      ...waehle(b, ["erstellt_am", "erledigt_am", "erledigt_von", "notiz"]),
     }));
 
   // P2-21: Rückmeldungen ohne rohen Freitext der Lehrkraft oder interne SL-Antwort im Sekretariat
@@ -353,12 +301,12 @@ export function berechneSekretariatWorkspace(
     berichtigungen,
     personen_optionen: abzug.personen
       .filter((p) => !p.ist_platzhalter)
-      .map((p) => ({ person_id: p.person_id, kuerzel: p.kuerzel, name: p.name, vorname: p.vorname }))
-      .sort((a, b) => a.kuerzel.localeCompare(b.kuerzel, "de")),
+      .map((p) => waehle(p, PERSON_KURZ))
+      .sort(nachText((p) => p.kuerzel)),
     qualifikationen_optionen: abzug.qualifikationen
       .filter((q) => istSekretariatQualifikationErlaubt(q))
-      .map((q) => ({ qualifikation_id: q.qualifikation_id, bezeichnung: q.bezeichnung, art: q.art }))
-      .sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de")),
+      .map((q) => waehle(q, ["qualifikation_id", "bezeichnung", "art"]))
+      .sort(nachText((q) => q.bezeichnung)),
   };
 }
 
@@ -383,42 +331,31 @@ export function trageNeuenNachweisEin(
   if (!nachweisText || nachweisText.length > 200) {
     throw new Fachfehler("Nachweis-Angabe (z. B. Bescheinigung / Kursdatum) muss zwischen 1 und 200 Zeichen lang sein.", 400);
   }
-  if (!istGueltigesIsoDatum(params.erworben_am)) {
-    throw new Fachfehler(`Ungültiges Ausstellungs-/Kursdatum: „${params.erworben_am}“.`, 400);
-  }
+  pruefeDatum("Ausstellungs-/Kursdatum", params.erworben_am);
   const heute = params.heuteIso ?? lokalesDatumDe();
   // P2-22: Ausstellungs-/Kursdatum darf nicht in der Zukunft liegen
   if (params.erworben_am > heute) {
     throw new Fachfehler(`Ausstellungs-/Kursdatum (${params.erworben_am}) darf nicht in der Zukunft liegen.`, 400);
   }
-  if (params.gueltig_bis !== null && !istGueltigesIsoDatum(params.gueltig_bis)) {
-    throw new Fachfehler(`Ungültiges Ablaufdatum: „${params.gueltig_bis}“.`, 400);
-  }
+  if (params.gueltig_bis !== null) pruefeDatum("Ablaufdatum", params.gueltig_bis);
   if (params.gueltig_bis !== null && params.gueltig_bis < params.erworben_am) {
     throw new Fachfehler("Ablaufdatum (gültig bis) darf nicht vor dem Ausstellungsdatum liegen.", 400);
   }
 
-  const jetzt = new Date().toISOString();
-  const stand = lokalesDatumDe();
   const newPqId = newId("PQ");
 
-  return withImmediateTransaction(conn.sqlite, () => {
-    const p = conn.db
-      .select({ id: person.person_id, ist_platzhalter: person.ist_platzhalter })
-      .from(person)
-      .where(eq(person.person_id, params.person_id))
-      .all()[0];
-    if (!p) throw new Fachfehler(`Person nicht gefunden: ${params.person_id}`, 404);
+  return schreibe(conn, params.benutzer_kennung, ({ stand, protokoll }) => {
+    const p = ladePerson(conn, params.person_id);
     if (p.ist_platzhalter) {
       throw new Fachfehler("Für Platzhalter-Stellen können keine Pflichtnachweise eingetragen werden.", 400);
     }
 
     const q = conn.db
-      .select({ id: qualifikation.qualifikation_id, fach_id: qualifikation.fach_id, art: qualifikation.art })
+      .select({ fach_id: qualifikation.fach_id, art: qualifikation.art })
       .from(qualifikation)
       .where(eq(qualifikation.qualifikation_id, params.qualifikation_id))
       .all()[0];
-    if (!q) throw new Fachfehler(`Qualifikation nicht gefunden: ${params.qualifikation_id}`, 404);
+    if (!q) throw nichtGefunden("Qualifikation", params.qualifikation_id);
 
     // P1-12: Fach-Lehrbefähigungen / Unterrichtserlaubnisse dürfen im Sekretariat NIE eingetragen werden!
     if (!istSekretariatQualifikationErlaubt(q)) {
@@ -429,38 +366,12 @@ export function trageNeuenNachweisEin(
       );
     }
 
+    const angaben = waehle(params, ["person_id", "qualifikation_id", "erworben_am", "gueltig_bis"]);
     conn.db
       .insert(person_qualifikation)
-      .values({
-        id: newPqId,
-        person_id: params.person_id,
-        qualifikation_id: params.qualifikation_id,
-        nachweis: nachweisText,
-        erworben_am: params.erworben_am,
-        gueltig_bis: params.gueltig_bis,
-        erfasst_quelle: "Sekretariat",
-        stand,
-      })
+      .values({ ...angaben, id: newPqId, nachweis: nachweisText, erfasst_quelle: "Sekretariat", stand })
       .run();
-
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "person_qualifikation",
-        datensatz_id: newPqId,
-        aktion: "nachweis_eingetragen",
-        alt_wert_json: null,
-        neu_wert_json: JSON.stringify({
-          person_id: params.person_id,
-          qualifikation_id: params.qualifikation_id,
-          erworben_am: params.erworben_am,
-          gueltig_bis: params.gueltig_bis,
-        }),
-      })
-      .run();
+    protokoll("person_qualifikation", newPqId, "nachweis_eingetragen", null, angaben);
 
     return { id: newPqId };
   });
@@ -480,15 +391,10 @@ export function aktualisiereExternenVertrag(
   if (!dienstherr || dienstherr.length > 80) {
     throw new Fachfehler("Träger / Dienstherr muss zwischen 1 und 80 Zeichen lang sein.", 400);
   }
-  if (params.befristet_bis !== null && !istGueltigesIsoDatum(params.befristet_bis)) {
-    throw new Fachfehler(`Ungültiges Befristungsdatum: „${params.befristet_bis}“.`, 400);
-  }
-  const jetzt = new Date().toISOString();
-  const stand = lokalesDatumDe();
+  if (params.befristet_bis !== null) pruefeDatum("Befristungsdatum", params.befristet_bis);
 
-  return withImmediateTransaction(conn.sqlite, () => {
-    const alt = conn.db.select().from(person).where(eq(person.person_id, params.person_id)).all()[0];
-    if (!alt) throw new Fachfehler(`Person nicht gefunden: ${params.person_id}`, 404);
+  return schreibe(conn, params.benutzer_kennung, ({ stand, protokoll }) => {
+    const alt = ladePerson(conn, params.person_id);
     if (alt.ist_platzhalter || (istLandDienstherr(alt.dienstherr) && alt.personalgruppe === "Lehrkraft")) {
       throw new Fachfehler(
         "Vertragsdaten von Landes-Lehrkräften oder Platzhaltern werden nicht über den Externen-Vertragsbereich gepflegt.",
@@ -512,25 +418,10 @@ export function aktualisiereExternenVertrag(
       );
     }
 
-    conn.db
-      .update(person)
-      .set({ dienstherr, befristet_bis: params.befristet_bis, stand })
-      .where(eq(person.person_id, params.person_id))
-      .run();
-
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "person",
-        datensatz_id: params.person_id,
-        aktion: "externer_vertrag_aktualisiert",
-        alt_wert_json: JSON.stringify({ dienstherr: alt.dienstherr, befristet_bis: alt.befristet_bis }),
-        neu_wert_json: JSON.stringify({ dienstherr, befristet_bis: params.befristet_bis }),
-      })
-      .run();
+    const neu = { dienstherr, befristet_bis: params.befristet_bis };
+    conn.db.update(person).set({ ...neu, stand }).where(eq(person.person_id, params.person_id)).run();
+    const altWerte = waehle(alt, ["dienstherr", "befristet_bis"]);
+    protokoll("person", params.person_id, "externer_vertrag_aktualisiert", altWerte, neu);
 
     return { ok: true };
   });
@@ -551,20 +442,14 @@ export function erstelleSvwsBerichtigung(
   if (!text || text.length > 300) {
     throw new Fachfehler("Berichtigungshinweis muss zwischen 1 und 300 Zeichen lang sein.", 400);
   }
-  const jetzt = new Date().toISOString();
   const id = newId("BER");
   const code = (params.code ?? "MANUELL_SVWS").trim().toUpperCase().slice(0, 40) || "MANUELL_SVWS";
-  const schluessel = `MANUELL::${id}`;
+  const bezug = params.bezug?.trim() || null;
 
-  return withImmediateTransaction(conn.sqlite, () => {
+  return schreibe(conn, params.benutzer_kennung, ({ jetzt, protokoll }) => {
     // P2-13 & P2-19: plan_id vorab prüfen (404/400 statt 500)
     if (params.plan_id !== null) {
-      const pl = conn.db
-        .select({ plan_id: planstand.plan_id, art: planstand.art })
-        .from(planstand)
-        .where(eq(planstand.plan_id, params.plan_id))
-        .all()[0];
-      if (!pl) throw new Fachfehler(`Planstand nicht gefunden: ${params.plan_id}`, 404);
+      const pl = ladePlan(conn, params.plan_id);
       if (pl.art === "Variante") {
         throw new Fachfehler("Berichtigungshinweise können nicht an einer Variante angelegt werden.", 400);
       }
@@ -575,32 +460,17 @@ export function erstelleSvwsBerichtigung(
       .values({
         berichtigung_id: id,
         plan_id: params.plan_id,
-        schluessel,
+        schluessel: `MANUELL::${id}`,
         code,
         text_inhalt: text,
-        bezug: params.bezug?.trim() || null,
+        bezug,
         quelle: "Manuell",
         status: "offen",
         erstellt_am: jetzt,
-        erledigt_am: null,
-        erledigt_von: null,
-        notiz: null,
       })
       .run();
 
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "svws_berichtigung",
-        datensatz_id: id,
-        aktion: "svws_berichtigung_erstellt",
-        alt_wert_json: null,
-        neu_wert_json: JSON.stringify({ code, bezug: params.bezug?.trim() || null }),
-      })
-      .run();
+    protokoll("svws_berichtigung", id, "svws_berichtigung_erstellt", null, { code, bezug });
 
     return { berichtigung_id: id };
   });
@@ -616,8 +486,8 @@ export function setzeSvwsBerichtigungStatus(
     benutzer_kennung: string;
   },
 ): { ok: boolean } {
-  const jetzt = new Date().toISOString();
-  return withImmediateTransaction(conn.sqlite, () => {
+  const erledigt = params.status === "erledigt";
+  return schreibe(conn, params.benutzer_kennung, ({ jetzt, protokoll }) => {
     const alt = conn.db
       .select()
       .from(svws_berichtigung)
@@ -633,14 +503,10 @@ export function setzeSvwsBerichtigungStatus(
         .update(svws_berichtigung)
         .set({
           status: params.status,
-          erledigt_am:
-            params.status === "erledigt"
-              ? (alt.status === "erledigt" ? alt.erledigt_am : jetzt)
-              : null,
-          erledigt_von:
-            params.status === "erledigt"
-              ? (alt.status === "erledigt" ? alt.erledigt_von : params.benutzer_kennung)
-              : null,
+          erledigt_am: erledigt ? (alt.status === "erledigt" ? alt.erledigt_am : jetzt) : null,
+          erledigt_von: erledigt
+            ? (alt.status === "erledigt" ? alt.erledigt_von : params.benutzer_kennung)
+            : null,
           notiz: nextNotiz,
         })
         .where(eq(svws_berichtigung.berichtigung_id, params.berichtigung_id))
@@ -656,24 +522,18 @@ export function setzeSvwsBerichtigungStatus(
       if (rmId) {
         conn.db
           .update(rueckmeldung)
-          .set({ erledigt_am: params.status === "erledigt" ? jetzt : null })
+          .set({ erledigt_am: erledigt ? jetzt : null })
           .where(eq(rueckmeldung.rueckmeldung_id, rmId))
           .run();
       }
 
-      conn.db
-        .insert(aenderungsprotokoll)
-        .values({
-          log_id: newId("LOG"),
-          zeitpunkt: jetzt,
-          benutzer_kennung: params.benutzer_kennung,
-          tabelle: "svws_berichtigung",
-          datensatz_id: params.berichtigung_id,
-          aktion: params.status === "erledigt" ? "svws_berichtigung_erledigt" : "svws_berichtigung_wiedergeoeffnet",
-          alt_wert_json: JSON.stringify({ status: alt.status }),
-          neu_wert_json: JSON.stringify({ status: params.status }),
-        })
-        .run();
+      protokoll(
+        "svws_berichtigung",
+        params.berichtigung_id,
+        erledigt ? "svws_berichtigung_erledigt" : "svws_berichtigung_wiedergeoeffnet",
+        { status: alt.status },
+        { status: params.status },
+      );
 
       return { ok: true };
     }
@@ -685,29 +545,21 @@ export function setzeSvwsBerichtigungStatus(
       .where(eq(rueckmeldung.rueckmeldung_id, params.berichtigung_id))
       .all()[0];
     if (!rm || rm.status !== "im_svws_berichtigen") {
-      throw new Fachfehler(`Berichtigungshinweis nicht gefunden: ${params.berichtigung_id}`, 404);
+      throw nichtGefunden("Berichtigungshinweis", params.berichtigung_id);
     }
     conn.db
       .update(rueckmeldung)
-      .set({
-        erledigt_am: params.status === "erledigt" ? (rm.erledigt_am ?? jetzt) : null,
-      })
+      .set({ erledigt_am: erledigt ? (rm.erledigt_am ?? jetzt) : null })
       .where(eq(rueckmeldung.rueckmeldung_id, rm.rueckmeldung_id))
       .run();
 
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "rueckmeldung",
-        datensatz_id: rm.rueckmeldung_id,
-        aktion: params.status === "erledigt" ? "rueckmeldung_svws_erledigt" : "rueckmeldung_svws_wiedergeoeffnet",
-        alt_wert_json: JSON.stringify({ erledigt_am: rm.erledigt_am }),
-        neu_wert_json: JSON.stringify({ erledigt_am: params.status === "erledigt" ? jetzt : null }),
-      })
-      .run();
+    protokoll(
+      "rueckmeldung",
+      rm.rueckmeldung_id,
+      erledigt ? "rueckmeldung_svws_erledigt" : "rueckmeldung_svws_wiedergeoeffnet",
+      { erledigt_am: rm.erledigt_am },
+      { erledigt_am: erledigt ? jetzt : null },
+    );
     return { ok: true };
   });
 }

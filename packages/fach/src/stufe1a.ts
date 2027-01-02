@@ -1,12 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import {
-  aenderungsprotokoll,
   bedarf,
   jahrgangsgeruest,
   lerngruppe,
-  newId,
   person,
-  planstand,
   stundentafel,
   withImmediateTransaction,
   type Centihours,
@@ -18,20 +15,38 @@ import {
   ermittleWirksameZuteilungen,
   pruefeUnterrichtsQualifikation,
 } from "./abfragen.ts";
+import { protokolliere } from "./protokoll.ts";
 import { ermittleAktuellsteNachweise, hatEinsatzNachfolge, istFormaleQualifikation } from "./stufe3-helfer.ts";
+import {
+  addiere,
+  felder,
+  gehoertZumJahrespaar,
+  geltendeStundentafeln,
+  giltImHalbjahr,
+  giltImJahrespaar,
+  ladePlanstand,
+  sichtbarFuerPlanung,
+  stundentafelAnteil,
+} from "./uv-helfer.ts";
 import {
   Fachfehler,
   istGueltigesIsoDatum,
   kanonischerJahrgang,
 } from "./validierung.ts";
 import type {
+  FachbilanzZeile,
   FachDetailDaten,
   FachDetailPersonEinsatz,
+  JahrgangsgeruestRec,
+  KollegiumZeile,
   LagebildChecklistenSchritt,
   LagebildDaten,
   LagebildFristEintrag,
+  LerngruppeRec,
   PersonenblattDaten,
   PlanAbzug,
+  PlanstandRec,
+  StundentafelRec,
   StundentafelVorschlagZeile,
   ZuteilungRec,
 } from "./types.ts";
@@ -59,6 +74,13 @@ function sortJahrgang(a: string, b: string): number {
   return a.localeCompare(b, "de");
 }
 
+const ABGANGSFELDER = ["abgang_voraussichtlich", "abgang_art", "abgang_sicherheit"] as const;
+
+/** Feststehende und angekündigte Abgänge gelten als bekannt, rechnerische nicht. */
+function abgangIstBekannt(sicherheit: string | null): boolean {
+  return sicherheit === "feststehend" || sicherheit === "angekündigt";
+}
+
 /**
  * Leitet eine Stundentafel-Vorschlagstabelle aus dem Ist-Unterricht (Klassenverband / Sek I)
  * des gewählten Planstands ab (Modus je Fach und kanonischem Jahrgang "5".."10").
@@ -74,11 +96,7 @@ export function leiteStundentafelAusIstAb(
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
 
   const relevanteLgs = abzug.lerngruppen.filter((l) => {
-    const imPaar =
-      l.plan_id === plan.plan_id ||
-      (plan.partner_plan_id !== null && l.plan_id === plan.partner_plan_id);
-    if (!imPaar) return false;
-    if (l.wochenstunden_ch <= 0) return false;
+    if (!gehoertZumJahrespaar(l, plan) || l.wochenstunden_ch <= 0) return false;
     const aufg = aufgabeById.get(l.aufgabe_id);
     if (!aufg || aufg.art !== "Unterricht" || !aufg.fach_id) return false;
     if (aufg.stufe !== "Sek I" && !istSek1Jahrgang(l.jahrgang)) return false;
@@ -109,32 +127,18 @@ export function leiteStundentafelAusIstAb(
       giltInCounts: new Map<string, number>(),
     };
     b.werte.push(lg.wochenstunden_ch);
-    b.giltInCounts.set(lg.gilt_in, (b.giltInCounts.get(lg.gilt_in) ?? 0) + 1);
+    addiere(b.giltInCounts, lg.gilt_in, 1);
     buckets.set(key, b);
   }
 
-  // Bereits vorhandene Stundentafel-Einträge (neuestes gueltig_ab <= plan.gilt_ab je kanonischem Jahrgang)
-  const bestehendMap = new Map<string, { wochenstunden_ch: Centihours; halbjahre: string; gueltig_ab: string }>();
-  for (const st of [...abzug.stundentafeln].sort((a, b) => a.gueltig_ab.localeCompare(b.gueltig_ab))) {
-    const jg = kanonischerJahrgang(st.jahrgang);
-    const key = `${st.aufgabe_id}::${jg}`;
-    const prev = bestehendMap.get(key);
-    if (!prev || (st.gueltig_ab <= plan.gilt_ab && st.gueltig_ab >= prev.gueltig_ab)) {
-      bestehendMap.set(key, {
-        wochenstunden_ch: st.wochenstunden_ch,
-        halbjahre: st.halbjahre,
-        gueltig_ab: st.gueltig_ab,
-      });
-    }
-  }
-
+  const bestehend = geltendeStundentafeln(abzug.stundentafeln, plan.gilt_ab);
   const zeilen: StundentafelVorschlagZeile[] = [];
-  for (const [key, b] of buckets.entries()) {
+  for (const b of buckets.values()) {
     const f = fachById.get(b.fach_id);
     if (!f) continue;
 
     const freq = new Map<Centihours, number>();
-    for (const w of b.werte) freq.set(w, (freq.get(w) ?? 0) + 1);
+    for (const w of b.werte) addiere(freq, w, 1);
     const sortedFreq = [...freq.entries()].sort((a, b2) => b2[1] - a[1] || b2[0] - a[0]);
     const modus = sortedFreq[0]![0];
     const beobachtet = [...freq.keys()].sort((a, b2) => a - b2);
@@ -148,10 +152,9 @@ export function leiteStundentafelAusIstAb(
           ? "nur das zweite"
           : "beide";
 
-    const ex = bestehendMap.get(key);
+    const ex = bestehend.get(b.aufgabe_id)?.get(b.jahrgang);
     zeilen.push({
-      aufgabe_id: b.aufgabe_id,
-      fach_id: b.fach_id,
+      ...felder(b, "aufgabe_id", "fach_id"),
       fach_kuerzel: f.kuerzel,
       fach_bezeichnung: f.bezeichnung,
       jahrgang: b.jahrgang,
@@ -169,6 +172,46 @@ export function leiteStundentafelAusIstAb(
     (a, b) =>
       a.fach_bezeichnung.localeCompare(b.fach_bezeichnung, "de") || sortJahrgang(a.jahrgang, b.jahrgang),
   );
+}
+
+/**
+ * Sek-I-Soll je Aufgabe eines Planstands: Stundentafel × Züge (Gerüst ersatzweise vom Partner-Halbjahr) und getrennt
+ * davon die Nicht-Klassenverbands-Kurse (WP, Förder, Differenzierung) des jeweiligen Halbjahrs, die zu bewahren sind.
+ */
+function berechneSollAnteile(
+  pl: PlanstandRec,
+  aufgabeIds: Iterable<string>,
+  stundentafeln: StundentafelRec[],
+  lerngruppen: LerngruppeRec[],
+  geruestVon: (planId: string) => JahrgangsgeruestRec[],
+): Array<{ aufgabe_id: string; stAnteilCh: Centihours; restAnteilCh: Centihours }> {
+  const istHj2 = pl.halbjahr.endsWith("-2");
+  let geruest = geruestVon(pl.plan_id);
+  if (geruest.length === 0 && pl.partner_plan_id) geruest = geruestVon(pl.partner_plan_id);
+  const zuege: Record<string, number> = {};
+  for (const g of geruest) {
+    if (g.zuege !== null) zuege[kanonischerJahrgang(g.jahrgang)] = g.zuege;
+  }
+  // Stundentafel zum Planbeginn (gueltig_ab <= pl.gilt_ab)
+  const tafeln = geltendeStundentafeln(stundentafeln, pl.gilt_ab);
+  const restJeAufgabe = new Map<string, Centihours>();
+  for (const lg of lerngruppen) {
+    if (lg.wochenstunden_ch <= 0 || lg.kooperation === "Kurs an Partnerschule") continue;
+    if (!gehoertZumJahrespaar(lg, pl) || !giltImHalbjahr(lg, istHj2)) continue;
+    if (!istKlassenverbandKursart(lg.kursart)) addiere(restJeAufgabe, lg.aufgabe_id, lg.wochenstunden_ch);
+  }
+  return [...aufgabeIds].map((aufgabe_id) => ({
+    aufgabe_id,
+    stAnteilCh: stundentafelAnteil(tafeln.get(aufgabe_id), zuege, istHj2),
+    restAnteilCh: restJeAufgabe.get(aufgabe_id) ?? 0,
+  }));
+}
+
+export interface StundentafelEintrag {
+  aufgabe_id: string;
+  jahrgang: string;
+  wochenstunden_ch: Centihours;
+  halbjahre: "beide" | "nur das erste" | "nur das zweite";
 }
 
 export interface StundentafelBedarfsVorschauZeile {
@@ -192,12 +235,7 @@ export function berechneStundentafelBedarfsVorschau(
   abzug: PlanAbzug,
   planId: string,
   gueltigAb: string,
-  eintraege: Array<{
-    aufgabe_id: string;
-    jahrgang: string;
-    wochenstunden_ch: Centihours;
-    halbjahre: "beide" | "nur das erste" | "nur das zweite";
-  }>,
+  eintraege: StundentafelEintrag[],
 ): StundentafelBedarfsVorschauZeile[] {
   const basis = abzug.planstaende.find((p) => p.plan_id === planId);
   if (!basis) return [];
@@ -211,79 +249,28 @@ export function berechneStundentafelBedarfsVorschau(
   const betroffeneAufgaben = [...new Set(eintraege.map((e) => e.aufgabe_id))];
 
   // Virtuelle Stundentafel nach Anwenden der Einträge aufbauen
-  const simSt = abzug.stundentafeln
-    .filter(
-      (st) =>
-        !eintraege.some(
-          (e) =>
-            e.aufgabe_id === st.aufgabe_id &&
-            kanonischerJahrgang(e.jahrgang) === kanonischerJahrgang(st.jahrgang) &&
-            st.gueltig_ab === gueltigAb,
-        ),
-    )
-    .map((st) => ({ ...st, jahrgang: kanonischerJahrgang(st.jahrgang) }));
-
+  const simSt: StundentafelRec[] = abzug.stundentafeln.filter(
+    (st) =>
+      !eintraege.some(
+        (e) =>
+          e.aufgabe_id === st.aufgabe_id &&
+          kanonischerJahrgang(e.jahrgang) === kanonischerJahrgang(st.jahrgang) &&
+          st.gueltig_ab === gueltigAb,
+      ),
+  );
   for (const e of eintraege) {
-    if (e.wochenstunden_ch > 0) {
-      simSt.push({
-        aufgabe_id: e.aufgabe_id,
-        jahrgang: kanonischerJahrgang(e.jahrgang),
-        gueltig_ab: gueltigAb,
-        wochenstunden_ch: e.wochenstunden_ch,
-        halbjahre: e.halbjahre,
-      });
-    }
+    if (e.wochenstunden_ch > 0) simSt.push({ ...e, gueltig_ab: gueltigAb });
   }
 
   const out: StundentafelBedarfsVorschauZeile[] = [];
   for (const pl of zielPlaene) {
-    const isHj2 = pl.halbjahr.endsWith("-2");
-    let geruest = abzug.jahrgangsgerueste.filter((g) => g.plan_id === pl.plan_id);
-    if (geruest.length === 0 && pl.partner_plan_id) {
-      geruest = abzug.jahrgangsgerueste.filter((g) => g.plan_id === pl.partner_plan_id);
-    }
-    const zuegeByJg = new Map<string, number>();
-    for (const g of geruest) {
-      if (g.zuege !== null) zuegeByJg.set(kanonischerJahrgang(g.jahrgang), g.zuege);
-    }
-
-    for (const aufgabeId of betroffeneAufgaben) {
+    const anteile = berechneSollAnteile(pl, betroffeneAufgaben, simSt, abzug.lerngruppen, (planId) =>
+      abzug.jahrgangsgerueste.filter((g) => g.plan_id === planId),
+    );
+    for (const { aufgabe_id: aufgabeId, stAnteilCh, restAnteilCh } of anteile) {
       const aufg = aufgabeById.get(aufgabeId);
       const f = aufg?.fach_id ? fachById.get(aufg.fach_id) : undefined;
       if (!aufg || !f) continue;
-
-      // Stundentafel zum Planbeginn (gueltig_ab <= pl.gilt_ab)
-      const perJg = new Map<string, (typeof simSt)[number]>();
-      for (const st of [...simSt].sort((a, b) => a.gueltig_ab.localeCompare(b.gueltig_ab))) {
-        if (st.aufgabe_id !== aufgabeId) continue;
-        if (st.gueltig_ab > pl.gilt_ab && perJg.has(st.jahrgang)) continue;
-        const prev = perJg.get(st.jahrgang);
-        if (!prev || (st.gueltig_ab <= pl.gilt_ab && st.gueltig_ab >= prev.gueltig_ab)) {
-          perJg.set(st.jahrgang, st);
-        }
-      }
-
-      let stAnteilCh = 0;
-      for (const [jg, st] of perJg.entries()) {
-        if (!isHj2 && st.halbjahre === "nur das zweite") continue;
-        if (isHj2 && st.halbjahre === "nur das erste") continue;
-        stAnteilCh += (zuegeByJg.get(jg) ?? 0) * st.wochenstunden_ch;
-      }
-
-      // Nicht-Klassenverbands-Kurse (WP, Förder, Differenzierung) im jeweiligen Halbjahr bewahren!
-      let restAnteilCh = 0;
-      for (const lg of abzug.lerngruppen) {
-        if (lg.aufgabe_id !== aufgabeId || lg.wochenstunden_ch <= 0) continue;
-        if (lg.kooperation === "Kurs an Partnerschule") continue;
-        const imPaar =
-          lg.plan_id === pl.plan_id ||
-          (pl.partner_plan_id !== null && lg.plan_id === pl.partner_plan_id);
-        if (!imPaar) continue;
-        if (!isHj2 && !(lg.gilt_in === "beide" || lg.gilt_in === "nur 1. HJ")) continue;
-        if (isHj2 && !(lg.gilt_in === "beide" || lg.gilt_in === "nur 2. HJ")) continue;
-        if (istKlassenverbandKursart(lg.kursart)) continue;
-        restAnteilCh += lg.wochenstunden_ch;
-      }
 
       const exBedarf = abzug.bedarfe.find((b) => b.plan_id === pl.plan_id && b.aufgabe_id === aufgabeId);
       const sollVorher = exBedarf?.soll_stunden_ch ?? 0;
@@ -321,12 +308,7 @@ export function speichereStundentafelUndBedarf(
     gueltig_ab: string;
     benutzer_kennung: string;
     bedarf_aktualisieren: boolean;
-    eintraege: Array<{
-      aufgabe_id: string;
-      jahrgang: string;
-      wochenstunden_ch: Centihours;
-      halbjahre: "beide" | "nur das erste" | "nur das zweite";
-    }>;
+    eintraege: StundentafelEintrag[];
   },
 ): { gespeichert: number; bedarfe_aktualisiert: number } {
   if (!istGueltigesIsoDatum(params.gueltig_ab)) {
@@ -338,18 +320,12 @@ export function speichereStundentafelUndBedarf(
   let bedarfeAktualisiert = 0;
 
   withImmediateTransaction(conn.sqlite, () => {
-    const zielPlan = conn.db
-      .select()
-      .from(planstand)
-      .where(eq(planstand.plan_id, params.plan_id))
-      .all()[0];
+    const zielPlan = ladePlanstand(conn, params.plan_id);
     if (!zielPlan) {
       throw new Fachfehler(`Planstand nicht gefunden: ${params.plan_id}`, 404);
     }
 
-    const partnerPlan = zielPlan.partner_plan_id
-      ? conn.db.select().from(planstand).where(eq(planstand.plan_id, zielPlan.partner_plan_id)).all()[0]
-      : undefined;
+    const partnerPlan = zielPlan.partner_plan_id ? ladePlanstand(conn, zielPlan.partner_plan_id) : undefined;
 
     if (params.bedarf_aktualisieren) {
       if (zielPlan.art !== "Planung") {
@@ -368,81 +344,35 @@ export function speichereStundentafelUndBedarf(
 
     for (const e of params.eintraege) {
       const jg = kanonischerJahrgang(e.jahrgang);
-      const paddedJg = /^\d$/.test(jg) ? `0${jg}` : null;
-
-      // Eventuelle Altzeilen mit führender Null am selben gueltig_ab bereinigen (P2-6)
-      if (paddedJg) {
+      const loesche = (jahrgang: string) =>
         conn.db
           .delete(stundentafel)
           .where(
             and(
               eq(stundentafel.aufgabe_id, e.aufgabe_id),
-              eq(stundentafel.jahrgang, paddedJg),
+              eq(stundentafel.jahrgang, jahrgang),
               eq(stundentafel.gueltig_ab, params.gueltig_ab),
             ),
           )
           .run();
-      }
 
-      const bestehend = conn.db
-        .select()
-        .from(stundentafel)
-        .where(
-          and(
-            eq(stundentafel.aufgabe_id, e.aufgabe_id),
-            eq(stundentafel.jahrgang, jg),
-            eq(stundentafel.gueltig_ab, params.gueltig_ab),
-          ),
-        )
-        .all()[0];
+      // Eventuelle Altzeilen mit führender Null am selben gueltig_ab bereinigen (P2-6)
+      if (/^\d$/.test(jg)) loesche(`0${jg}`);
 
       if (e.wochenstunden_ch <= 0) {
-        if (bestehend) {
-          conn.db
-            .delete(stundentafel)
-            .where(
-              and(
-                eq(stundentafel.aufgabe_id, e.aufgabe_id),
-                eq(stundentafel.jahrgang, jg),
-                eq(stundentafel.gueltig_ab, params.gueltig_ab),
-              ),
-            )
-            .run();
-        }
+        loesche(jg);
         continue;
       }
 
-      if (bestehend) {
-        conn.db
-          .update(stundentafel)
-          .set({
-            wochenstunden_ch: e.wochenstunden_ch,
-            halbjahre: e.halbjahre,
-            erfasst_quelle: "Schulleitung",
-            stand,
-          })
-          .where(
-            and(
-              eq(stundentafel.aufgabe_id, e.aufgabe_id),
-              eq(stundentafel.jahrgang, jg),
-              eq(stundentafel.gueltig_ab, params.gueltig_ab),
-            ),
-          )
-          .run();
-      } else {
-        conn.db
-          .insert(stundentafel)
-          .values({
-            aufgabe_id: e.aufgabe_id,
-            jahrgang: jg,
-            gueltig_ab: params.gueltig_ab,
-            wochenstunden_ch: e.wochenstunden_ch,
-            halbjahre: e.halbjahre,
-            erfasst_quelle: "Schulleitung",
-            stand,
-          })
-          .run();
-      }
+      const werte = { ...felder(e, "wochenstunden_ch", "halbjahre"), erfasst_quelle: "Schulleitung", stand };
+      conn.db
+        .insert(stundentafel)
+        .values({ aufgabe_id: e.aufgabe_id, jahrgang: jg, gueltig_ab: params.gueltig_ab, ...werte })
+        .onConflictDoUpdate({
+          target: [stundentafel.aufgabe_id, stundentafel.jahrgang, stundentafel.gueltig_ab],
+          set: werte,
+        })
+        .run();
     }
 
     if (params.bedarf_aktualisieren) {
@@ -452,67 +382,15 @@ export function speichereStundentafelUndBedarf(
       const aufgabenBetroffen = new Set(params.eintraege.map((e) => e.aufgabe_id));
 
       for (const pl of zielPlaene) {
-        const isHj2 = pl.halbjahr.endsWith("-2");
-        let geruest = conn.db
-          .select()
-          .from(jahrgangsgeruest)
-          .where(eq(jahrgangsgeruest.plan_id, pl.plan_id))
-          .all();
-        if (geruest.length === 0 && pl.partner_plan_id) {
-          geruest = conn.db
-            .select()
-            .from(jahrgangsgeruest)
-            .where(eq(jahrgangsgeruest.plan_id, pl.partner_plan_id))
-            .all();
-        }
-        const zuegeByJg = new Map<string, number>();
-        for (const g of geruest) {
-          if (g.zuege !== null) {
-            zuegeByJg.set(kanonischerJahrgang(g.jahrgang), g.zuege);
-          }
-        }
-
-        for (const aufgabeId of aufgabenBetroffen) {
-          const perJg = new Map<string, (typeof alleSt)[number]>();
-          for (const st of [...alleSt].sort((a, b) => a.gueltig_ab.localeCompare(b.gueltig_ab))) {
-            if (st.aufgabe_id !== aufgabeId) continue;
-            const jg = kanonischerJahrgang(st.jahrgang);
-            if (st.gueltig_ab > pl.gilt_ab && perJg.has(jg)) continue;
-            const prev = perJg.get(jg);
-            if (!prev || (st.gueltig_ab <= pl.gilt_ab && st.gueltig_ab >= prev.gueltig_ab)) {
-              perJg.set(jg, st);
-            }
-          }
-
-          let stAnteilCh = 0;
-          for (const [jg, st] of perJg.entries()) {
-            if (!isHj2 && st.halbjahre === "nur das zweite") continue;
-            if (isHj2 && st.halbjahre === "nur das erste") continue;
-            stAnteilCh += (zuegeByJg.get(jg) ?? 0) * st.wochenstunden_ch;
-          }
-
-          let restAnteilCh = 0;
-          for (const lg of alleLgs) {
-            if (lg.aufgabe_id !== aufgabeId || lg.wochenstunden_ch <= 0) continue;
-            if (lg.kooperation === "Kurs an Partnerschule") continue;
-            const imPaar =
-              lg.plan_id === pl.plan_id ||
-              (pl.partner_plan_id !== null && lg.plan_id === pl.partner_plan_id);
-            if (!imPaar) continue;
-            if (!isHj2 && !(lg.gilt_in === "beide" || lg.gilt_in === "nur 1. HJ")) continue;
-            if (isHj2 && !(lg.gilt_in === "beide" || lg.gilt_in === "nur 2. HJ")) continue;
-            if (istKlassenverbandKursart(lg.kursart)) continue;
-            restAnteilCh += lg.wochenstunden_ch;
-          }
-
+        const anteile = berechneSollAnteile(pl, aufgabenBetroffen, alleSt, alleLgs, (planId) =>
+          conn.db.select().from(jahrgangsgeruest).where(eq(jahrgangsgeruest.plan_id, planId)).all(),
+        );
+        for (const { aufgabe_id: aufgabeId, stAnteilCh, restAnteilCh } of anteile) {
           const summeCh = stAnteilCh + restAnteilCh;
           if (summeCh <= 0) continue;
 
-          const exBedarf = conn.db
-            .select()
-            .from(bedarf)
-            .where(and(eq(bedarf.aufgabe_id, aufgabeId), eq(bedarf.plan_id, pl.plan_id)))
-            .all()[0];
+          const bedarfszeile = and(eq(bedarf.aufgabe_id, aufgabeId), eq(bedarf.plan_id, pl.plan_id));
+          const exBedarf = conn.db.select().from(bedarf).where(bedarfszeile).all()[0];
 
           // P0-2: Wenn der Wert identisch ist, Zeile unangetastet lassen (zeilenart bleibt erhalten!)
           if (exBedarf && exBedarf.soll_stunden_ch === summeCh) {
@@ -524,35 +402,26 @@ export function speichereStundentafelUndBedarf(
               ? `Stundentafel × Züge (${(stAnteilCh / 100).toFixed(1)} Std.) + Kurse außerhalb Klassenverband (${(restAnteilCh / 100).toFixed(1)} Std.)`
               : "Aus Stundentafel × Züge (Jahrgangsgerüst) berechnet";
 
+          const werte = {
+            soll_stunden_ch: summeCh,
+            herkunft: "Stundentafel",
+            berechnung: rechnungText,
+            zeilenart: "geplant",
+            version: (exBedarf?.version ?? 0) + 1,
+            erfasst_quelle: "Schulleitung",
+            stand,
+          };
           if (exBedarf) {
-            conn.db
-              .update(bedarf)
-              .set({
-                soll_stunden_ch: summeCh,
-                herkunft: "Stundentafel",
-                berechnung: rechnungText,
-                zeilenart: "geplant",
-                version: exBedarf.version + 1,
-                erfasst_quelle: "Schulleitung",
-                stand,
-              })
-              .where(and(eq(bedarf.aufgabe_id, aufgabeId), eq(bedarf.plan_id, pl.plan_id)))
-              .run();
+            conn.db.update(bedarf).set(werte).where(bedarfszeile).run();
           } else {
             conn.db
               .insert(bedarf)
               .values({
                 aufgabe_id: aufgabeId,
                 plan_id: pl.plan_id,
-                soll_stunden_ch: summeCh,
                 anrechnung_vorgesehen_ch: 0,
-                herkunft: "Stundentafel",
                 sicherheit: "feststehend",
-                berechnung: rechnungText,
-                zeilenart: "geplant",
-                version: 1,
-                erfasst_quelle: "Schulleitung",
-                stand,
+                ...werte,
               })
               .run();
           }
@@ -561,27 +430,42 @@ export function speichereStundentafelUndBedarf(
       }
     }
 
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "stundentafel",
-        datensatz_id: params.plan_id,
-        aktion: "stundentafel_abgeleitet",
-        alt_wert_json: null,
-        neu_wert_json: JSON.stringify({
-          plan_id: params.plan_id,
-          gueltig_ab: params.gueltig_ab,
-          anzahl_eintraege: params.eintraege.length,
-          bedarfe_aktualisiert: bedarfeAktualisiert,
-        }),
-      })
-      .run();
+    protokolliere(conn, {
+      zeitpunkt: jetzt,
+      benutzer_kennung: params.benutzer_kennung,
+      tabelle: "stundentafel",
+      datensatz_id: params.plan_id,
+      aktion: "stundentafel_abgeleitet",
+      neu: {
+        plan_id: params.plan_id,
+        gueltig_ab: params.gueltig_ab,
+        anzahl_eintraege: params.eintraege.length,
+        bedarfe_aktualisiert: bedarfeAktualisiert,
+      },
+    });
   });
 
   return { gespeichert: params.eintraege.length, bedarfe_aktualisiert: bedarfeAktualisiert };
+}
+
+function berechneKennzahlen(kollegium: KollegiumZeile[], fachbilanz: FachbilanzZeile[]): LagebildDaten["kennzahlen"] {
+  const mitDeputat = kollegium.filter((z) => z.einheit === "Unterrichtsstunden");
+  const personal = kollegium.filter((z) => !z.ist_platzhalter);
+  const anzahl = (ampel: FachbilanzZeile["ampel"]) => fachbilanz.filter((f) => f.ampel === ampel).length;
+  return {
+    lehrkraefte_aktiv: personal.filter((z) => z.personalgruppe === "Lehrkraft").length,
+    nichtlehrend_aktiv: personal.filter((z) => z.personalgruppe !== "Lehrkraft").length,
+    platzhalter_aktiv: kollegium.filter((z) => z.ist_platzhalter).length,
+    unterrichtssoll_ch: mitDeputat.reduce((a, z) => a + z.unterrichtssoll_ch, 0),
+    unterricht_ist_ch: mitDeputat.reduce((a, z) => a + z.unterricht_ist_ch + z.doppelbesetzung_ch, 0),
+    faecher_kritisch: anzahl("kritisch"),
+    faecher_hinweis: anzahl("hinweis"),
+    faecher_ok: anzahl("ok"),
+    fachfremd_ch: fachbilanz.reduce((a, f) => a + f.fachfremd_ch, 0),
+    unbesetzt_ch: fachbilanz.reduce((a, f) => a + f.unbesetzt_ch, 0),
+    wechsel_im_halbjahr: kollegium.filter((z) => z.wechsel_im_halbjahr).length,
+    befristungen_offen: kollegium.filter((z) => z.befristet_bis !== null).length,
+  };
 }
 
 /**
@@ -601,9 +485,7 @@ export function berechneLagebild(
   const hatImport = abzug.personen.length > 0 && abzug.planstaende.length > 0;
   const hatStundentafel = abzug.stundentafeln.length > 0;
   const hatBekannteAbgaenge = abzug.personen.some(
-    (p) =>
-      p.abgang_voraussichtlich !== null &&
-      (p.abgang_sicherheit === "feststehend" || p.abgang_sicherheit === "angekündigt"),
+    (p) => p.abgang_voraussichtlich !== null && abgangIstBekannt(p.abgang_sicherheit),
   );
   const hatSonderaufgaben = abzug.aufgaben.some((a) => a.art !== "Unterricht");
 
@@ -611,6 +493,12 @@ export function berechneLagebild(
   if (plan) qs.set("plan", plan.plan_id);
   if (aktiveVarianteId) qs.set("variante", aktiveVarianteId);
   const planQuery = qs.toString() ? `?${qs.toString()}` : "";
+  const personHref = (id: string) => `/kollegium/${encodeURIComponent(id)}${planQuery}`;
+  const aufgabeHref = (id: string) => {
+    const aufgQs = new URLSearchParams(qs);
+    aufgQs.set("aufgabe", id);
+    return `/aufgaben?${aufgQs.toString()}`;
+  };
 
   const checkliste: LagebildChecklistenSchritt[] = [
     {
@@ -682,30 +570,8 @@ export function berechneLagebild(
     });
   }
 
-  if (!plan) {
-    return {
-      planstand: null,
-      ist_leer: istLeer,
-      checkliste,
-      offene_vorgaenge: offeneVorgaenge,
-      fristen: [],
-      fachampel: [],
-      kennzahlen: {
-        lehrkraefte_aktiv: 0,
-        nichtlehrend_aktiv: 0,
-        platzhalter_aktiv: 0,
-        unterrichtssoll_ch: 0,
-        unterricht_ist_ch: 0,
-        faecher_kritisch: 0,
-        faecher_hinweis: 0,
-        faecher_ok: 0,
-        fachfremd_ch: 0,
-        unbesetzt_ch: 0,
-        wechsel_im_halbjahr: 0,
-        befristungen_offen: 0,
-      },
-    };
-  }
+  const kopf = { planstand: plan, ist_leer: istLeer, checkliste, offene_vorgaenge: offeneVorgaenge };
+  if (!plan) return { ...kopf, fristen: [], fachampel: [], kennzahlen: berechneKennzahlen([], []) };
 
   const kollegium = berechneKollegiumListe(abzug, plan.plan_id, zuteilungenOverride);
   const fachbilanz = berechneFachbilanz(abzug, plan.plan_id, zuteilungenOverride);
@@ -718,7 +584,8 @@ export function berechneLagebild(
 
   const fristen: LagebildFristEintrag[] = [];
   for (const z of kollegium) {
-    const personHref = `/kollegium/${encodeURIComponent(z.person_id)}${planQuery}`;
+    const href = personHref(z.person_id);
+    const faecherText = z.faecher.length > 0 ? ` · Fächer: ${z.faecher.join(", ")}` : "";
     if (z.befristet_bis && z.befristet_bis <= inZwoelfMonaten) {
       fristen.push({
         id: `befr_${z.person_id}`,
@@ -726,13 +593,13 @@ export function berechneLagebild(
         kategorie: "befristung",
         dringlichkeit: z.befristet_bis <= inSechsMonaten ? "hoch" : "mittel",
         titel: `Befristung endet: ${z.kuerzel} (${z.name})`,
-        detail: `Vertragsende am ${z.befristet_bis}${z.faecher.length > 0 ? ` · Fächer: ${z.faecher.join(", ")}` : ""}`,
-        href: personHref,
+        detail: `Vertragsende am ${z.befristet_bis}${faecherText}`,
+        href,
       });
     }
     if (
       z.abgang_voraussichtlich &&
-      (z.abgang_sicherheit === "feststehend" || z.abgang_sicherheit === "angekündigt") &&
+      abgangIstBekannt(z.abgang_sicherheit) &&
       z.abgang_voraussichtlich <= inVierundzwanzigMonaten
     ) {
       fristen.push({
@@ -741,8 +608,8 @@ export function berechneLagebild(
         kategorie: "abgang",
         dringlichkeit: z.abgang_voraussichtlich <= inZwoelfMonaten ? "hoch" : "mittel",
         titel: `Abgang (${z.abgang_sicherheit}): ${z.kuerzel} (${z.name})`,
-        detail: `${z.abgang_art ?? "Ausscheiden"} zum ${z.abgang_voraussichtlich}${z.faecher.length > 0 ? ` · Fächer: ${z.faecher.join(", ")}` : ""}`,
-        href: personHref,
+        detail: `${z.abgang_art ?? "Ausscheiden"} zum ${z.abgang_voraussichtlich}${faecherText}`,
+        href,
       });
     }
     if (z.wechsel_im_halbjahr && z.wechsel_hinweis) {
@@ -753,7 +620,7 @@ export function berechneLagebild(
         dringlichkeit: "mittel",
         titel: `Wechsel im Halbjahr: ${z.kuerzel} (${z.name})`,
         detail: z.wechsel_hinweis,
-        href: personHref,
+        href,
       });
     }
   }
@@ -761,9 +628,7 @@ export function berechneLagebild(
   const aufgabeById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const aktivePersonIds = new Set(kollegium.map((z) => z.person_id));
   // P1-11 & P0-1: Nur aktuellste FORMALE Pflichtnachweise (ohne Selbstauskunft Klasse 2!)
-  const aktuellsteNachweise = ermittleAktuellsteNachweise(
-    abzug.person_qualifikationen.filter((pq) => istFormaleQualifikation(pq)),
-  );
+  const aktuellsteNachweise = ermittleAktuellsteNachweise(abzug.person_qualifikationen.filter(istFormaleQualifikation));
   for (const { neuester: pq } of aktuellsteNachweise.values()) {
     if (!pq.gueltig_bis || !aktivePersonIds.has(pq.person_id)) continue;
     if (pq.gueltig_bis > inZwoelfMonaten) continue;
@@ -789,8 +654,6 @@ export function berechneLagebild(
     const a = aufgabeById.get(e.aufgabe_id);
     const p = personById.get(e.person_id);
     if (!a || !p || a.art === "Unterricht" || a.aktiv === false) continue;
-    const aufgQs = new URLSearchParams(planQuery.replace(/^\?/, ""));
-    aufgQs.set("aufgabe", a.aufgabe_id);
     fristen.push({
       id: `wahl_${e.einsatz_id}`,
       datum: e.endet_am,
@@ -798,7 +661,7 @@ export function berechneLagebild(
       dringlichkeit: e.endet_am <= inSechsMonaten ? "hoch" : "mittel",
       titel: `${(a.besetzung_durch ?? "").toLowerCase().includes("wahl") ? "Wahlamt endet" : "Aufgabe befristet"}: ${a.bezeichnung} (${p.kuerzel})`,
       detail: `Rolle: ${e.rolle} · endet am ${e.endet_am}`,
-      href: `/aufgaben?${aufgQs.toString()}`,
+      href: aufgabeHref(a.aufgabe_id),
     });
   }
 
@@ -808,8 +671,6 @@ export function berechneLagebild(
     if (!termin || termin > inZwoelfMonaten) continue;
     const a = aufgabeById.get(bv.aufgabe_id);
     if (!a || a.aktiv === false) continue;
-    const aufgQs = new URLSearchParams(planQuery.replace(/^\?/, ""));
-    aufgQs.set("aufgabe", a.aufgabe_id);
     fristen.push({
       id: `bv_${bv.vorgang_id}`,
       datum: termin,
@@ -817,7 +678,7 @@ export function berechneLagebild(
       dringlichkeit: termin <= inSechsMonaten ? "hoch" : "mittel",
       titel: `${bv.status === "in_ausschreibung" ? "Ausschreibung" : "Übergabe"}: ${a.bezeichnung}`,
       detail: bv.notiz ?? `Termin ${termin}`,
-      href: `/aufgaben?${aufgQs.toString()}`,
+      href: aufgabeHref(a.aufgabe_id),
     });
   }
 
@@ -833,7 +694,7 @@ export function berechneLagebild(
       dringlichkeit: "hoch",
       titel: `Unstimmigkeit gemeldet (${p.kuerzel} – ${rm.bezug_typ})`,
       detail: rm.text_inhalt.slice(0, 120),
-      href: `/kollegium/${encodeURIComponent(p.person_id)}${planQuery}#rueckmeldungen`,
+      href: `${personHref(p.person_id)}#rueckmeldungen`,
     });
   }
 
@@ -853,7 +714,7 @@ export function berechneLagebild(
       detail: vf.von_beiden_bestaetigt
         ? "Von beiden Seiten bestätigt · Rückblick / Abschluss prüfen"
         : "Wartet noch auf Bestätigung der Lehrkraft im Portal",
-      href: `/kollegium/${encodeURIComponent(p.person_id)}${planQuery}#vereinbarungen`,
+      href: `${personHref(p.person_id)}#vereinbarungen`,
     });
   }
 
@@ -868,36 +729,7 @@ export function berechneLagebild(
       a.fach_bezeichnung.localeCompare(b.fach_bezeichnung, "de"),
   );
 
-  const lehrkraefte = kollegium.filter((z) => z.personalgruppe === "Lehrkraft" && !z.ist_platzhalter);
-  const nichtlehrend = kollegium.filter((z) => z.personalgruppe !== "Lehrkraft" && !z.ist_platzhalter);
-  const platzhalter = kollegium.filter((z) => z.ist_platzhalter);
-
-  return {
-    planstand: plan,
-    ist_leer: istLeer,
-    checkliste,
-    offene_vorgaenge: offeneVorgaenge,
-    fristen,
-    fachampel,
-    kennzahlen: {
-      lehrkraefte_aktiv: lehrkraefte.length,
-      nichtlehrend_aktiv: nichtlehrend.length,
-      platzhalter_aktiv: platzhalter.length,
-      unterrichtssoll_ch: kollegium
-        .filter((z) => z.einheit === "Unterrichtsstunden")
-        .reduce((a, z) => a + z.unterrichtssoll_ch, 0),
-      unterricht_ist_ch: kollegium
-        .filter((z) => z.einheit === "Unterrichtsstunden")
-        .reduce((a, z) => a + z.unterricht_ist_ch + z.doppelbesetzung_ch, 0),
-      faecher_kritisch: fachbilanz.filter((f) => f.ampel === "kritisch").length,
-      faecher_hinweis: fachbilanz.filter((f) => f.ampel === "hinweis").length,
-      faecher_ok: fachbilanz.filter((f) => f.ampel === "ok").length,
-      fachfremd_ch: fachbilanz.reduce((a, f) => a + f.fachfremd_ch, 0),
-      unbesetzt_ch: fachbilanz.reduce((a, f) => a + f.unbesetzt_ch, 0),
-      wechsel_im_halbjahr: kollegium.filter((z) => z.wechsel_im_halbjahr).length,
-      befristungen_offen: kollegium.filter((z) => z.befristet_bis !== null).length,
-    },
-  };
+  return { ...kopf, fristen, fachampel, kennzahlen: berechneKennzahlen(kollegium, fachbilanz) };
 }
 
 /**
@@ -926,8 +758,6 @@ export function berechnePersonenblatt(
     .filter((k) => k.person_id === personId && k.plan_id === zielPlanId)
     .sort((a, b) => a.gilt_ab.localeCompare(b.gilt_ab));
 
-  const isHj1 = plan.halbjahr.endsWith("-1");
-  const isHj2 = plan.halbjahr.endsWith("-2");
   const lgById = new Map(abzug.lerngruppen.map((l) => [l.lerngruppe_id, l]));
   const wirksamSet = new Set(
     ermittleWirksameZuteilungen(abzug, zielPlanId, zuteilungenOverride)
@@ -940,35 +770,22 @@ export function berechnePersonenblatt(
     if (z.person_id !== personId) continue;
     if (z.gilt_ab > plan.gilt_bis || z.gilt_bis < plan.gilt_ab) continue;
     const lg = lgById.get(z.lerngruppe_id);
-    if (!lg) continue;
-    const imPaar =
-      lg.plan_id === plan.plan_id ||
-      (plan.partner_plan_id !== null && lg.plan_id === plan.partner_plan_id);
-    if (!imPaar) continue;
-    if (isHj1 && !(lg.gilt_in === "beide" || lg.gilt_in === "nur 1. HJ")) continue;
-    if (isHj2 && !(lg.gilt_in === "beide" || lg.gilt_in === "nur 2. HJ")) continue;
+    if (!lg || !giltImJahrespaar(lg, plan)) continue;
     const aufg = aufgabeById.get(lg.aufgabe_id);
     if (!aufg) continue;
     const f = aufg.fach_id ? fachById.get(aufg.fach_id) : undefined;
     const rang = pruefeUnterrichtsQualifikation(abzug, personId, aufg.fach_id, aufg.stufe);
-    const key = `${lg.lerngruppe_id}::${z.ebene}::${z.gilt_ab}`;
     unterricht.push({
-      lerngruppe_id: lg.lerngruppe_id,
-      bezeichnung: lg.bezeichnung,
-      jahrgang: lg.jahrgang,
-      kursart: lg.kursart,
+      ...felder(lg, "lerngruppe_id", "bezeichnung", "jahrgang", "kursart"),
       fach_kuerzel: f?.kuerzel ?? "?",
       fach_bezeichnung: f?.bezeichnung ?? aufg.bezeichnung,
       stufe: aufg.stufe ?? "",
-      wochenstunden_ch: z.wochenstunden_ch,
-      deputat_stunden_ch: z.deputat_stunden_ch,
-      doppelbesetzung: z.doppelbesetzung,
-      ebene: z.ebene,
+      ...felder(z, "wochenstunden_ch", "deputat_stunden_ch", "doppelbesetzung", "ebene"),
       gilt_in: lg.gilt_in,
       gilt_ab: z.gilt_ab,
       gilt_bis: z.gilt_bis,
       rang,
-      wirksam_zum_beginn: wirksamSet.has(key),
+      wirksam_zum_beginn: wirksamSet.has(`${lg.lerngruppe_id}::${z.ebene}::${z.gilt_ab}`),
     });
   }
   unterricht.sort(
@@ -985,17 +802,11 @@ export function berechnePersonenblatt(
     .map((e) => {
       const aufg = aufgabeById.get(e.aufgabe_id);
       return {
-        einsatz_id: e.einsatz_id,
-        aufgabe_id: e.aufgabe_id,
+        ...felder(e, "einsatz_id", "aufgabe_id"),
         bezeichnung: aufg?.bezeichnung ?? e.aufgabe_id,
         art: aufg?.art ?? "Sonstiges",
         gvp_bereich: aufg?.gvp_bereich ?? null,
-        rolle: e.rolle,
-        detail: e.detail,
-        anrechnungsstunden_ch: e.anrechnungsstunden_ch,
-        anrechnung_aus: e.anrechnung_aus,
-        beginnt_am: e.beginnt_am,
-        endet_am: e.endet_am,
+        ...felder(e, "rolle", "detail", "anrechnungsstunden_ch", "anrechnung_aus", "beginnt_am", "endet_am"),
       };
     })
     .sort((a, b) => b.anrechnungsstunden_ch - a.anrechnungsstunden_ch || a.bezeichnung.localeCompare(b.bezeichnung, "de"));
@@ -1064,7 +875,7 @@ export function berechnePersonenblatt(
     for (const w of wirksamPl) {
       istSum += w.zuteilung.deputat_stunden_ch;
       const krz = w.aufgabe.fach_id ? (fachById.get(w.aufgabe.fach_id)?.kuerzel ?? "?") : "?";
-      jeFach.set(krz, (jeFach.get(krz) ?? 0) + w.zuteilung.deputat_stunden_ch);
+      addiere(jeFach, krz, w.zuteilung.deputat_stunden_ch);
     }
 
     geschichte.push({
@@ -1077,25 +888,17 @@ export function berechnePersonenblatt(
         .sort((a, b) => b.stunden_ch - a.stunden_ch),
       aufgaben: einsaetzePl.map((e) => ({
         bezeichnung: aufgabeById.get(e.aufgabe_id)?.bezeichnung ?? e.aufgabe_id,
-        rolle: e.rolle,
-        anrechnungsstunden_ch: e.anrechnungsstunden_ch,
+        ...felder(e, "rolle", "anrechnungsstunden_ch"),
       })),
     });
   }
 
   const wuensche = selbstauskunftAktiv
     ? abzug.wuensche
-        .filter((w) => {
-          if (w.person_id !== personId) return false;
-          if (w.verfaellt_am && w.verfaellt_am < heuteIso) return false;
-          return (
-            w.sichtbar_fuer === "nur Schulleitung" ||
-            w.sichtbar_fuer === "auch Aufgabenplanung" ||
-            w.sichtbar_fuer === "auch die eigene Fachschaft" ||
-            w.sichtbar_fuer === "Aufgabenplanung" ||
-            w.sichtbar_fuer === "Fachschaft"
-          );
-        })
+        .filter(
+          (w) =>
+            w.person_id === personId && !(w.verfaellt_am && w.verfaellt_am < heuteIso) && sichtbarFuerPlanung(w),
+        )
         .map((w) => {
           let zielLabel = "Wunsch";
           if (w.fach_id) {
@@ -1132,36 +935,16 @@ export function berechnePersonenblatt(
 
   return {
     person: {
-      person_id: p.person_id,
-      kuerzel: p.kuerzel,
-      name: p.name,
-      vorname: p.vorname,
-      personalgruppe: p.personalgruppe,
-      dienstherr: p.dienstherr,
-      status: p.status,
-      amt: p.amt,
-      befristet_bis: p.befristet_bis,
-      abgang_voraussichtlich: p.abgang_voraussichtlich,
-      abgang_art: p.abgang_art,
-      abgang_sicherheit: p.abgang_sicherheit,
-      ist_platzhalter: p.ist_platzhalter,
+      ...felder(p, "person_id", "kuerzel", "name", "vorname", "personalgruppe", "dienstherr", "status", "amt"),
+      ...felder(p, "befristet_bis", ...ABGANGSFELDER, "ist_platzhalter"),
     },
     planstand: plan,
     kapazitaeten,
     kopfrechnung: kollegiumZeile
       ? {
-          einheit: kollegiumZeile.einheit,
-          umfang_ch: kollegiumZeile.umfang_ch,
-          ermaessigung_ch: kollegiumZeile.ermaessigung_ch,
-          abwesenheit_ch: kollegiumZeile.abwesenheit_ch,
-          andere_schule_ch: kollegiumZeile.andere_schule_ch,
-          mehrleistung_ch: kollegiumZeile.mehrleistung_ch,
-          verfuegbar_ch: kollegiumZeile.verfuegbar_ch,
-          anrechnung_ch: kollegiumZeile.anrechnung_ch,
-          unterrichtssoll_ch: kollegiumZeile.unterrichtssoll_ch,
-          unterricht_ist_ch: kollegiumZeile.unterricht_ist_ch,
-          doppelbesetzung_ch: kollegiumZeile.doppelbesetzung_ch,
-          saldo_ch: kollegiumZeile.saldo_ch,
+          ...felder(kollegiumZeile, "einheit", "umfang_ch", "ermaessigung_ch", "abwesenheit_ch", "andere_schule_ch"),
+          ...felder(kollegiumZeile, "mehrleistung_ch", "verfuegbar_ch", "anrechnung_ch", "unterrichtssoll_ch"),
+          ...felder(kollegiumZeile, "unterricht_ist_ch", "doppelbesetzung_ch", "saldo_ch"),
         }
       : null,
     wechsel_im_halbjahr: kollegiumZeile?.wechsel_im_halbjahr ?? false,
@@ -1211,41 +994,27 @@ export function aktualisierePersonPlanungsdaten(
       throw new Fachfehler(`Person nicht gefunden: ${params.person_id}`, 404);
     }
 
+    const neu = {
+      befristet_bis: params.befristet_bis,
+      abgang_voraussichtlich: params.abgang_voraussichtlich,
+      abgang_art: params.abgang_voraussichtlich ? params.abgang_art : null,
+      abgang_sicherheit: params.abgang_voraussichtlich ? params.abgang_sicherheit : null,
+    };
     conn.db
       .update(person)
-      .set({
-        befristet_bis: params.befristet_bis,
-        abgang_voraussichtlich: params.abgang_voraussichtlich,
-        abgang_art: params.abgang_voraussichtlich ? params.abgang_art : null,
-        abgang_sicherheit: params.abgang_voraussichtlich ? params.abgang_sicherheit : null,
-        stand,
-      })
+      .set({ ...neu, stand })
       .where(eq(person.person_id, params.person_id))
       .run();
 
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "person",
-        datensatz_id: params.person_id,
-        aktion: "planungsdaten_aktualisiert",
-        alt_wert_json: JSON.stringify({
-          befristet_bis: alt.befristet_bis,
-          abgang_voraussichtlich: alt.abgang_voraussichtlich,
-          abgang_art: alt.abgang_art,
-          abgang_sicherheit: alt.abgang_sicherheit,
-        }),
-        neu_wert_json: JSON.stringify({
-          befristet_bis: params.befristet_bis,
-          abgang_voraussichtlich: params.abgang_voraussichtlich,
-          abgang_art: params.abgang_voraussichtlich ? params.abgang_art : null,
-          abgang_sicherheit: params.abgang_voraussichtlich ? params.abgang_sicherheit : null,
-        }),
-      })
-      .run();
+    protokolliere(conn, {
+      zeitpunkt: jetzt,
+      benutzer_kennung: params.benutzer_kennung,
+      tabelle: "person",
+      datensatz_id: params.person_id,
+      aktion: "planungsdaten_aktualisiert",
+      alt: felder(alt, "befristet_bis", ...ABGANGSFELDER),
+      neu,
+    });
 
     return { ok: true };
   });
@@ -1284,11 +1053,7 @@ export function berechneFachDetail(
       const rangSek1 = pruefeUnterrichtsQualifikation(abzug, pid, fachId, "Sek I");
       const rangSek2 = pruefeUnterrichtsQualifikation(abzug, pid, fachId, "Sek II");
       entry = {
-        person_id: pid,
-        kuerzel: p.kuerzel,
-        name: p.name,
-        vorname: p.vorname,
-        ist_platzhalter: p.ist_platzhalter,
+        ...felder(p, "person_id", "kuerzel", "name", "vorname", "ist_platzhalter"),
         stunden_fach_ch: 0,
         stunden_sek1_ch: 0,
         stunden_sek2_ch: 0,
@@ -1299,8 +1064,7 @@ export function berechneFachDetail(
         rang_sek2: rangSek2 === "fachfremd" ? null : rangSek2,
         andere_faecher: (kz?.einsatz_je_fach ?? []).filter((e) => e.kuerzel !== f.kuerzel),
         lerngruppen: [],
-        abgang_voraussichtlich: p.abgang_voraussichtlich,
-        abgang_sicherheit: p.abgang_sicherheit,
+        ...felder(p, "abgang_voraussichtlich", "abgang_sicherheit"),
       };
       eingesetztMap.set(pid, entry);
     }
@@ -1343,18 +1107,14 @@ export function berechneFachDetail(
     if (!qualSek1 && !qualSek2) continue;
 
     zusaetzlich.push({
-      person_id: kz.person_id,
-      kuerzel: kz.kuerzel,
-      name: kz.name,
-      vorname: kz.vorname,
+      ...felder(kz, "person_id", "kuerzel", "name", "vorname"),
       rang_sek1: qualSek1,
       rang_sek2: qualSek2,
       unterrichtssoll_ch: kz.unterrichtssoll_ch,
       unterricht_ist_gesamt_ch: kz.unterricht_ist_ch + kz.doppelbesetzung_ch,
       saldo_ch: kz.saldo_ch,
       andere_faecher: kz.einsatz_je_fach.filter((e) => e.kuerzel !== f.kuerzel),
-      abgang_voraussichtlich: kz.abgang_voraussichtlich,
-      abgang_sicherheit: kz.abgang_sicherheit,
+      ...felder(kz, "abgang_voraussichtlich", "abgang_sicherheit"),
     });
   }
   zusaetzlich.sort((a, b) => a.kuerzel.localeCompare(b.kuerzel, "de"));

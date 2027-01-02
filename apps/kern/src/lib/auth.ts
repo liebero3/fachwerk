@@ -138,10 +138,7 @@ export function listBenutzerKonten(): BenutzerKontoEintrag[] {
     .from(schema.user)
     .all()
     .map((u) => ({
-      id: u.id,
-      name: u.name,
-      email: u.email,
-      role: u.role,
+      ...u,
       twoFactorEnabled: Boolean(u.twoFactorEnabled),
       createdAt: u.createdAt instanceof Date ? u.createdAt.toISOString() : String(u.createdAt),
     }))
@@ -163,6 +160,50 @@ function pruefePasswortRegeln(password: string) {
       400,
     );
   }
+}
+
+type Verbindung = ReturnType<typeof getKernConnection>;
+
+/** Legt die Passwort-Anmeldung zu einem Konto an. */
+function legePasswortZugangAn(conn: Verbindung, userId: string, password: string, now: Date) {
+  conn.db
+    .insert(schema.account)
+    .values({
+      id: crypto.randomUUID(),
+      accountId: userId,
+      providerId: "credential",
+      userId,
+      password,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .run();
+}
+
+/** Protokolliert eine Kontoänderung in der laufenden Transaktion (nur E-Mail und Rolle, nie Passwortdaten). */
+function protokolliereKonto(
+  conn: Verbindung,
+  eintrag: { benutzer_kennung: string; userId: string; aktion: string; zeitpunkt: Date; alt?: object; neu?: object },
+) {
+  conn.db
+    .insert(schema.aenderungsprotokoll)
+    .values({
+      log_id: schema.newId("LOG"),
+      zeitpunkt: eintrag.zeitpunkt.toISOString(),
+      benutzer_kennung: eintrag.benutzer_kennung,
+      tabelle: "user",
+      datensatz_id: eintrag.userId,
+      aktion: eintrag.aktion,
+      alt_wert_json: eintrag.alt ? JSON.stringify(eintrag.alt) : null,
+      neu_wert_json: eintrag.neu ? JSON.stringify(eintrag.neu) : null,
+    })
+    .run();
+}
+
+function ladeKontoOderFehler(conn: Verbindung, userId: string): { email: string; role: string } {
+  const ziel = conn.sqlite.prepare(`SELECT email, role FROM "user" WHERE id = ?`).get(userId);
+  if (!ziel) throw new Fachfehler(`Benutzerkonto nicht gefunden: ${userId}`, 404);
+  return ziel as { email: string; role: string };
 }
 
 /**
@@ -191,9 +232,7 @@ export async function createAccountAsSchulleitung(params: {
   const passwordHash = await hashPassword(params.password);
   const conn = getKernConnection();
   const now = new Date();
-  const jetztIso = now.toISOString();
   const userId = crypto.randomUUID();
-  const accountId = crypto.randomUUID();
 
   schema.withImmediateTransaction(conn.sqlite, () => {
     const existing = conn.sqlite
@@ -217,32 +256,14 @@ export async function createAccountAsSchulleitung(params: {
       })
       .run();
 
-    conn.db
-      .insert(schema.account)
-      .values({
-        id: accountId,
-        accountId: userId,
-        providerId: "credential",
-        userId,
-        password: passwordHash,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
-
-    conn.db
-      .insert(schema.aenderungsprotokoll)
-      .values({
-        log_id: schema.newId("LOG"),
-        zeitpunkt: jetztIso,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "user",
-        datensatz_id: userId,
-        aktion: "benutzerkonto_erstellt",
-        alt_wert_json: null,
-        neu_wert_json: JSON.stringify({ email, role: params.role }),
-      })
-      .run();
+    legePasswortZugangAn(conn, userId, passwordHash, now);
+    protokolliereKonto(conn, {
+      benutzer_kennung: params.benutzer_kennung,
+      userId,
+      aktion: "benutzerkonto_erstellt",
+      zeitpunkt: now,
+      neu: { email, role: params.role },
+    });
   });
 
   return {
@@ -251,7 +272,7 @@ export async function createAccountAsSchulleitung(params: {
     email,
     role: params.role,
     twoFactorEnabled: false,
-    createdAt: jetztIso,
+    createdAt: now.toISOString(),
   };
 }
 
@@ -272,50 +293,25 @@ export async function resetBenutzerPasswortAsSchulleitung(params: {
   const passwordHash = await hashPassword(params.newPassword);
   const conn = getKernConnection();
   const now = new Date();
-  const jetztIso = now.toISOString();
 
   schema.withImmediateTransaction(conn.sqlite, () => {
-    const ziel = conn.sqlite
-      .prepare(`SELECT id, email, role FROM "user" WHERE id = ?`)
-      .get(params.userId) as { id: string; email: string; role: string } | undefined;
-    if (!ziel) {
-      throw new Fachfehler(`Benutzerkonto nicht gefunden: ${params.userId}`, 404);
-    }
+    const ziel = ladeKontoOderFehler(conn, params.userId);
 
     const updated = conn.sqlite
       .prepare(`UPDATE "account" SET password = ?, updated_at = ? WHERE user_id = ? AND provider_id = 'credential'`)
       .run(passwordHash, Math.floor(now.getTime() / 1000), params.userId);
-    if (updated.changes === 0) {
-      conn.db
-        .insert(schema.account)
-        .values({
-          id: crypto.randomUUID(),
-          accountId: params.userId,
-          providerId: "credential",
-          userId: params.userId,
-          password: passwordHash,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
-    }
+    if (updated.changes === 0) legePasswortZugangAn(conn, params.userId, passwordHash, now);
 
     // Alle laufenden Sitzungen dieses Kontos invalidieren
     conn.sqlite.prepare(`DELETE FROM "session" WHERE user_id = ?`).run(params.userId);
 
-    conn.db
-      .insert(schema.aenderungsprotokoll)
-      .values({
-        log_id: schema.newId("LOG"),
-        zeitpunkt: jetztIso,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "user",
-        datensatz_id: params.userId,
-        aktion: "benutzerkonto_passwort_zurueckgesetzt",
-        alt_wert_json: null,
-        neu_wert_json: JSON.stringify({ email: ziel.email, role: ziel.role }),
-      })
-      .run();
+    protokolliereKonto(conn, {
+      benutzer_kennung: params.benutzer_kennung,
+      userId: params.userId,
+      aktion: "benutzerkonto_passwort_zurueckgesetzt",
+      zeitpunkt: now,
+      neu: ziel,
+    });
   });
 
   return { ok: true };
@@ -331,15 +327,9 @@ export function entferneBenutzerKontoAsSchulleitung(params: {
     throw new Fachfehler("Das aktuell angemeldete eigene Benutzerkonto kann nicht gelöscht werden.", 400);
   }
   const conn = getKernConnection();
-  const jetztIso = new Date().toISOString();
 
   schema.withImmediateTransaction(conn.sqlite, () => {
-    const ziel = conn.sqlite
-      .prepare(`SELECT id, email, role FROM "user" WHERE id = ?`)
-      .get(params.userId) as { id: string; email: string; role: string } | undefined;
-    if (!ziel) {
-      throw new Fachfehler(`Benutzerkonto nicht gefunden: ${params.userId}`, 404);
-    }
+    const ziel = ladeKontoOderFehler(conn, params.userId);
     if (ziel.role === "schulleitung") {
       const cnt = conn.sqlite
         .prepare(`SELECT COUNT(*) AS c FROM "user" WHERE role = 'schulleitung'`)
@@ -351,19 +341,13 @@ export function entferneBenutzerKontoAsSchulleitung(params: {
 
     conn.sqlite.prepare(`DELETE FROM "user" WHERE id = ?`).run(params.userId);
 
-    conn.db
-      .insert(schema.aenderungsprotokoll)
-      .values({
-        log_id: schema.newId("LOG"),
-        zeitpunkt: jetztIso,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "user",
-        datensatz_id: params.userId,
-        aktion: "benutzerkonto_entfernt",
-        alt_wert_json: JSON.stringify({ email: ziel.email, role: ziel.role }),
-        neu_wert_json: null,
-      })
-      .run();
+    protokolliereKonto(conn, {
+      benutzer_kennung: params.benutzer_kennung,
+      userId: params.userId,
+      aktion: "benutzerkonto_entfernt",
+      zeitpunkt: new Date(),
+      alt: ziel,
+    });
   });
 
   return { ok: true };

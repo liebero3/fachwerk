@@ -1,12 +1,10 @@
 import path from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import {
-  aenderungsprotokoll,
   createVerifiedBackup,
   eingangsprognose,
   lerngruppe,
   newId,
-  person,
   planstand,
   prognoseszenario,
   toCentihours,
@@ -28,7 +26,16 @@ import {
   wendeDeltaVarianteAn,
 } from "./abfragen.ts";
 import { ladePlanAbzugAusDb } from "./import-service.ts";
+import { protokolliere } from "./protokoll.ts";
 import { lokalesDatumDe } from "./stufe3-helfer.ts";
+import {
+  felder,
+  gehoertZumJahrespaar,
+  geltendeStundentafeln,
+  giltImHalbjahr,
+  ladePlanstand,
+  stundentafelAnteil,
+} from "./uv-helfer.ts";
 import {
   Fachfehler,
   istGueltigesIsoDatum,
@@ -39,10 +46,25 @@ import type {
   KorridorErgebnis,
   KorridorKursEingabe,
   PlanAbzug,
+  PlanstandRec,
   PrognoseszenarioRec,
   UvKonflikt,
   ZuteilungRec,
 } from "./types.ts";
+
+const SEK1_JAHRGAENGE = ["5", "6", "7", "8", "9", "10"] as const;
+const SEK2_JAHRGAENGE = ["EF", "Q1", "Q2"] as const;
+
+/** Rückfall-Verbleibfaktoren beim Übergang in die Oberstufe (Sek I: 1,0). */
+const RUECKFALL_VERBLEIB: Record<string, number> = { EF: 0.95, Q1: 0.98, Q2: 0.98 };
+
+function summeUeber(jahrgaenge: readonly string[], werte: Record<string, number>): number {
+  return jahrgaenge.reduce((a, k) => a + (werte[k] ?? 0), 0);
+}
+
+function stundenText(ch: Centihours): string {
+  return (ch / 100).toFixed(1).replace(".", ",");
+}
 
 function parseStartJahr(halbjahr: string): number {
   const m = /^(\d{4})/.exec(halbjahr.trim());
@@ -147,12 +169,12 @@ export function berechneMehrjahresVorschau(
   const annahmenHinweise: string[] = [];
 
   const szenarien = abzug.prognoseszenarien ?? [];
-  const hasExplicitStandard = szenarien.some((s) => s.ist_standard);
   let gewaehltesSzenario: PrognoseszenarioRec;
-  if (szenarioId && szenarien.some((s) => s.szenario_id === szenarioId)) {
-    gewaehltesSzenario = szenarien.find((s) => s.szenario_id === szenarioId)!;
-  } else if (hasExplicitStandard) {
-    gewaehltesSzenario = szenarien.find((s) => s.ist_standard)!;
+  const vorgabe =
+    (szenarioId ? szenarien.find((s) => s.szenario_id === szenarioId) : undefined) ??
+    szenarien.find((s) => s.ist_standard);
+  if (vorgabe) {
+    gewaehltesSzenario = vorgabe;
   } else if (szenarien.length > 0) {
     gewaehltesSzenario = szenarien[0]!;
     annahmenHinweise.push(
@@ -173,29 +195,22 @@ export function berechneMehrjahresVorschau(
   }
 
   const startJahr = parseStartJahr(plan.halbjahr);
-  const eingangMap = new Map<string, { zuege: number; schuelerzahl: number }>();
-  for (const ep of abzug.eingangsprognosen ?? []) {
-    if (ep.szenario_id === gewaehltesSzenario.szenario_id) {
-      eingangMap.set(ep.schuljahr, { zuege: ep.zuege, schuelerzahl: ep.schuelerzahl });
-    }
-  }
-  const uebergangMap = new Map<string, { verbleib_faktor: number; zuzug_extern: number }>();
-  for (const ua of abzug.uebergangsannahmen ?? []) {
-    if (ua.szenario_id === gewaehltesSzenario.szenario_id) {
-      uebergangMap.set(kanonischerJahrgang(ua.ziel_jahrgang), {
-        verbleib_faktor: ua.verbleib_faktor,
-        zuzug_extern: ua.zuzug_extern,
-      });
-    }
-  }
+  const eingangMap = new Map(
+    (abzug.eingangsprognosen ?? [])
+      .filter((ep) => ep.szenario_id === gewaehltesSzenario.szenario_id)
+      .map((ep) => [ep.schuljahr, felder(ep, "zuege", "schuelerzahl")]),
+  );
+  const uebergangMap = new Map(
+    (abzug.uebergangsannahmen ?? [])
+      .filter((ua) => ua.szenario_id === gewaehltesSzenario.szenario_id)
+      .map((ua) => [kanonischerJahrgang(ua.ziel_jahrgang), felder(ua, "verbleib_faktor", "zuzug_extern")]),
+  );
 
   // Basis-Jahrgangsgerüst t = 0 aufbauen (falls Partner-Plan es hält, darauf zurückfallen)
   let basisGeruest = abzug.jahrgangsgerueste.filter((g) => g.plan_id === basisPlanId);
   if (basisGeruest.length === 0 && plan.partner_plan_id) {
     basisGeruest = abzug.jahrgangsgerueste.filter((g) => g.plan_id === plan.partner_plan_id);
   }
-  const zuegeSerie: Array<Record<string, number>> = [];
-  const susSerie: Array<Record<string, number>> = [];
 
   const z0: Record<string, number> = {};
   const s0: Record<string, number> = {};
@@ -207,14 +222,14 @@ export function berechneMehrjahresVorschau(
   let fehlendesGeruest = basisGeruest.length === 0;
   const fallbackZuege = z0["5"] ?? z0["6"] ?? 4;
   const fallbackSus = s0["5"] ?? fallbackZuege * 27;
-  for (const k of ["5", "6", "7", "8", "9", "10"] as const) {
+  for (const k of SEK1_JAHRGAENGE) {
     if (z0[k] === undefined) {
       z0[k] = fallbackZuege;
       fehlendesGeruest = true;
     }
     if (s0[k] === undefined) s0[k] = z0[k]! * 27;
   }
-  for (const k of ["EF", "Q1", "Q2"] as const) {
+  for (const k of SEK2_JAHRGAENGE) {
     if (s0[k] === undefined) s0[k] = s0["10"] ?? fallbackSus;
   }
   if (fehlendesGeruest) {
@@ -222,11 +237,15 @@ export function berechneMehrjahresVorschau(
       `Jahrgangsgerüst unvollständig – fehlende Jahrgänge mit Rückfallwert (${fallbackZuege} Züge / ~27 SuS je Zug) angesetzt.`,
     );
   }
-  zuegeSerie.push(z0);
-  susSerie.push(s0);
+  const zuegeSerie = [z0];
+  const susSerie = [s0];
 
   let letzterEingang = { zuege: z0["5"] ?? fallbackZuege, schuelerzahl: s0["5"] ?? fallbackSus };
-  let fallbackUebergangGenutzt = false;
+  if (horizontJahre >= 1 && SEK2_JAHRGAENGE.some((k) => !uebergangMap.has(k))) {
+    annahmenHinweise.push(
+      "Fehlende Oberstufen-Übergangsannahmen mit Standardfaktoren angesetzt (EF 0,95 · Q1/Q2 0,98 · 0 extern).",
+    );
+  }
 
   for (let t = 1; t <= horizontJahre; t++) {
     const sj = formatSchuljahr(startJahr + t);
@@ -240,69 +259,31 @@ export function berechneMehrjahresVorschau(
     curZ["5"] = ep.zuege;
     curS["5"] = ep.schuelerzahl;
 
-    for (let jg = 6; jg <= 10; jg++) {
-      const k = String(jg);
-      const prevK = String(jg - 1);
-      const ua = uebergangMap.get(k) ?? { verbleib_faktor: 1.0, zuzug_extern: 0 };
-      curZ[k] = prevZ[prevK] ?? fallbackZuege;
-      curS[k] = Math.max(0, Math.round((prevS[prevK] ?? 0) * ua.verbleib_faktor) + ua.zuzug_extern);
+    // Jeder weitere Jahrgang speist sich aus dem vorherigen; Züge werden nur in der Sek I geführt
+    const jahrgaenge = [...SEK1_JAHRGAENGE, ...SEK2_JAHRGAENGE];
+    for (const [i, k] of jahrgaenge.slice(1).entries()) {
+      const vorgaenger = jahrgaenge[i]!;
+      const ua = uebergangMap.get(k) ?? { verbleib_faktor: RUECKFALL_VERBLEIB[k] ?? 1, zuzug_extern: 0 };
+      if (Number(k) <= 10) curZ[k] = prevZ[vorgaenger] ?? fallbackZuege;
+      curS[k] = Math.max(0, Math.round((prevS[vorgaenger] ?? 0) * ua.verbleib_faktor) + ua.zuzug_extern);
     }
-
-    const uaEf = uebergangMap.get("EF");
-    const uaQ1 = uebergangMap.get("Q1");
-    const uaQ2 = uebergangMap.get("Q2");
-    if (!uaEf || !uaQ1 || !uaQ2) fallbackUebergangGenutzt = true;
-
-    const effEf = uaEf ?? { verbleib_faktor: 0.95, zuzug_extern: 0 };
-    const effQ1 = uaQ1 ?? { verbleib_faktor: 0.98, zuzug_extern: 0 };
-    const effQ2 = uaQ2 ?? { verbleib_faktor: 0.98, zuzug_extern: 0 };
-
-    curS["EF"] = Math.max(0, Math.round((prevS["10"] ?? 0) * effEf.verbleib_faktor) + effEf.zuzug_extern);
-    curS["Q1"] = Math.max(0, Math.round((prevS["EF"] ?? 0) * effQ1.verbleib_faktor) + effQ1.zuzug_extern);
-    curS["Q2"] = Math.max(0, Math.round((prevS["Q1"] ?? 0) * effQ2.verbleib_faktor) + effQ2.zuzug_extern);
 
     zuegeSerie.push(curZ);
     susSerie.push(curS);
-  }
-  if (fallbackUebergangGenutzt) {
-    annahmenHinweise.push(
-      "Fehlende Oberstufen-Übergangsannahmen mit Standardfaktoren angesetzt (EF 0,95 · Q1/Q2 0,98 · 0 extern).",
-    );
   }
 
   // Sek I Stundentafel für das Fach (neuestes gueltig_ab <= plan.gilt_ab je kanonischem Jahrgang)
   const sek1Aufgabe = abzug.aufgaben.find((a) => a.fach_id === fachId && a.stufe === "Sek I");
   const sek2Aufgabe = abzug.aufgaben.find((a) => a.fach_id === fachId && a.stufe === "Sek II");
 
-  const stMap = new Map<string, { wochenstunden_ch: Centihours; halbjahre: string; gueltig_ab: string }>();
-  if (sek1Aufgabe) {
-    const geordnet = abzug.stundentafeln
-      .filter((st) => st.aufgabe_id === sek1Aufgabe.aufgabe_id)
-      .sort((a, b) => a.gueltig_ab.localeCompare(b.gueltig_ab));
-    for (const st of geordnet) {
-      if (st.gueltig_ab > plan.gilt_ab && stMap.has(kanonischerJahrgang(st.jahrgang))) {
-        continue;
-      }
-      const k = kanonischerJahrgang(st.jahrgang);
-      const prev = stMap.get(k);
-      if (!prev || (st.gueltig_ab <= plan.gilt_ab && st.gueltig_ab >= prev.gueltig_ab)) {
-        stMap.set(k, {
-          wochenstunden_ch: st.wochenstunden_ch,
-          halbjahre: st.halbjahre,
-          gueltig_ab: st.gueltig_ab,
-        });
-      }
-    }
-  }
-  const hatStundentafel = stMap.size > 0;
-  const basisSek1BedarfCh = sek1Aufgabe
-    ? (abzug.bedarfe.find((b) => b.plan_id === basisPlanId && b.aufgabe_id === sek1Aufgabe.aufgabe_id)
-        ?.soll_stunden_ch ?? 0)
-    : 0;
-  const basisSek2BedarfCh = sek2Aufgabe
-    ? (abzug.bedarfe.find((b) => b.plan_id === basisPlanId && b.aufgabe_id === sek2Aufgabe.aufgabe_id)
-        ?.soll_stunden_ch ?? 0)
-    : 0;
+  const stTafel = sek1Aufgabe
+    ? geltendeStundentafeln(abzug.stundentafeln, plan.gilt_ab).get(sek1Aufgabe.aufgabe_id)
+    : undefined;
+  const hatStundentafel = stTafel !== undefined;
+  const basisBedarfCh = (aufgabeId: string | undefined): Centihours =>
+    abzug.bedarfe.find((b) => b.plan_id === basisPlanId && b.aufgabe_id === aufgabeId)?.soll_stunden_ch ?? 0;
+  const basisSek1BedarfCh = basisBedarfCh(sek1Aufgabe?.aufgabe_id);
+  const basisSek2BedarfCh = basisBedarfCh(sek2Aufgabe?.aufgabe_id);
 
   if (!hatStundentafel && basisSek1BedarfCh > 0) {
     annahmenHinweise.push(
@@ -311,19 +292,12 @@ export function berechneMehrjahresVorschau(
   }
 
   // Sek I Stundentafel-Anteil bei t = 0 (streng halbjahresgenau nach bezugsHalbjahr, P1-4)
-  let sek1StundentafelT0 = 0;
-  if (hatStundentafel) {
-    for (const [jgKey, st] of stMap.entries()) {
-      if (!isHj2 && st.halbjahre === "nur das zweite") continue;
-      if (isHj2 && st.halbjahre === "nur das erste") continue;
-      sek1StundentafelT0 += (z0[jgKey] ?? 0) * st.wochenstunden_ch;
-    }
-  }
+  const sek1StundentafelT0 = stundentafelAnteil(stTafel, z0, isHj2);
   // P1-3: Sek I Rest-Anteil (WP, Förder, sonstige Kurse außerhalb der Klassenverbands-Stundentafel)
   const sek1RestT0 = hatStundentafel ? Math.max(0, basisSek1BedarfCh - sek1StundentafelT0) : 0;
   if (sek1RestT0 > 0) {
     annahmenHinweise.push(
-      `Sek I enthält ${(sek1RestT0 / 100).toFixed(1).replace(".", ",")} Std. außerhalb des Klassenverbands (z. B. WP/Förder); dieser Anteil wird proportional zur Sek-I-Zügigkeit fortgeschrieben.`,
+      `Sek I enthält ${stundenText(sek1RestT0)} Std. außerhalb des Klassenverbands (z. B. WP/Förder); dieser Anteil wird proportional zur Sek-I-Zügigkeit fortgeschrieben.`,
     );
   }
 
@@ -338,12 +312,8 @@ export function berechneMehrjahresVorschau(
 
   if (sek2Aufgabe) {
     for (const lg of abzug.lerngruppen) {
-      const imPaar =
-        lg.plan_id === plan.plan_id ||
-        (plan.partner_plan_id !== null && lg.plan_id === plan.partner_plan_id);
-      if (!imPaar || lg.aufgabe_id !== sek2Aufgabe.aufgabe_id) continue;
-      if (!isHj2 && !(lg.gilt_in === "beide" || lg.gilt_in === "nur 1. HJ")) continue;
-      if (isHj2 && !(lg.gilt_in === "beide" || lg.gilt_in === "nur 2. HJ")) continue;
+      if (!gehoertZumJahrespaar(lg, plan) || lg.aufgabe_id !== sek2Aufgabe.aufgabe_id) continue;
+      if (!giltImHalbjahr(lg, isHj2)) continue;
       if (lg.wochenstunden_ch <= 0 || lg.kooperation === "Kurs an Partnerschule") continue;
 
       const jg = kanonischerJahrgang(lg.jahrgang);
@@ -389,7 +359,7 @@ export function berechneMehrjahresVorschau(
   }
   if (sek2RestT0 > 0) {
     annahmenHinweise.push(
-      `Sek II enthält ${(sek2RestT0 / 100).toFixed(1).replace(".", ",")} Std. außerhalb von GK/LK (z. B. Vertiefungs-, Projekt- oder Zusatzkurse); proportional zur Sek-II-Schülerzahl fortgeschrieben.`,
+      `Sek II enthält ${stundenText(sek2RestT0)} Std. außerhalb von GK/LK (z. B. Vertiefungs-, Projekt- oder Zusatzkurse); proportional zur Sek-II-Schülerzahl fortgeschrieben.`,
     );
   }
 
@@ -416,8 +386,8 @@ export function berechneMehrjahresVorschau(
     personFachStd.set(pid, cur);
   }
 
-  const basisZuegeSum = ["5", "6", "7", "8", "9", "10"].reduce((a, k) => a + (z0[k] ?? 0), 0) || 1;
-  const basisSek2SusSum = (s0["EF"] ?? 0) + (s0["Q1"] ?? 0) + (s0["Q2"] ?? 0);
+  const basisZuegeSum = summeUeber(SEK1_JAHRGAENGE, z0) || 1;
+  const basisSek2SusSum = summeUeber(SEK2_JAHRGAENGE, s0);
   const jahre: MehrjahresJahrPunkt[] = [];
 
   for (let t = 0; t <= horizontJahre; t++) {
@@ -425,27 +395,17 @@ export function berechneMehrjahresVorschau(
     const stichtag = isHj2 ? `${startJahr + t + 1}-02-01` : `${startJahr + t}-08-01`;
     const curZ = zuegeSerie[t]!;
     const curS = susSerie[t]!;
-    const curZuegeSum = ["5", "6", "7", "8", "9", "10"].reduce((a, k) => a + (curZ[k] ?? 0), 0);
+    const curZuegeSum = summeUeber(SEK1_JAHRGAENGE, curZ);
 
     // 1. Sek I Bedarf (Stundentafel exakt + Rest-Anteil proportional zu Zügen)
-    let sek1StundentafelCh = 0;
-    let sek1RestCh = 0;
-    if (hatStundentafel) {
-      for (const [jgKey, st] of stMap.entries()) {
-        if (!isHj2 && st.halbjahre === "nur das zweite") continue;
-        if (isHj2 && st.halbjahre === "nur das erste") continue;
-        sek1StundentafelCh += (curZ[jgKey] ?? 0) * st.wochenstunden_ch;
-      }
-      sek1RestCh =
-        t === 0 ? sek1RestT0 : Math.round((sek1RestT0 * curZuegeSum) / basisZuegeSum);
-    } else if (basisSek1BedarfCh > 0) {
-      sek1RestCh =
-        t === 0 ? basisSek1BedarfCh : Math.round((basisSek1BedarfCh * curZuegeSum) / basisZuegeSum);
-    }
+    const sek1StundentafelCh = stundentafelAnteil(stTafel, curZ, isHj2);
+    const sek1Fortschreibung = hatStundentafel ? sek1RestT0 : Math.max(0, basisSek1BedarfCh);
+    const sek1RestCh =
+      t === 0 ? sek1Fortschreibung : Math.round((sek1Fortschreibung * curZuegeSum) / basisZuegeSum);
     const sek1BedarfCh = sek1StundentafelCh + sek1RestCh;
 
     // 2. Sek II Bedarf (Ganzkurs-Korridor + Rest-Anteil für VTF/PJK/ZK)
-    const curSek2SusSum = (curS["EF"] ?? 0) + (curS["Q1"] ?? 0) + (curS["Q2"] ?? 0);
+    const curSek2SusSum = summeUeber(SEK2_JAHRGAENGE, curS);
     const sek2RestCh =
       t === 0
         ? sek2RestT0
@@ -462,10 +422,8 @@ export function berechneMehrjahresVorschau(
     if (hatSek2Kurse) {
       if (t === 0) {
         // Bei t=0 sind die aktuellen Kurse Ist-Realität: kein künstliches Auf-/Abrunden im Basisjahr!
-        sek2MinCh = sek2GkLkSumChT0 + sek2RestCh;
-        sek2MaxStdCh = sek2GkLkSumChT0 + sek2RestCh;
-        sek2MaxKonsCh = sek2GkLkSumChT0 + sek2RestCh;
-        sek2PropCh = sek2GkLkSumChT0 + sek2RestCh;
+        const istCh = sek2GkLkSumChT0 + sek2RestCh;
+        sek2MinCh = sek2MaxStdCh = sek2MaxKonsCh = sek2PropCh = istCh;
         korridorDetails = [...sek2Gruppen.values()].map((g) => ({
           jahrgang: g.jahrgang,
           kursart: g.kursart,
@@ -484,10 +442,7 @@ export function berechneMehrjahresVorschau(
           const wsJeKurs =
             g.kurse_ist > 0 ? Math.round((g.wsSum / g.kurse_ist) * 10) / 10 : g.kursart === "LK" ? 5 : 3;
           eingaben.push({
-            jahrgang: g.jahrgang,
-            kursart: g.kursart,
-            kurse_ist: g.kurse_ist,
-            schueler_ist: g.schueler_ist,
+            ...felder(g, "jahrgang", "kursart", "kurse_ist", "schueler_ist"),
             schueler_prog: susProg,
             wochenstunden_je_kurs: wsJeKurs,
           });
@@ -513,7 +468,7 @@ export function berechneMehrjahresVorschau(
     let wegAngek = 0;
     let wegRech = 0;
     let unterjaehrigHj2Ch = 0;
-    const unterjaehrigHj2Liste: Array<{ kuerzel: string; datum: string; sicherheit: string; stunden_ch: Centihours }> = [];
+    const unterjaehrigHj2Liste: NonNullable<MehrjahresJahrPunkt["unterjaehrige_abgaenge_hj2"]> = [];
 
     for (const [pid, stds] of personFachStd.entries()) {
       const p = personById.get(pid);
@@ -553,19 +508,8 @@ export function berechneMehrjahresVorschau(
       jahr_offset: t,
       schuljahr: sj,
       stichtag,
-      zuege_sek1: {
-        "5": curZ["5"] ?? 0,
-        "6": curZ["6"] ?? 0,
-        "7": curZ["7"] ?? 0,
-        "8": curZ["8"] ?? 0,
-        "9": curZ["9"] ?? 0,
-        "10": curZ["10"] ?? 0,
-      },
-      sus_sek2: {
-        EF: curS["EF"] ?? 0,
-        Q1: curS["Q1"] ?? 0,
-        Q2: curS["Q2"] ?? 0,
-      },
+      zuege_sek1: Object.fromEntries(SEK1_JAHRGAENGE.map((k) => [k, curZ[k] ?? 0])),
+      sus_sek2: { EF: curS["EF"] ?? 0, Q1: curS["Q1"] ?? 0, Q2: curS["Q2"] ?? 0 },
       sek1_stundentafel_ch: sek1StundentafelCh,
       sek1_rest_ch: sek1RestCh,
       sek1_bedarf_ch: sek1BedarfCh,
@@ -607,9 +551,7 @@ export function berechneMehrjahresVorschau(
     if (p.abgang_voraussichtlich >= endStichtag) continue;
     abgaenge.push({
       person_id: pid,
-      kuerzel: p.kuerzel,
-      name: p.name,
-      vorname: p.vorname,
+      ...felder(p, "kuerzel", "name", "vorname"),
       abgang_voraussichtlich: p.abgang_voraussichtlich,
       abgang_art: p.abgang_art,
       abgang_sicherheit: p.abgang_sicherheit,
@@ -678,12 +620,10 @@ export function berechneAusschreibungsgrundlagen(
   if (!vorschau) return null;
 
   const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
+  const kuerzelVon = (ids: string[]) => ids.map((id) => personById.get(id)?.kuerzel ?? id);
   const selbstauskunftAktiv = abzug.schule_einstellung?.selbstauskunft_aktiv ?? false;
 
   const zielJahr = vorschau.jahre[Math.min(zielJahre, vorschau.jahre.length - 1)]!;
-  const maxLueckeSicherMin = Math.max(...vorschau.jahre.map((j) => j.luecke_sicher_min_ch));
-  const maxLueckeSicherMax = Math.max(...vorschau.jahre.map((j) => j.luecke_sicher_max_ch));
-  const maxLueckeRechMax = Math.max(...vorschau.jahre.map((j) => j.luecke_inkl_rechnerisch_max_ch));
 
   const kritisch: AusschreibungAufgabeBefund[] = [];
   const mitReserve: AusschreibungAufgabeBefund[] = [];
@@ -696,19 +636,15 @@ export function berechneAusschreibungsgrundlagen(
     });
     for (const a of av.aufgaben) {
       const befund: AusschreibungAufgabeBefund = {
-        aufgabe_id: a.aufgabe_id,
-        bezeichnung: a.bezeichnung,
+        ...felder(a, "aufgabe_id", "bezeichnung"),
         abgehende_person_id: abg.person_id,
         abgehende_person_kuerzel: abg.kuerzel,
-        abgang_voraussichtlich: abg.abgang_voraussichtlich,
-        abgang_sicherheit: abg.abgang_sicherheit,
+        ...felder(abg, "abgang_voraussichtlich", "abgang_sicherheit"),
         rolle: a.rolle,
         anrechnung_ch: a.anrechnung_ch,
-        weitere_traeger: a.weitere_traeger.map((id) => personById.get(id)?.kuerzel ?? id),
-        qualifizierte_reserve: a.qualifizierte_reserve.map((id) => personById.get(id)?.kuerzel ?? id),
-        interessierte: selbstauskunftAktiv
-          ? a.interessierte.map((id) => personById.get(id)?.kuerzel ?? id)
-          : [],
+        weitere_traeger: kuerzelVon(a.weitere_traeger),
+        qualifizierte_reserve: kuerzelVon(a.qualifizierte_reserve),
+        interessierte: selbstauskunftAktiv ? kuerzelVon(a.interessierte) : [],
         einzelabhaengig_ohne_reserve: a.einzelabhaengig_ohne_reserve,
       };
       if (a.einzelabhaengig_ohne_reserve) kritisch.push(befund);
@@ -719,9 +655,9 @@ export function berechneAusschreibungsgrundlagen(
   return {
     vorschau,
     ziel_jahr: zielJahr,
-    max_luecke_sicher_min_ch: maxLueckeSicherMin,
-    max_luecke_sicher_max_ch: maxLueckeSicherMax,
-    max_luecke_rechnerisch_max_ch: maxLueckeRechMax,
+    max_luecke_sicher_min_ch: Math.max(...vorschau.jahre.map((j) => j.luecke_sicher_min_ch)),
+    max_luecke_sicher_max_ch: Math.max(...vorschau.jahre.map((j) => j.luecke_sicher_max_ch)),
+    max_luecke_rechnerisch_max_ch: Math.max(...vorschau.jahre.map((j) => j.luecke_inkl_rechnerisch_max_ch)),
     aufgaben_kritisch: kritisch,
     aufgaben_mit_reserve: mitReserve,
   };
@@ -789,16 +725,13 @@ export interface VarianteVergleichDaten extends HalbjahrDiffDaten {
 
 function berechneHalbjahrDiff(
   abzug: PlanAbzug,
-  planId: string,
-  halbjahr: string,
+  { plan_id: planId, halbjahr }: PlanstandRec,
   varZuteilungen: ZuteilungRec[],
 ): HalbjahrDiffDaten {
-  const altBilanz = berechneFachbilanz(abzug, planId);
-  const neuBilanz = berechneFachbilanz(abzug, planId, varZuteilungen);
-  const altBilMap = new Map(altBilanz.map((z) => [z.aufgabe_id, z]));
+  const altBilMap = new Map(berechneFachbilanz(abzug, planId).map((z) => [z.aufgabe_id, z]));
 
   const betroffeneFaecher: HalbjahrDiffDaten["betroffene_faecher"] = [];
-  for (const neu of neuBilanz) {
+  for (const neu of berechneFachbilanz(abzug, planId, varZuteilungen)) {
     const alt = altBilMap.get(neu.aufgabe_id);
     if (!alt) continue;
     if (
@@ -807,10 +740,7 @@ function berechneHalbjahrDiff(
       alt.unbesetzt_ch !== neu.unbesetzt_ch
     ) {
       betroffeneFaecher.push({
-        aufgabe_id: neu.aufgabe_id,
-        fach_kuerzel: neu.fach_kuerzel,
-        fach_bezeichnung: neu.fach_bezeichnung,
-        stufe: neu.stufe,
+        ...felder(neu, "aufgabe_id", "fach_kuerzel", "fach_bezeichnung", "stufe"),
         alt_ist_ch: alt.ist_ch,
         neu_ist_ch: neu.ist_ch,
         alt_fachfremd_ch: alt.fachfremd_ch,
@@ -821,21 +751,17 @@ function berechneHalbjahrDiff(
     }
   }
 
-  const altKoll = berechneKollegiumListe(abzug, planId);
-  const neuKoll = berechneKollegiumListe(abzug, planId, varZuteilungen);
-  const altKollMap = new Map(altKoll.map((z) => [z.person_id, z]));
+  const altKollMap = new Map(berechneKollegiumListe(abzug, planId).map((z) => [z.person_id, z]));
 
   const betroffenePersonen: HalbjahrDiffDaten["betroffene_personen"] = [];
-  for (const neu of neuKoll) {
+  for (const neu of berechneKollegiumListe(abzug, planId, varZuteilungen)) {
     const alt = altKollMap.get(neu.person_id);
     if (!alt) continue;
     const altIst = alt.unterricht_ist_ch + alt.doppelbesetzung_ch;
     const neuIst = neu.unterricht_ist_ch + neu.doppelbesetzung_ch;
     if (altIst !== neuIst || alt.saldo_ch !== neu.saldo_ch) {
       betroffenePersonen.push({
-        person_id: neu.person_id,
-        kuerzel: neu.kuerzel,
-        name: neu.name,
+        ...felder(neu, "person_id", "kuerzel", "name"),
         soll_ch: neu.unterrichtssoll_ch,
         alt_ist_ch: altIst,
         neu_ist_ch: neuIst,
@@ -845,17 +771,12 @@ function berechneHalbjahrDiff(
     }
   }
 
-  const toleranz = abzug.schule_einstellung?.saldo_toleranz_ch ?? 100;
-  const blocker = abzug.schule_einstellung?.saldo_blocker_ch ?? 300;
-  const altCheck = pruefeUvAbgleich(abzug, planId, {
-    saldoToleranzCh: toleranz,
-    saldoBlockerCh: blocker,
-  });
-  const neuCheck = pruefeUvAbgleich(abzug, planId, {
-    saldoToleranzCh: toleranz,
-    saldoBlockerCh: blocker,
-    zuteilungenOverride: varZuteilungen,
-  });
+  const grenzen = {
+    saldoToleranzCh: abzug.schule_einstellung?.saldo_toleranz_ch ?? 100,
+    saldoBlockerCh: abzug.schule_einstellung?.saldo_blocker_ch ?? 300,
+  };
+  const altCheck = pruefeUvAbgleich(abzug, planId, grenzen);
+  const neuCheck = pruefeUvAbgleich(abzug, planId, { ...grenzen, zuteilungenOverride: varZuteilungen });
 
   const kKey = (k: UvKonflikt) =>
     `${k.stufe}|${k.code}|${k.person_id ?? ""}|${k.lerngruppe_id ?? ""}|${k.text}`;
@@ -885,93 +806,67 @@ function pruefeDeltaGegenBestand(
   },
   aktuelleZuteilungen: ZuteilungRec[],
 ): { ok: true } | { ok: false; grund: string; status: number; istKonflikt?: boolean } {
+  const ungueltig = (grund: string) => ({ ok: false as const, grund, status: 400 });
+  const konflikt = (grund: string) => ({ ok: false as const, grund, status: 409, istKonflikt: true });
   const basis = abzug.planstaende.find((p) => p.plan_id === basisPlanId);
   if (!basis || basis.art !== "Planung") {
-    return { ok: false, grund: "Basis-Planstand hat nicht den Status „Planung“.", status: 400 };
+    return ungueltig("Basis-Planstand hat nicht den Status „Planung“.");
   }
   const partner = basis.partner_plan_id
     ? abzug.planstaende.find((p) => p.plan_id === basis.partner_plan_id)
     : undefined;
   if (partner && partner.art !== "Planung") {
-    return {
-      ok: false,
-      grund: `Partner-Planstand ${partner.halbjahr} ist nicht im Status „Planung“ (${partner.art}).`,
-      status: 400,
-    };
+    return ungueltig(`Partner-Planstand ${partner.halbjahr} ist nicht im Status „Planung“ (${partner.art}).`);
   }
 
   if (!istGueltigesIsoDatum(payload.gilt_ab) || !istGueltigesIsoDatum(payload.gilt_bis)) {
-    return { ok: false, grund: "Zeitraum enthält kein gültiges Kalenderdatum.", status: 400 };
+    return ungueltig("Zeitraum enthält kein gültiges Kalenderdatum.");
   }
   if (payload.gilt_ab > payload.gilt_bis) {
-    return { ok: false, grund: "Startdatum (gilt_ab) darf nicht nach dem Enddatum (gilt_bis) liegen.", status: 400 };
+    return ungueltig("Startdatum (gilt_ab) darf nicht nach dem Enddatum (gilt_bis) liegen.");
   }
 
   const paarAb = partner && partner.gilt_ab < basis.gilt_ab ? partner.gilt_ab : basis.gilt_ab;
   const paarBis = partner && partner.gilt_bis > basis.gilt_bis ? partner.gilt_bis : basis.gilt_bis;
+  const zeitraum = `${payload.gilt_ab}–${payload.gilt_bis}`;
   if (payload.gilt_ab < paarAb || payload.gilt_bis > paarBis) {
-    return {
-      ok: false,
-      grund: `Zeitraum ${payload.gilt_ab}–${payload.gilt_bis} liegt außerhalb des Jahrespaars (${paarAb}–${paarBis}).`,
-      status: 400,
-    };
+    return ungueltig(`Zeitraum ${zeitraum} liegt außerhalb des Jahrespaars (${paarAb}–${paarBis}).`);
   }
 
   const lg = abzug.lerngruppen.find((l) => l.lerngruppe_id === payload.lerngruppe_id);
   if (!lg) {
-    return { ok: false, grund: `Lerngruppe nicht gefunden: ${payload.lerngruppe_id}`, status: 400 };
+    return ungueltig(`Lerngruppe nicht gefunden: ${payload.lerngruppe_id}`);
   }
-  const imPaar =
-    lg.plan_id === basis.plan_id ||
-    (basis.partner_plan_id !== null && lg.plan_id === basis.partner_plan_id);
-  if (!imPaar) {
-    return {
-      ok: false,
-      grund: `Lerngruppe ${lg.bezeichnung} gehört zum Planstand ${lg.plan_id} und nicht zum Planungs-Jahrespaar von ${basis.halbjahr}.`,
-      status: 400,
-    };
+  if (!gehoertZumJahrespaar(lg, basis)) {
+    return ungueltig(
+      `Lerngruppe ${lg.bezeichnung} gehört zum Planstand ${lg.plan_id} und nicht zum Planungs-Jahrespaar von ${basis.halbjahr}.`,
+    );
   }
 
   if (!abzug.personen.some((p) => p.person_id === payload.person_id)) {
-    return { ok: false, grund: `Zielperson nicht gefunden: ${payload.person_id}`, status: 400 };
+    return ungueltig(`Zielperson nicht gefunden: ${payload.person_id}`);
   }
 
+  const imZeitraum = aktuelleZuteilungen.filter(
+    (z) =>
+      z.lerngruppe_id === payload.lerngruppe_id && z.gilt_ab <= payload.gilt_bis && z.gilt_bis >= payload.gilt_ab,
+  );
   if (payload.ersetzt_person_id) {
     if (!abzug.personen.some((p) => p.person_id === payload.ersetzt_person_id)) {
-      return { ok: false, grund: `Zu ersetzende Person nicht gefunden: ${payload.ersetzt_person_id}`, status: 400 };
+      return ungueltig(`Zu ersetzende Person nicht gefunden: ${payload.ersetzt_person_id}`);
     }
-    const hatUeberlappendeAltZuteilung = aktuelleZuteilungen.some(
-      (z) =>
-        z.lerngruppe_id === payload.lerngruppe_id &&
-        z.person_id === payload.ersetzt_person_id &&
-        z.gilt_ab <= payload.gilt_bis &&
-        z.gilt_bis >= payload.gilt_ab,
-    );
-    if (!hatUeberlappendeAltZuteilung) {
-      return {
-        ok: false,
-        grund: `Konflikt mit Hauptplan: Die zu ersetzende Zuteilung von ${payload.ersetzt_person_id} an Lerngruppe ${lg.bezeichnung} existiert im Zeitraum ${payload.gilt_ab}–${payload.gilt_bis} nicht mehr.`,
-        status: 409,
-        istKonflikt: true,
-      };
+    if (!imZeitraum.some((z) => z.person_id === payload.ersetzt_person_id)) {
+      return konflikt(
+        `Konflikt mit Hauptplan: Die zu ersetzende Zuteilung von ${payload.ersetzt_person_id} an Lerngruppe ${lg.bezeichnung} existiert im Zeitraum ${zeitraum} nicht mehr.`,
+      );
     }
   } else {
     // N3: Ohne ersetzt_person_id darf keine andere aktive Hauptbesetzung still dupliziert werden
-    const fremdeHauptbesetzung = aktuelleZuteilungen.find(
-      (z) =>
-        z.lerngruppe_id === payload.lerngruppe_id &&
-        !z.doppelbesetzung &&
-        z.person_id !== payload.person_id &&
-        z.gilt_ab <= payload.gilt_bis &&
-        z.gilt_bis >= payload.gilt_ab,
-    );
-    if (fremdeHauptbesetzung) {
-      return {
-        ok: false,
-        grund: `Lerngruppe ${lg.bezeichnung} ist im Zeitraum ${payload.gilt_ab}–${payload.gilt_bis} bereits durch ${fremdeHauptbesetzung.person_id} besetzt – bitte die zu ersetzende Person angeben.`,
-        status: 409,
-        istKonflikt: true,
-      };
+    const fremde = imZeitraum.find((z) => !z.doppelbesetzung && z.person_id !== payload.person_id);
+    if (fremde) {
+      return konflikt(
+        `Lerngruppe ${lg.bezeichnung} ist im Zeitraum ${zeitraum} bereits durch ${fremde.person_id} besetzt – bitte die zu ersetzende Person angeben.`,
+      );
     }
   }
 
@@ -993,7 +888,8 @@ export function vergleicheVarianteMitHauptplan(
   const lgById = new Map(abzug.lerngruppen.map((l) => [l.lerngruppe_id, l]));
   const aufgById = new Map(abzug.aufgaben.map((a) => [a.aufgabe_id, a]));
   const fachById = new Map(abzug.faecher.map((f) => [f.fach_id, f]));
-  const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
+  const kuerzelVon = (id: string | undefined) =>
+    id ? (abzug.personen.find((p) => p.person_id === id)?.kuerzel ?? id) : null;
 
   const varZuteilungen = wendeDeltaVarianteAn(abzug, variantePlanId);
   const rawDeltas = abzug.variante_aenderungen
@@ -1044,10 +940,8 @@ export function vergleicheVarianteMitHauptplan(
       lerngruppe_id: p.lerngruppe_id,
       lerngruppe_bezeichnung: lg ? `${lg.jahrgang} ${lg.bezeichnung}` : p.lerngruppe_id,
       fach_kuerzel: f?.kuerzel ?? "?",
-      alt_person_kuerzel: p.ersetzt_person_id
-        ? (personById.get(p.ersetzt_person_id)?.kuerzel ?? p.ersetzt_person_id)
-        : null,
-      neu_person_kuerzel: p.person_id ? (personById.get(p.person_id)?.kuerzel ?? p.person_id) : null,
+      alt_person_kuerzel: kuerzelVon(p.ersetzt_person_id),
+      neu_person_kuerzel: kuerzelVon(p.person_id),
       gilt_ab: giltAb,
       gilt_bis: giltBis,
       deputat_stunden_ch: p.deputat_stunden_ch ?? Math.round((p.deputat_stunden ?? 0) * 100),
@@ -1057,16 +951,12 @@ export function vergleicheVarianteMitHauptplan(
     };
   });
 
-  const basisDiff = berechneHalbjahrDiff(abzug, basis.plan_id, basis.halbjahr, varZuteilungen);
-  const partnerDiff = partner
-    ? berechneHalbjahrDiff(abzug, partner.plan_id, partner.halbjahr, varZuteilungen)
-    : null;
 
   const basisErstelltVersion = variante.version ?? 1;
   const basisAktuellVersion = basis.version ?? 1;
 
   return {
-    ...basisDiff,
+    ...berechneHalbjahrDiff(abzug, basis, varZuteilungen),
     variante_plan_id: variante.plan_id,
     variante_bezeichnung: variante.bezeichnung,
     basis_plan_id: basis.plan_id,
@@ -1074,7 +964,7 @@ export function vergleicheVarianteMitHauptplan(
     basis_erstellt_version: basisErstelltVersion,
     basis_aktuell_version: basisAktuellVersion,
     basis_geaendert_seit_erstellung: basisAktuellVersion !== basisErstelltVersion,
-    partner_vergleich: partnerDiff,
+    partner_vergleich: partner ? berechneHalbjahrDiff(abzug, partner, varZuteilungen) : null,
     deltas,
     hauptplan_konflikte_anzahl: deltas.filter((d) => d.hauptplan_konflikt).length,
   };
@@ -1088,11 +978,7 @@ export function erstelleDeltaVariante(
   const stand = jetzt.slice(0, 10);
 
   return withImmediateTransaction(conn.sqlite, () => {
-    const basis = conn.db
-      .select()
-      .from(planstand)
-      .where(eq(planstand.plan_id, params.basis_plan_id))
-      .all()[0];
+    const basis = ladePlanstand(conn, params.basis_plan_id);
     if (!basis) throw new Fachfehler(`Basis-Planstand nicht gefunden: ${params.basis_plan_id}`, 404);
     if (basis.art !== "Planung") {
       throw new Fachfehler(
@@ -1101,11 +987,7 @@ export function erstelleDeltaVariante(
       );
     }
     if (basis.partner_plan_id) {
-      const partner = conn.db
-        .select()
-        .from(planstand)
-        .where(eq(planstand.plan_id, basis.partner_plan_id))
-        .all()[0];
+      const partner = ladePlanstand(conn, basis.partner_plan_id);
       if (partner && partner.art !== "Planung") {
         throw new Fachfehler(
           `Partner-Planstand ${partner.halbjahr} hat Status „${partner.art}“ – Varianten erfordern ein vollständig offenes Planungs-Jahrespaar.`,
@@ -1115,20 +997,17 @@ export function erstelleDeltaVariante(
     }
 
     const varianteId = `${basis.plan_id}-V-${newId().slice(-6)}`;
+    const bezeichnung = params.bezeichnung.trim();
     conn.db
       .insert(planstand)
       .values({
         plan_id: varianteId,
-        halbjahr: basis.halbjahr,
-        gilt_ab: basis.gilt_ab,
-        gilt_bis: basis.gilt_bis,
+        ...felder(basis, "halbjahr", "gilt_ab", "gilt_bis"),
         art: "Variante",
         basis_plan_id: basis.plan_id,
         partner_plan_id: null,
-        bezeichnung: params.bezeichnung.trim(),
-        anrechnungskontingent_ch: basis.anrechnungskontingent_ch,
-        leitungszeit_ch: basis.leitungszeit_ch,
-        stellen_soll_ch: basis.stellen_soll_ch,
+        bezeichnung,
+        ...felder(basis, "anrechnungskontingent_ch", "leitungszeit_ch", "stellen_soll_ch"),
         svws_planungsabschnitt_id: null,
         // Speichert die Basis-Version zum Zeitpunkt der Erstellung (P1-2)
         version: basis.version,
@@ -1137,23 +1016,14 @@ export function erstelleDeltaVariante(
       })
       .run();
 
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "planstand",
-        datensatz_id: varianteId,
-        aktion: "variante_erstellt",
-        alt_wert_json: null,
-        neu_wert_json: JSON.stringify({
-          basis_plan_id: basis.plan_id,
-          basis_version: basis.version,
-          bezeichnung: params.bezeichnung.trim(),
-        }),
-      })
-      .run();
+    protokolliere(conn, {
+      zeitpunkt: jetzt,
+      benutzer_kennung: params.benutzer_kennung,
+      tabelle: "planstand",
+      datensatz_id: varianteId,
+      aktion: "variante_erstellt",
+      neu: { basis_plan_id: basis.plan_id, basis_version: basis.version, bezeichnung },
+    });
 
     return { variante_plan_id: varianteId };
   });
@@ -1186,18 +1056,7 @@ export function speichereVarianteZuteilungDelta(
 
     // Aktuellen Varianten-Zustand nach bisherigen Deltas prüfen (erlaubt verkettete Deltas, blockt ungültige!)
     const zustandVorher = wendeDeltaVarianteAn(abzug, params.variante_plan_id);
-    const check = pruefeDeltaGegenBestand(
-      abzug,
-      vPlan.basis_plan_id,
-      {
-        lerngruppe_id: params.lerngruppe_id,
-        person_id: params.person_id,
-        ersetzt_person_id: params.ersetzt_person_id ?? null,
-        gilt_ab: params.gilt_ab,
-        gilt_bis: params.gilt_bis,
-      },
-      zustandVorher,
-    );
+    const check = pruefeDeltaGegenBestand(abzug, vPlan.basis_plan_id, params, zustandVorher);
     if (!check.ok) {
       throw new Fachfehler(check.grund, check.status, check.istKonflikt ? "DELTA_KONFLIKT" : "DELTA_UNGUELTIG");
     }
@@ -1208,10 +1067,7 @@ export function speichereVarianteZuteilungDelta(
       person_id: params.person_id,
       ersetzt_person_id: params.ersetzt_person_id || undefined,
       ebene: "Entscheidung der Schulleitung",
-      gilt_ab: params.gilt_ab,
-      gilt_bis: params.gilt_bis,
-      wochenstunden_ch: params.wochenstunden_ch,
-      deputat_stunden_ch: params.deputat_stunden_ch,
+      ...felder(params, "gilt_ab", "gilt_bis", "wochenstunden_ch", "deputat_stunden_ch"),
       doppelbesetzung: false,
       begruendung: params.begruendung?.trim() || undefined,
     };
@@ -1233,19 +1089,14 @@ export function speichereVarianteZuteilungDelta(
 
     // R9: Temporäre Freitext-Begründung nur im Varianten-Delta halten, nicht dauerhaft im Änderungsprotokoll
     const { begruendung: _omitBegruendung, ...auditPayload } = payload;
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "variante_aenderung",
-        datensatz_id: aenderungId,
-        aktion: "variante_delta_hinzugefuegt",
-        alt_wert_json: null,
-        neu_wert_json: JSON.stringify({ ...auditPayload, basis_plan_id: vPlan.basis_plan_id }),
-      })
-      .run();
+    protokolliere(conn, {
+      zeitpunkt: jetzt,
+      benutzer_kennung: params.benutzer_kennung,
+      tabelle: "variante_aenderung",
+      datensatz_id: aenderungId,
+      aktion: "variante_delta_hinzugefuegt",
+      neu: { ...auditPayload, basis_plan_id: vPlan.basis_plan_id },
+    });
 
     return { aenderung_id: aenderungId };
   });
@@ -1255,7 +1106,6 @@ export function entferneVarianteDelta(
   conn: FachwerkConnection,
   params: { variante_plan_id: string; aenderung_id: string; benutzer_kennung: string },
 ): void {
-  const jetzt = new Date().toISOString();
   withImmediateTransaction(conn.sqlite, () => {
     const res = conn.db
       .delete(variante_aenderung)
@@ -1271,20 +1121,21 @@ export function entferneVarianteDelta(
       throw new Fachfehler("Delta-Änderung in dieser Variante nicht gefunden.", 404);
     }
 
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "variante_aenderung",
-        datensatz_id: params.aenderung_id,
-        aktion: "variante_delta_entfernt",
-        alt_wert_json: null,
-        neu_wert_json: null,
-      })
-      .run();
+    protokolliere(conn, {
+      benutzer_kennung: params.benutzer_kennung,
+      tabelle: "variante_aenderung",
+      datensatz_id: params.aenderung_id,
+      aktion: "variante_delta_entfernt",
+    });
   });
+}
+
+function ladeVariante(conn: FachwerkConnection, variantePlanId: string) {
+  const variante = ladePlanstand(conn, variantePlanId);
+  if (!variante || variante.art !== "Variante" || !variante.basis_plan_id) {
+    throw new Fachfehler("Variante nicht gefunden.", 404);
+  }
+  return { ...variante, basis_plan_id: variante.basis_plan_id };
 }
 
 /**
@@ -1306,19 +1157,8 @@ export function uebernehmeDeltaVariante(
 ): { angewandte_deltas: number; backup_datei: string; basis_plan_id: string } {
   // Phase 1: Vorab-Validierung OHNE Backup (verhindert Backup-Flut bei Fehlern, P2-4)
   const vorabAbzug = ladePlanAbzugAusDb(conn.db);
-  const vPlanRow = conn.db
-    .select()
-    .from(planstand)
-    .where(eq(planstand.plan_id, params.variante_plan_id))
-    .all()[0];
-  if (!vPlanRow || vPlanRow.art !== "Variante" || !vPlanRow.basis_plan_id) {
-    throw new Fachfehler("Variante nicht gefunden.", 404);
-  }
-  const basisRow = conn.db
-    .select()
-    .from(planstand)
-    .where(eq(planstand.plan_id, vPlanRow.basis_plan_id))
-    .all()[0];
+  const vPlanRow = ladeVariante(conn, params.variante_plan_id);
+  const basisRow = ladePlanstand(conn, vPlanRow.basis_plan_id);
   if (!basisRow || basisRow.art !== "Planung") {
     throw new Fachfehler("Übernahme ist nur in einen Planstand mit Status „Planung“ zulässig.", 400);
   }
@@ -1354,7 +1194,11 @@ export function uebernehmeDeltaVariante(
     throw new Fachfehler("Variante enthält keine Änderungen zum Übernehmen.", 400);
   }
 
-  const assertFachNichtAbgeschlossen = (abzugCheck: PlanAbzug, basisId: string, partnerId: string | null, lgId: string) => {
+  const assertFachNichtAbgeschlossen = (
+    abzugCheck: PlanAbzug,
+    { plan_id: basisId, partner_plan_id: partnerId }: PlanstandRec,
+    lgId: string,
+  ) => {
     const lgRec = abzugCheck.lerngruppen.find((l) => l.lerngruppe_id === lgId);
     const aufgRec = lgRec ? abzugCheck.aufgaben.find((a) => a.aufgabe_id === lgRec.aufgabe_id) : undefined;
     if (!aufgRec?.fach_id) return;
@@ -1387,19 +1231,11 @@ export function uebernehmeDeltaVariante(
       gilt_ab?: string;
       gilt_bis?: string;
     };
-    assertFachNichtAbgeschlossen(vorabAbzug, basisRow.plan_id, basisRow.partner_plan_id, p.lerngruppe_id);
-    const giltAb = p.gilt_ab ?? basisRow.gilt_ab;
-    const giltBis = p.gilt_bis ?? basisRow.gilt_bis;
+    assertFachNichtAbgeschlossen(vorabAbzug, basisRow, p.lerngruppe_id);
     const check = pruefeDeltaGegenBestand(
       vorabAbzug,
       basisRow.plan_id,
-      {
-        lerngruppe_id: p.lerngruppe_id,
-        person_id: p.person_id,
-        ersetzt_person_id: p.ersetzt_person_id ?? null,
-        gilt_ab: giltAb,
-        gilt_bis: giltBis,
-      },
+      { ...p, gilt_ab: p.gilt_ab ?? basisRow.gilt_ab, gilt_bis: p.gilt_bis ?? basisRow.gilt_bis },
       simZ,
     );
     if (!check.ok) {
@@ -1429,11 +1265,7 @@ export function uebernehmeDeltaVariante(
 
   return withImmediateTransaction(conn.sqlite, () => {
     const abzugLive = ladePlanAbzugAusDb(conn.db);
-    const basisLive = conn.db
-      .select()
-      .from(planstand)
-      .where(eq(planstand.plan_id, basisRow.plan_id))
-      .all()[0];
+    const basisLive = ladePlanstand(conn, basisRow.plan_id);
     if (!basisLive || basisLive.art !== "Planung" || basisLive.version !== basisRow.version) {
       throw new Fachfehler(
         "Hauptplan wurde während der Übernahme parallel verändert – Vorgang abgebrochen.",
@@ -1447,7 +1279,7 @@ export function uebernehmeDeltaVariante(
 
     for (const lgId of betroffeneLgIds) {
       // P1-3: Auch in Phase 3 (innerhalb BEGIN IMMEDIATE) Fach-Abschluss-Sperre gegen TOCTOU prüfen!
-      assertFachNichtAbgeschlossen(abzugLive, basisLive.plan_id, basisLive.partner_plan_id, lgId);
+      assertFachNichtAbgeschlossen(abzugLive, basisLive, lgId);
       // Nochmals sicherstellen, dass Lerngruppe im Planungs-Jahrespaar liegt und ihr Plan selbst noch Planung ist
       const lgRow = conn.db.select().from(lerngruppe).where(eq(lerngruppe.lerngruppe_id, lgId)).all()[0];
       if (
@@ -1462,11 +1294,7 @@ export function uebernehmeDeltaVariante(
       }
 
       const zielFuerLg = zielZuteilungen.filter((z) => z.lerngruppe_id === lgId);
-      const altZeilen = conn.db
-        .select()
-        .from(zuteilung)
-        .where(eq(zuteilung.lerngruppe_id, lgId))
-        .all();
+      const altZeilen = conn.db.select().from(zuteilung).where(eq(zuteilung.lerngruppe_id, lgId)).all();
       const altMeta = new Map(
         altZeilen.map((a) => [`${a.person_id}|${a.ebene}|${a.gilt_ab}|${a.gilt_bis}`, a]),
       );
@@ -1477,14 +1305,8 @@ export function uebernehmeDeltaVariante(
         conn.db
           .insert(zuteilung)
           .values({
-            lerngruppe_id: z.lerngruppe_id,
-            person_id: z.person_id,
-            ebene: z.ebene,
-            gilt_ab: z.gilt_ab,
-            gilt_bis: z.gilt_bis,
-            wochenstunden_ch: z.wochenstunden_ch,
-            deputat_stunden_ch: z.deputat_stunden_ch,
-            doppelbesetzung: z.doppelbesetzung,
+            ...felder(z, "lerngruppe_id", "person_id", "ebene", "gilt_ab", "gilt_bis"),
+            ...felder(z, "wochenstunden_ch", "deputat_stunden_ch", "doppelbesetzung"),
             zeilenart: unveraendert?.zeilenart ?? "geplant",
             erfasst_quelle: unveraendert?.erfasst_quelle ?? "Schulleitung",
             stand: unveraendert?.stand ?? stand,
@@ -1493,48 +1315,26 @@ export function uebernehmeDeltaVariante(
       }
     }
 
-    conn.db
-      .update(planstand)
-      .set({ version: basisLive.version + 1, stand })
-      .where(eq(planstand.plan_id, basisLive.plan_id))
-      .run();
-
-    if (basisLive.partner_plan_id) {
-      const partnerLive = conn.db
-        .select()
-        .from(planstand)
-        .where(eq(planstand.plan_id, basisLive.partner_plan_id))
-        .all()[0];
-      if (partnerLive) {
-        conn.db
-          .update(planstand)
-          .set({ version: partnerLive.version + 1, stand })
-          .where(eq(planstand.plan_id, partnerLive.plan_id))
-          .run();
-      }
+    const partnerLive = basisLive.partner_plan_id ? ladePlanstand(conn, basisLive.partner_plan_id) : undefined;
+    for (const pl of partnerLive ? [basisLive, partnerLive] : [basisLive]) {
+      conn.db
+        .update(planstand)
+        .set({ version: pl.version + 1, stand })
+        .where(eq(planstand.plan_id, pl.plan_id))
+        .run();
     }
 
     conn.db.delete(planstand).where(eq(planstand.plan_id, params.variante_plan_id)).run();
 
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "planstand",
-        datensatz_id: basisLive.plan_id,
-        aktion: "variante_uebernommen",
-        alt_wert_json: JSON.stringify({
-          variante_plan_id: params.variante_plan_id,
-          bezeichnung: vPlanRow.bezeichnung,
-        }),
-        neu_wert_json: JSON.stringify({
-          angewandte_deltas: deltasVorab.length,
-          backup_datei: backupName,
-        }),
-      })
-      .run();
+    protokolliere(conn, {
+      zeitpunkt: jetzt,
+      benutzer_kennung: params.benutzer_kennung,
+      tabelle: "planstand",
+      datensatz_id: basisLive.plan_id,
+      aktion: "variante_uebernommen",
+      alt: { variante_plan_id: params.variante_plan_id, bezeichnung: vPlanRow.bezeichnung },
+      neu: { angewandte_deltas: deltasVorab.length, backup_datei: backupName },
+    });
 
     return { angewandte_deltas: deltasVorab.length, backup_datei: backupName, basis_plan_id: basisLive.plan_id };
   });
@@ -1544,31 +1344,17 @@ export function verwerfeDeltaVariante(
   conn: FachwerkConnection,
   params: { variante_plan_id: string; benutzer_kennung: string },
 ): { basis_plan_id: string } {
-  const jetzt = new Date().toISOString();
   return withImmediateTransaction(conn.sqlite, () => {
-    const vPlan = conn.db
-      .select()
-      .from(planstand)
-      .where(eq(planstand.plan_id, params.variante_plan_id))
-      .all()[0];
-    if (!vPlan || vPlan.art !== "Variante" || !vPlan.basis_plan_id) {
-      throw new Fachfehler("Variante nicht gefunden.", 404);
-    }
+    const vPlan = ladeVariante(conn, params.variante_plan_id);
     conn.db.delete(planstand).where(eq(planstand.plan_id, params.variante_plan_id)).run();
 
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "planstand",
-        datensatz_id: params.variante_plan_id,
-        aktion: "variante_verworfen",
-        alt_wert_json: JSON.stringify({ basis_plan_id: vPlan.basis_plan_id, bezeichnung: vPlan.bezeichnung }),
-        neu_wert_json: null,
-      })
-      .run();
+    protokolliere(conn, {
+      benutzer_kennung: params.benutzer_kennung,
+      tabelle: "planstand",
+      datensatz_id: params.variante_plan_id,
+      aktion: "variante_verworfen",
+      alt: felder(vPlan, "basis_plan_id", "bezeichnung"),
+    });
 
     return { basis_plan_id: vPlan.basis_plan_id };
   });
@@ -1629,41 +1415,17 @@ export function speicherePrognoseszenario(
     }
 
     const id = params.szenario_id?.trim() || newId("sz");
-    const ex = conn.db
-      .select()
-      .from(prognoseszenario)
-      .where(eq(prognoseszenario.szenario_id, id))
-      .all()[0];
-
-    if (ex) {
-      conn.db
-        .update(prognoseszenario)
-        .set({
-          bezeichnung: params.bezeichnung.trim(),
-          beschreibung: params.beschreibung?.trim() || null,
-          ist_standard: params.ist_standard,
-          kurs_max_gk: params.kurs_max_gk,
-          kurs_max_lk: params.kurs_max_lk,
-          erfasst_quelle: "Schulleitung",
-          stand,
-        })
-        .where(eq(prognoseszenario.szenario_id, id))
-        .run();
-    } else {
-      conn.db
-        .insert(prognoseszenario)
-        .values({
-          szenario_id: id,
-          bezeichnung: params.bezeichnung.trim(),
-          beschreibung: params.beschreibung?.trim() || null,
-          ist_standard: params.ist_standard,
-          kurs_max_gk: params.kurs_max_gk,
-          kurs_max_lk: params.kurs_max_lk,
-          erfasst_quelle: "Schulleitung",
-          stand,
-        })
-        .run();
-    }
+    const szenarioZeile = eq(prognoseszenario.szenario_id, id);
+    const ex = conn.db.select().from(prognoseszenario).where(szenarioZeile).all()[0];
+    const herkunft = { erfasst_quelle: "Schulleitung", stand };
+    const werte = {
+      bezeichnung: params.bezeichnung.trim(),
+      beschreibung: params.beschreibung?.trim() || null,
+      ...felder(params, "ist_standard", "kurs_max_gk", "kurs_max_lk"),
+      ...herkunft,
+    };
+    if (ex) conn.db.update(prognoseszenario).set(werte).where(szenarioZeile).run();
+    else conn.db.insert(prognoseszenario).values({ szenario_id: id, ...werte }).run();
 
     conn.db.delete(eingangsprognose).where(eq(eingangsprognose.szenario_id, id)).run();
     for (const ep of params.eingangsprognosen) {
@@ -1672,11 +1434,9 @@ export function speicherePrognoseszenario(
         .values({
           szenario_id: id,
           schuljahr: ep.schuljahr.trim(),
-          zuege: ep.zuege,
-          schuelerzahl: ep.schuelerzahl,
+          ...felder(ep, "zuege", "schuelerzahl"),
           grundlage: ep.grundlage.trim() || "Annahme",
-          erfasst_quelle: "Schulleitung",
-          stand,
+          ...herkunft,
         })
         .run();
     }
@@ -1687,33 +1447,21 @@ export function speicherePrognoseszenario(
         .insert(uebergangsannahme)
         .values({
           szenario_id: id,
-          ziel_jahrgang: ua.ziel_jahrgang,
-          verbleib_faktor: ua.verbleib_faktor,
-          zuzug_extern: ua.zuzug_extern,
+          ...felder(ua, "ziel_jahrgang", "verbleib_faktor", "zuzug_extern"),
           grundlage: ua.grundlage.trim() || "Mittelwert",
-          erfasst_quelle: "Schulleitung",
-          stand,
+          ...herkunft,
         })
         .run();
     }
 
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "prognoseszenario",
-        datensatz_id: id,
-        aktion: ex ? "szenario_aktualisiert" : "szenario_erstellt",
-        alt_wert_json: null,
-        neu_wert_json: JSON.stringify({
-          bezeichnung: params.bezeichnung.trim(),
-          kurs_max_gk: params.kurs_max_gk,
-          kurs_max_lk: params.kurs_max_lk,
-        }),
-      })
-      .run();
+    protokolliere(conn, {
+      zeitpunkt: jetzt,
+      benutzer_kennung: params.benutzer_kennung,
+      tabelle: "prognoseszenario",
+      datensatz_id: id,
+      aktion: ex ? "szenario_aktualisiert" : "szenario_erstellt",
+      neu: felder(werte, "bezeichnung", "kurs_max_gk", "kurs_max_lk"),
+    });
 
     return { szenario_id: id };
   });
@@ -1723,29 +1471,19 @@ export function loeschePrognoseszenario(
   conn: FachwerkConnection,
   params: { szenario_id: string; benutzer_kennung: string },
 ): void {
-  const jetzt = new Date().toISOString();
   withImmediateTransaction(conn.sqlite, () => {
-    const ex = conn.db
-      .select()
-      .from(prognoseszenario)
-      .where(eq(prognoseszenario.szenario_id, params.szenario_id))
-      .all()[0];
+    const szenarioZeile = eq(prognoseszenario.szenario_id, params.szenario_id);
+    const ex = conn.db.select().from(prognoseszenario).where(szenarioZeile).all()[0];
     if (!ex) {
       throw new Fachfehler("Prognoseszenario nicht gefunden.", 404);
     }
-    conn.db.delete(prognoseszenario).where(eq(prognoseszenario.szenario_id, params.szenario_id)).run();
-    conn.db
-      .insert(aenderungsprotokoll)
-      .values({
-        log_id: newId("LOG"),
-        zeitpunkt: jetzt,
-        benutzer_kennung: params.benutzer_kennung,
-        tabelle: "prognoseszenario",
-        datensatz_id: params.szenario_id,
-        aktion: "szenario_geloescht",
-        alt_wert_json: JSON.stringify({ bezeichnung: ex.bezeichnung }),
-        neu_wert_json: null,
-      })
-      .run();
+    conn.db.delete(prognoseszenario).where(szenarioZeile).run();
+    protokolliere(conn, {
+      benutzer_kennung: params.benutzer_kennung,
+      tabelle: "prognoseszenario",
+      datensatz_id: params.szenario_id,
+      aktion: "szenario_geloescht",
+      alt: felder(ex, "bezeichnung"),
+    });
   });
 }

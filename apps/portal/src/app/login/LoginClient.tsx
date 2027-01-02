@@ -2,15 +2,15 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-
-interface DemoPerson {
-  person_id: string;
-  kuerzel: string;
-  name: string;
-  vorname: string;
-}
+import type { DemoPerson } from "@/lib/portal-store";
+import { PersonenOptionen, sendeJson, useAktion, vollerName } from "../portal-bausteine";
 
 const SCHNELLWAHL_KUERZEL = ["HOF", "MUE", "NOW", "BRA"];
+
+function passtZuSuche(p: DemoPerson, suche: string): boolean {
+  const q = suche.trim().toLowerCase();
+  return !q || [p.kuerzel, p.name, p.vorname].some((feld) => feld.toLowerCase().includes(q));
+}
 
 export function LoginClient({
   schulname,
@@ -30,64 +30,38 @@ export function LoginClient({
   const router = useRouter();
   const [selectedId, setSelectedId] = useState(demoPersonen[0]?.person_id ?? "");
   const [suche, setSuche] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const { busy, msg, starte } = useAktion();
 
   async function handleOidcLogin(providerId: string) {
-    setBusy(true);
-    setErr(null);
-    try {
-      const res = await fetch("/api/auth/sign-in/oauth2", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ providerId, callbackURL: "/" }),
-      });
-      const json = (await res.json()) as { url?: string; message?: string };
-      if (!res.ok || !json.url) {
-        setErr(json.message || "OIDC-Anmeldung konnte nicht gestartet werden.");
-        return;
-      }
-      window.location.href = json.url;
-    } catch {
-      setErr("Verbindung zum Anmeldedienst fehlgeschlagen.");
-    } finally {
-      setBusy(false);
-    }
+    await starte(async () => {
+      const fallback = "OIDC-Anmeldung konnte nicht gestartet werden.";
+      const { data, fehler } = await sendeJson<{ url?: string }>(
+        "/api/auth/sign-in/oauth2",
+        { providerId, callbackURL: "/" },
+        { fallback, netzfehler: "Verbindung zum Anmeldedienst fehlgeschlagen." },
+      );
+      if (fehler) return fehler;
+      if (!data.url) return { type: "err", text: fallback };
+      window.location.href = data.url;
+      return null;
+    });
   }
 
   async function handleDemoLogin(personId: string) {
-    setBusy(true);
-    setErr(null);
-    try {
-      const res = await fetch("/api/demo-login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ person_id: personId }),
+    await starte(async () => {
+      const { fehler } = await sendeJson("/api/demo-login", { person_id: personId }, {
+        fallback: "Demo-Anmeldung fehlgeschlagen.",
+        netzfehler: "Netzwerkfehler bei der Anmeldung.",
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "Demo-Anmeldung fehlgeschlagen.");
-        return;
-      }
+      if (fehler) return fehler;
       router.push("/");
       router.refresh();
-    } catch {
-      setErr("Netzwerkfehler bei der Anmeldung.");
-    } finally {
-      setBusy(false);
-    }
+      return null;
+    });
   }
 
   const schnellwahl = demoPersonen.filter((p) => SCHNELLWAHL_KUERZEL.includes(p.kuerzel));
-  const gefiltert = demoPersonen.filter((p) => {
-    const q = suche.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      p.kuerzel.toLowerCase().includes(q) ||
-      p.name.toLowerCase().includes(q) ||
-      p.vorname.toLowerCase().includes(q)
-    );
-  });
+  const gefiltert = demoPersonen.filter((p) => passtZuSuche(p, suche));
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
@@ -115,9 +89,9 @@ export function LoginClient({
         </div>
       )}
 
-      {err && (
+      {msg && (
         <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-2.5 text-xs text-red-900">
-          {err}
+          {msg.text}
         </div>
       )}
 
@@ -165,10 +139,7 @@ export function LoginClient({
                     className="rounded border border-amber-400 bg-white px-3 py-2 text-left text-xs hover:bg-amber-100 disabled:opacity-50"
                   >
                     <span className="font-mono font-bold text-slate-900">{p.kuerzel}</span>{" "}
-                    <span className="text-slate-700">
-                      {p.name}
-                      {p.vorname ? `, ${p.vorname}` : ""}
-                    </span>
+                    <span className="text-slate-700">{vollerName(p)}</span>
                   </button>
                 ))}
               </div>
@@ -184,15 +155,7 @@ export function LoginClient({
               value={suche}
               onChange={(e) => {
                 setSuche(e.target.value);
-                const first = demoPersonen.find((p) => {
-                  const q = e.target.value.trim().toLowerCase();
-                  return (
-                    !q ||
-                    p.kuerzel.toLowerCase().includes(q) ||
-                    p.name.toLowerCase().includes(q) ||
-                    p.vorname.toLowerCase().includes(q)
-                  );
-                });
+                const first = demoPersonen.find((p) => passtZuSuche(p, e.target.value));
                 if (first) setSelectedId(first.person_id);
               }}
               placeholder="Nach Kürzel oder Name filtern…"
@@ -204,12 +167,7 @@ export function LoginClient({
                 onChange={(e) => setSelectedId(e.target.value)}
                 className="flex-1 rounded border border-amber-300 bg-white px-2.5 py-1.5"
               >
-                {gefiltert.map((p) => (
-                  <option key={p.person_id} value={p.person_id}>
-                    {p.kuerzel} – {p.name}
-                    {p.vorname ? `, ${p.vorname}` : ""}
-                  </option>
-                ))}
+                <PersonenOptionen personen={gefiltert} />
               </select>
               <button
                 type="button"

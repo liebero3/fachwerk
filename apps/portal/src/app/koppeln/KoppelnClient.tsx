@@ -2,35 +2,25 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { sendeJson, useAktion } from "../portal-bausteine";
 
 export function KoppelnClient({ anzeigename }: { anzeigename: string }) {
   const router = useRouter();
   const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const { busy, msg, starte } = useAktion();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setErr(null);
-    try {
-      const res = await fetch("/api/koppeln", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code }),
+    await starte(async () => {
+      const { fehler } = await sendeJson("/api/koppeln", { code }, {
+        fallback: "Kopplung fehlgeschlagen.",
+        netzfehler: "Netzwerkfehler bei der Kopplung.",
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "Kopplung fehlgeschlagen.");
-        return;
-      }
+      if (fehler) return fehler;
       router.push("/");
       router.refresh();
-    } catch {
-      setErr("Netzwerkfehler bei der Kopplung.");
-    } finally {
-      setBusy(false);
-    }
+      return null;
+    });
   }
 
   return (
@@ -44,9 +34,9 @@ export function KoppelnClient({ anzeigename }: { anzeigename: string }) {
           <code>FW-XXXX-XXXX-XXXX</code>).
         </p>
       </div>
-      {err && (
+      {msg && (
         <div role="alert" className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900">
-          {err}
+          {msg.text}
         </div>
       )}
       <form onSubmit={handleSubmit} className="space-y-3">

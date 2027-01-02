@@ -12,6 +12,16 @@ export function istFormaleQualifikation(
   return pq.erfasst_quelle !== "Selbstauskunft" && pq.nachweis !== "Selbstauskunft";
 }
 
+export function istWunschSichtbarFuerSchulleitung(sichtbarFuer: string | null | undefined): boolean {
+  return (
+    sichtbarFuer === "nur Schulleitung" ||
+    sichtbarFuer === "auch Aufgabenplanung" ||
+    sichtbarFuer === "auch die eigene Fachschaft" ||
+    sichtbarFuer === "Aufgabenplanung" ||
+    sichtbarFuer === "Fachschaft"
+  );
+}
+
 /** Liefert das aktuelle Kalenderdatum in deutscher Zeitzone (Europe/Berlin, YYYY-MM-DD). */
 export function lokalesDatumDe(date = new Date()): string {
   try {
@@ -56,13 +66,23 @@ export function istEinsatzWirksamAmStichtag(
   return true;
 }
 
+/** Schneidet den Einsatzzeitraum auf das Halbjahr zu: [Beginn, Ende]; ohne Überschneidung liegt Beginn nach Ende. */
+function zeitraumImHalbjahr(
+  e: Pick<EinsatzRec, "beginnt_am" | "endet_am">,
+  plan: Pick<PlanstandRec, "gilt_ab" | "gilt_bis">,
+): [string, string] {
+  return [
+    e.beginnt_am && e.beginnt_am > plan.gilt_ab ? e.beginnt_am : plan.gilt_ab,
+    e.endet_am && e.endet_am < plan.gilt_bis ? e.endet_am : plan.gilt_bis,
+  ];
+}
+
 /** Prüft, ob ein Einsatz das Halbjahr [gilt_ab, gilt_bis] mindestens an einem Tag berührt (N-4). */
 export function beruehrtHalbjahr(
   e: Pick<EinsatzRec, "beginnt_am" | "endet_am">,
   plan: Pick<PlanstandRec, "gilt_ab" | "gilt_bis">,
 ): boolean {
-  const effAb = e.beginnt_am && e.beginnt_am > plan.gilt_ab ? e.beginnt_am : plan.gilt_ab;
-  const effBis = e.endet_am && e.endet_am < plan.gilt_bis ? e.endet_am : plan.gilt_bis;
+  const [effAb, effBis] = zeitraumImHalbjahr(e, plan);
   return effAb <= effBis;
 }
 
@@ -98,8 +118,7 @@ export function berechneAnrechnungsanteilCh(
   plan: Pick<PlanstandRec, "gilt_ab" | "gilt_bis">,
 ): Centihours {
   if (e.anrechnungsstunden_ch <= 0) return 0;
-  const effAb = e.beginnt_am && e.beginnt_am > plan.gilt_ab ? e.beginnt_am : plan.gilt_ab;
-  const effBis = e.endet_am && e.endet_am < plan.gilt_bis ? e.endet_am : plan.gilt_bis;
+  const [effAb, effBis] = zeitraumImHalbjahr(e, plan);
   if (effAb > effBis) return 0;
   if (effAb <= plan.gilt_ab && effBis >= plan.gilt_bis) {
     return e.anrechnungsstunden_ch;
@@ -157,29 +176,6 @@ export function berechneAnrechnungJePersonMap(
     );
   }
   return res;
-}
-
-/**
- * Ermittelt alle im Planstand wirksamen Einsätze aktiver Aufgaben (optional am Stichtag `stichtagIso`).
- * Ohne `stichtagIso` werden deterministisch alle Einsätze zurückgegeben, die das Halbjahr berühren.
- */
-export function ermittleWirksameAufgabenEinsaetze(
-  abzug: PlanAbzug,
-  zielPlanId: string,
-  stichtagIso?: string,
-): EinsatzRec[] {
-  const plan = abzug.planstaende.find((p) => p.plan_id === zielPlanId);
-  if (!plan) return [];
-  const aktivAufgabeIds = new Set(
-    abzug.aufgaben.filter((a) => a.aktiv !== false).map((a) => a.aufgabe_id),
-  );
-  return abzug.einsaetze.filter((e) => {
-    if (e.plan_id !== zielPlanId || !aktivAufgabeIds.has(e.aufgabe_id)) return false;
-    if (stichtagIso) {
-      return istEinsatzImPlanAktiv(e, plan, stichtagIso);
-    }
-    return beruehrtHalbjahr(e, plan);
-  });
 }
 
 /**

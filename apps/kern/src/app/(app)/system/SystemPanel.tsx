@@ -1,7 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import type { Statusmeldung } from "@/components/ui";
+import { AuswahlFeld, FARBE, Knopf, TextFeld } from "@/components/ui-formular";
 import { authClient } from "@/lib/auth-client";
+import { useAktion, useFormular } from "@/lib/formular";
 
 interface BackupItem {
   name: string;
@@ -18,14 +21,59 @@ interface BenutzerKontoItem {
   createdAt: string;
 }
 
+/** Schalter der Schuleinstellungen mit Erläuterung und Meldung nach dem Umschalten. */
+const EINSTELLUNGEN = [
+  {
+    feld: "gvp_anrechnung_kollegium",
+    titel: "Anrechnungsstunden im Kollegiums-GVP standardmäßig anzeigen",
+    text:
+      "Steuert die Voreinstellung der Ausgabe „Zuständigkeiten (Kollegium)“ (Standard: aus; vor Aktivierung " +
+      "mit Lehrerrat / D1 abstimmen).",
+    an: "Kollegiums-GVP: Anrechnungsstunden freigegeben (optional einblendbar).",
+    aus: "Kollegiums-GVP: Anrechnungsstunden verbindlich ausgeblendet (Standard).",
+  },
+  {
+    feld: "selbstauskunft_aktiv",
+    titel: "Freiwillige Selbstauskunft & Wünsche (Schutzklasse 2 / Lehrkräfte-Portal)",
+    text:
+      "Schaltet Wünsche und selbst gemeldete Kenntnisse im Lehrkräfte-Portal sowie die lesende Anzeige im " +
+      "Kern frei (Standard: aus; im Echtbetrieb erst nach Mitbestimmung / D2 aktivieren).",
+    an: "Freiwillige Selbstauskunft (Klasse 2) aktiviert – wird beim nächsten Portal-Abgleich freigeschaltet.",
+    aus: "Freiwillige Selbstauskunft (Klasse 2) ausgeschaltet – Wünsche bleiben in Kern und Portal ausgeblendet.",
+  },
+  {
+    feld: "probezeit_hinweis",
+    titel: "Planungshinweis Probezeit",
+    text: "Zeigt sachliche Hinweise bei Aufgabenplanung in der Probezeit (Standard: aus; erst nach D1/D2).",
+    an: "Planungshinweis Probezeit aktiviert.",
+    aus: "Planungshinweis Probezeit ausgeschaltet (Standard).",
+  },
+] as const;
+
+type Einstellungen = Record<(typeof EINSTELLUNGEN)[number]["feld"], boolean>;
+
+const NEUES_KONTO = { name: "", email: "", password: "", role: "sekretariat" };
+const KONTO_FELD = "mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5";
+const rollenName = (role: string) => (role === "sekretariat" ? "Sekretariat" : "Schulleitung");
+
+function StatusZeile({ msg, abstand = "mt-3" }: { msg: Statusmeldung | null; abstand?: string }) {
+  if (!msg) return null;
+  return (
+    <p
+      role="status"
+      className={`${abstand} rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900`}
+    >
+      {msg.text}
+    </p>
+  );
+}
+
 export function SystemPanel({
   initialBackups,
   twoFactorEnabled: initialTwoFactor,
   backupsDisabled = false,
   showSchulleitungCards = true,
-  initialGvpAnrechnungKollegium = false,
-  initialSelbstauskunftAktiv = false,
-  initialProbezeitHinweis = false,
+  initialEinstellungen,
   initialKonten = [],
   currentUserId = "",
 }: {
@@ -33,29 +81,20 @@ export function SystemPanel({
   twoFactorEnabled: boolean;
   backupsDisabled?: boolean;
   showSchulleitungCards?: boolean;
-  initialGvpAnrechnungKollegium?: boolean;
-  initialSelbstauskunftAktiv?: boolean;
-  initialProbezeitHinweis?: boolean;
+  initialEinstellungen: Einstellungen;
   initialKonten?: BenutzerKontoItem[];
   currentUserId?: string;
 }) {
   const [backups, setBackups] = useState<BackupItem[]>(initialBackups);
-  const [backupMsg, setBackupMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [gvpAnrKollegium, setGvpAnrKollegium] = useState(initialGvpAnrechnungKollegium);
-  const [selbstauskunftAktiv, setSelbstauskunftAktiv] = useState(initialSelbstauskunftAktiv);
-  const [probezeitHinweis, setProbezeitHinweis] = useState(initialProbezeitHinweis);
-  const [einstMsg, setEinstMsg] = useState<string | null>(null);
-
+  const [einstellungen, setEinstellungen] = useState(initialEinstellungen);
   const [konten, setKonten] = useState<BenutzerKontoItem[]>(initialKonten);
-  const [neuName, setNeuName] = useState("");
-  const [neuEmail, setNeuEmail] = useState("");
-  const [neuPassword, setNeuPassword] = useState("");
-  const [neuRole, setNeuRole] = useState<"sekretariat" | "schulleitung">("sekretariat");
-  const [kontoMsg, setKontoMsg] = useState<string | null>(null);
-  const [kontoErr, setKontoErr] = useState<string | null>(null);
+  const neu = useFormular(NEUES_KONTO);
   const [resetUserId, setResetUserId] = useState<string | null>(null);
   const [resetPassword, setResetPassword] = useState("");
+  const sicherung = useAktion();
+  const schalter = useAktion();
+  const konto = useAktion();
+  const busy = sicherung.busy || schalter.busy || konto.busy;
 
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(initialTwoFactor);
   const [password, setPassword] = useState("");
@@ -64,31 +103,16 @@ export function SystemPanel({
   const [verifyCode, setVerifyCode] = useState("");
   const [totpMsg, setTotpMsg] = useState<string | null>(null);
 
-  async function handleCreateBackup() {
-    setBusy(true);
-    setBackupMsg(null);
-    try {
-      const res = await fetch("/api/backup", { method: "POST" });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        name?: string;
-        sizeBytes?: number;
-        integrityOk?: boolean;
-        error?: string;
-      };
-      if (!res.ok || !json.ok) {
-        setBackupMsg(json.error || "Sicherung fehlgeschlagen.");
-        return;
-      }
-      setBackupMsg(
-        `Sicherungspunkt „${json.name}“ erstellt (${Math.round((json.sizeBytes ?? 0) / 1024)} KiB, Integritäts- & FK-Prüfung bestanden).`,
-      );
-      const listRes = await fetch("/api/backup");
-      const listJson = (await listRes.json()) as { backups?: BackupItem[] };
-      if (listJson.backups) setBackups(listJson.backups);
-    } finally {
-      setBusy(false);
-    }
+  function handleCreateBackup() {
+    return sicherung.sende<{ name: string; sizeBytes?: number }>("/api/backup", undefined, {
+      fallback: "Sicherung fehlgeschlagen.",
+      erfolg: ({ name, sizeBytes = 0 }) =>
+        `Sicherungspunkt „${name}“ erstellt (${Math.round(sizeBytes / 1024)} KiB, Integritäts- & FK-Prüfung bestanden).`,
+      danach: async () => {
+        const listJson = (await (await fetch("/api/backup")).json()) as { backups?: BackupItem[] };
+        if (listJson.backups) setBackups(listJson.backups);
+      },
+    });
   }
 
   async function handleStartTotp(e: React.FormEvent) {
@@ -120,127 +144,47 @@ export function SystemPanel({
     setTotpMsg("Zwei-Faktor-Anmeldung (TOTP) ist jetzt aktiv.");
   }
 
-  async function handleToggleEinstellung(
-    feld: "gvp_anrechnung_kollegium" | "selbstauskunft_aktiv" | "probezeit_hinweis",
-    next: boolean,
-  ) {
-    setBusy(true);
-    setEinstMsg(null);
-    try {
-      const res = await fetch("/api/einstellungen", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ [feld]: next }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setEinstMsg(json.error || "Einstellung konnte nicht gespeichert werden.");
-        return;
-      }
-      if (feld === "gvp_anrechnung_kollegium") {
-        setGvpAnrKollegium(next);
-        setEinstMsg(
-          next
-            ? "Kollegiums-GVP: Anrechnungsstunden freigegeben (optional einblendbar)."
-            : "Kollegiums-GVP: Anrechnungsstunden verbindlich ausgeblendet (Standard).",
-        );
-      } else if (feld === "selbstauskunft_aktiv") {
-        setSelbstauskunftAktiv(next);
-        setEinstMsg(
-          next
-            ? "Freiwillige Selbstauskunft (Klasse 2) aktiviert – wird beim nächsten Portal-Abgleich freigeschaltet."
-            : "Freiwillige Selbstauskunft (Klasse 2) ausgeschaltet – Wünsche bleiben in Kern und Portal ausgeblendet.",
-        );
-      } else {
-        setProbezeitHinweis(next);
-        setEinstMsg(
-          next ? "Planungshinweis Probezeit aktiviert." : "Planungshinweis Probezeit ausgeschaltet (Standard).",
-        );
-      }
-    } finally {
-      setBusy(false);
-    }
+  function handleToggleEinstellung({ feld, an, aus }: (typeof EINSTELLUNGEN)[number], next: boolean) {
+    return schalter.sende("/api/einstellungen", { [feld]: next }, {
+      fallback: "Einstellung konnte nicht gespeichert werden.",
+      erfolg: next ? an : aus,
+      danach: () => setEinstellungen((alt) => ({ ...alt, [feld]: next })),
+    });
   }
 
-  async function handleCreateKonto(e: React.FormEvent) {
+  function handleCreateKonto(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setKontoMsg(null);
-    setKontoErr(null);
-    try {
-      const res = await fetch("/api/benutzer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: neuName,
-          email: neuEmail,
-          password: neuPassword,
-          role: neuRole,
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; konto?: BenutzerKontoItem; error?: string };
-      if (!res.ok || !json.ok || !json.konto) {
-        setKontoErr(json.error || "Konto konnte nicht angelegt werden.");
-        return;
-      }
-      setKonten((prev) => [...prev, json.konto!]);
-      setKontoMsg(
-        `Benutzerkonto „${json.konto.email}“ (${json.konto.role === "sekretariat" ? "Sekretariat" : "Schulleitung"}) angelegt.`,
-      );
-      setNeuName("");
-      setNeuEmail("");
-      setNeuPassword("");
-      setNeuRole("sekretariat");
-    } finally {
-      setBusy(false);
-    }
+    return konto.sende<{ konto: BenutzerKontoItem }>("/api/benutzer", neu.werte, {
+      fallback: "Konto konnte nicht angelegt werden.",
+      erfolg: (json) => `Benutzerkonto „${json.konto.email}“ (${rollenName(json.konto.role)}) angelegt.`,
+      danach: (json) => {
+        setKonten((prev) => [...prev, json.konto]);
+        neu.setze(NEUES_KONTO);
+      },
+    });
   }
 
   async function handleResetPasswort(e: React.FormEvent) {
     e.preventDefault();
     if (!resetUserId) return;
-    setBusy(true);
-    setKontoMsg(null);
-    setKontoErr(null);
-    try {
-      const res = await fetch("/api/benutzer", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: resetUserId, newPassword: resetPassword }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setKontoErr(json.error || "Passwort konnte nicht zurückgesetzt werden.");
-        return;
-      }
-      setKontoMsg("Passwort zurückgesetzt und laufende Sitzungen des Kontos abgemeldet.");
-      setResetUserId(null);
-      setResetPassword("");
-    } finally {
-      setBusy(false);
-    }
+    await konto.sende("/api/benutzer", { userId: resetUserId, newPassword: resetPassword }, {
+      method: "PATCH",
+      fallback: "Passwort konnte nicht zurückgesetzt werden.",
+      erfolg: "Passwort zurückgesetzt und laufende Sitzungen des Kontos abgemeldet.",
+      danach: () => {
+        setResetUserId(null);
+        setResetPassword("");
+      },
+    });
   }
 
-  async function handleDeleteKonto(konto: BenutzerKontoItem) {
-    setBusy(true);
-    setKontoMsg(null);
-    setKontoErr(null);
-    try {
-      const res = await fetch("/api/benutzer", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: konto.id }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setKontoErr(json.error || "Benutzerkonto konnte nicht entfernt werden.");
-        return;
-      }
-      setKonten((prev) => prev.filter((x) => x.id !== konto.id));
-      setKontoMsg(`Benutzerkonto „${konto.email}“ entfernt.`);
-    } finally {
-      setBusy(false);
-    }
+  function handleDeleteKonto({ id, email }: BenutzerKontoItem) {
+    return konto.sende("/api/benutzer", { userId: id }, {
+      method: "DELETE",
+      fallback: "Benutzerkonto konnte nicht entfernt werden.",
+      erfolg: `Benutzerkonto „${email}“ entfernt.`,
+      danach: () => setKonten((prev) => prev.filter((x) => x.id !== id)),
+    });
   }
 
   return (
@@ -249,20 +193,16 @@ export function SystemPanel({
         <div className="rounded-lg border border-slate-200 bg-white p-5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-slate-900">SQLite-Sicherungspunkte (VACUUM INTO)</h2>
-            <button
-              type="button"
+            <Knopf
+              art="dunkel"
+              zusatz="disabled:opacity-50"
               disabled={busy || (backupsDisabled && !twoFactorEnabled)}
               onClick={handleCreateBackup}
-              className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
             >
               {busy ? "Sichert…" : "Jetzt sichern"}
-            </button>
+            </Knopf>
           </div>
-          {backupMsg && (
-            <p role="status" className="mt-3 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-              {backupMsg}
-            </p>
-          )}
+          <StatusZeile msg={sicherung.msg} />
           <ul className="mt-4 divide-y divide-slate-100 text-xs">
             {backups.map((b) => (
               <li key={b.name} className="flex items-center justify-between py-2">
@@ -301,12 +241,12 @@ export function SystemPanel({
                 className="mt-1 w-full rounded border border-slate-300 px-3 py-1.5 text-sm"
               />
             </div>
-            <button
+            <Knopf
               type="submit"
               className="rounded bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
             >
               TOTP einrichten
-            </button>
+            </Knopf>
           </form>
         )}
 
@@ -333,12 +273,12 @@ export function SystemPanel({
                 onChange={(e) => setVerifyCode(e.target.value)}
                 className="w-40 rounded border border-slate-300 px-2.5 py-1.5 font-mono text-sm"
               />
-              <button
+              <Knopf
                 type="submit"
                 className="rounded bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
               >
                 Aktivierung abschließen
-              </button>
+              </Knopf>
             </form>
           </div>
         )}
@@ -357,71 +297,28 @@ export function SystemPanel({
             Datenschutzrelevante Schalter bleiben bis zur Klärung (D1/D2) standardmäßig ausgeschaltet.
           </p>
           <div className="mt-3 space-y-2.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 bg-slate-50 p-3">
-              <div>
-                <div className="font-semibold text-slate-900">
-                  Anrechnungsstunden im Kollegiums-GVP standardmäßig anzeigen
+            {EINSTELLUNGEN.map((einst) => (
+              <div
+                key={einst.feld}
+                className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 bg-slate-50 p-3"
+              >
+                <div>
+                  <div className="font-semibold text-slate-900">{einst.titel}</div>
+                  <div className="text-slate-600">{einst.text}</div>
                 </div>
-                <div className="text-slate-600">
-                  Steuert die Voreinstellung der Ausgabe „Zuständigkeiten (Kollegium)“ (Standard: aus; vor Aktivierung
-                  mit Lehrerrat / D1 abstimmen).
-                </div>
+                <label className="inline-flex items-center gap-2 font-medium text-slate-900">
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={einstellungen[einst.feld]}
+                    onChange={(e) => handleToggleEinstellung(einst, e.target.checked)}
+                  />
+                  <span>{einstellungen[einst.feld] ? "An" : "Aus (Standard)"}</span>
+                </label>
               </div>
-              <label className="inline-flex items-center gap-2 font-medium text-slate-900">
-                <input
-                  type="checkbox"
-                  disabled={busy}
-                  checked={gvpAnrKollegium}
-                  onChange={(e) => handleToggleEinstellung("gvp_anrechnung_kollegium", e.target.checked)}
-                />
-                <span>{gvpAnrKollegium ? "An" : "Aus (Standard)"}</span>
-              </label>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 bg-slate-50 p-3">
-              <div>
-                <div className="font-semibold text-slate-900">
-                  Freiwillige Selbstauskunft &amp; Wünsche (Schutzklasse 2 / Lehrkräfte-Portal)
-                </div>
-                <div className="text-slate-600">
-                  Schaltet Wünsche und selbst gemeldete Kenntnisse im Lehrkräfte-Portal sowie die lesende Anzeige im
-                  Kern frei (Standard: aus; im Echtbetrieb erst nach Mitbestimmung / D2 aktivieren).
-                </div>
-              </div>
-              <label className="inline-flex items-center gap-2 font-medium text-slate-900">
-                <input
-                  type="checkbox"
-                  disabled={busy}
-                  checked={selbstauskunftAktiv}
-                  onChange={(e) => handleToggleEinstellung("selbstauskunft_aktiv", e.target.checked)}
-                />
-                <span>{selbstauskunftAktiv ? "An" : "Aus (Standard)"}</span>
-              </label>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-200 bg-slate-50 p-3">
-              <div>
-                <div className="font-semibold text-slate-900">Planungshinweis Probezeit</div>
-                <div className="text-slate-600">
-                  Zeigt sachliche Hinweise bei Aufgabenplanung in der Probezeit (Standard: aus; erst nach D1/D2).
-                </div>
-              </div>
-              <label className="inline-flex items-center gap-2 font-medium text-slate-900">
-                <input
-                  type="checkbox"
-                  disabled={busy}
-                  checked={probezeitHinweis}
-                  onChange={(e) => handleToggleEinstellung("probezeit_hinweis", e.target.checked)}
-                />
-                <span>{probezeitHinweis ? "An" : "Aus (Standard)"}</span>
-              </label>
-            </div>
+            ))}
           </div>
-          {einstMsg && (
-            <p role="status" className="mt-2 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-              {einstMsg}
-            </p>
-          )}
+          <StatusZeile msg={schalter.msg} abstand="mt-2" />
         </div>
       )}
 
@@ -444,38 +341,33 @@ export function SystemPanel({
                 </div>
                 <div className="flex items-center gap-2">
                   <span
-                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                      k.role === "sekretariat"
-                        ? "bg-blue-100 text-blue-900"
-                        : "bg-slate-200 text-slate-800"
-                    }`}
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${FARBE[k.role === "sekretariat" ? "blau" : "dunkelgrau"]}`}
                   >
-                    {k.role === "sekretariat" ? "Sekretariat" : "Schulleitung"}
+                    {rollenName(k.role)}
                   </span>
                   <span className="text-[11px] text-slate-500">
                     2FA: {k.twoFactorEnabled ? "aktiv" : "offen"}
                   </span>
                   {k.id !== currentUserId && (
                     <>
-                      <button
-                        type="button"
+                      <Knopf
+                        mass="px-2 py-0.5 text-[11px] font-medium"
                         disabled={busy}
                         onClick={() => {
                           setResetUserId(resetUserId === k.id ? null : k.id);
                           setResetPassword("");
                         }}
-                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                       >
                         Passwort zurücksetzen
-                      </button>
-                      <button
-                        type="button"
+                      </Knopf>
+                      <Knopf
+                        art="rot"
+                        mass="px-2 py-0.5 text-[11px] font-medium"
                         disabled={busy}
                         onClick={() => handleDeleteKonto(k)}
-                        className="rounded border border-red-200 bg-white px-2 py-0.5 text-[11px] font-medium text-red-800 hover:bg-red-50"
                       >
                         Entfernen
-                      </button>
+                      </Knopf>
                     </>
                   )}
                 </div>
@@ -485,80 +377,74 @@ export function SystemPanel({
 
           {resetUserId && (
             <form onSubmit={handleResetPasswort} className="flex flex-wrap items-end gap-2 rounded border border-blue-200 bg-blue-50/50 p-3 text-xs">
-              <label className="flex-1 min-w-52">
-                <span className="font-medium text-slate-700">Neues Passwort (ab 10 Zeichen, Buchstabe + Zahl/Zeichen)</span>
-                <input
-                  type="password"
-                  required
-                  minLength={10}
-                  value={resetPassword}
-                  onChange={(e) => setResetPassword(e.target.value)}
-                  className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-                />
-              </label>
-              <button type="submit" disabled={busy} className="rounded bg-blue-800 px-3 py-1.5 font-semibold text-white">
+              <TextFeld
+                label="Neues Passwort (ab 10 Zeichen, Buchstabe + Zahl/Zeichen)"
+                rahmen="flex-1 min-w-52"
+                type="password"
+                required
+                minLength={10}
+                value={resetPassword}
+                onChange={(e) => setResetPassword(e.target.value)}
+                className={KONTO_FELD}
+              />
+              <Knopf
+                type="submit"
+                disabled={busy}
+                className="rounded bg-blue-800 px-3 py-1.5 font-semibold text-white"
+              >
                 Speichern
-              </button>
-              <button type="button" onClick={() => setResetUserId(null)} className="rounded border border-slate-300 bg-white px-3 py-1.5">
+              </Knopf>
+              <Knopf
+                onClick={() => setResetUserId(null)}
+                className="rounded border border-slate-300 bg-white px-3 py-1.5"
+              >
                 Abbrechen
-              </button>
+              </Knopf>
             </form>
           )}
 
           <form onSubmit={handleCreateKonto} className="grid gap-2.5 rounded border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-4">
-            <label className="block">
-              <span className="font-medium text-slate-700">Name *</span>
-              <input
-                required
-                value={neuName}
-                onChange={(e) => setNeuName(e.target.value)}
-                placeholder="z. B. Sekretariat Muster-Schule"
-                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-              />
-            </label>
-            <label className="block">
-              <span className="font-medium text-slate-700">E-Mail *</span>
-              <input
-                type="email"
-                required
-                value={neuEmail}
-                onChange={(e) => setNeuEmail(e.target.value)}
-                placeholder="sekretariat@schule.nrw.de"
-                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-              />
-            </label>
-            <label className="block">
-              <span className="font-medium text-slate-700">Startpasswort (ab 10 Zeichen) *</span>
-              <input
-                type="password"
-                required
-                minLength={10}
-                value={neuPassword}
-                onChange={(e) => setNeuPassword(e.target.value)}
-                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-              />
-            </label>
-            <label className="block">
-              <span className="font-medium text-slate-700">Rolle *</span>
-              <select
-                value={neuRole}
-                onChange={(e) => setNeuRole(e.target.value as "sekretariat" | "schulleitung")}
-                className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
-              >
-                <option value="sekretariat">Sekretariat (nur Kl. 1)</option>
-                <option value="schulleitung">Schulleitung</option>
-              </select>
-            </label>
+            <TextFeld
+              label="Name *"
+              required
+              {...neu.feld("name")}
+              placeholder="z. B. Sekretariat Muster-Schule"
+              className={KONTO_FELD}
+            />
+            <TextFeld
+              label="E-Mail *"
+              type="email"
+              required
+              {...neu.feld("email")}
+              placeholder="sekretariat@schule.nrw.de"
+              className={KONTO_FELD}
+            />
+            <TextFeld
+              label="Startpasswort (ab 10 Zeichen) *"
+              type="password"
+              required
+              minLength={10}
+              {...neu.feld("password")}
+              className={KONTO_FELD}
+            />
+            <AuswahlFeld
+              label="Rolle *"
+              optionen={[["sekretariat", "Sekretariat (nur Kl. 1)"], ["schulleitung", "Schulleitung"]]}
+              {...neu.feld("role")}
+              className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+            />
             <div className="sm:col-span-4 flex items-center gap-3">
-              <button
+              <Knopf
+                art="dunkel"
+                mass="px-3.5 py-1.5 font-semibold"
+                zusatz="disabled:opacity-50"
                 type="submit"
                 disabled={busy}
-                className="rounded bg-slate-900 px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 {busy ? "Legt an…" : "Benutzerkonto anlegen"}
-              </button>
-              {kontoMsg && <span role="status" className="text-emerald-800">{kontoMsg}</span>}
-              {kontoErr && <span role="alert" className="text-red-800">{kontoErr}</span>}
+              </Knopf>
+              {konto.msg?.type === "ok" && <span role="status" className="text-emerald-800">{konto.msg.text}</span>}
+              {konto.msg?.type === "err" && <span role="alert" className="text-red-800">{konto.msg.text}</span>}
             </div>
           </form>
         </div>

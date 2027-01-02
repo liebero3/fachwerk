@@ -6,8 +6,9 @@ import {
   ladePlanAbzugAusDb,
   pruefeFachschaftsExcel,
 } from "@fachwerk/fach";
+import { pruefeSchreibzugriff } from "@/lib/api-route";
 import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
+import { fachErrorResponse, fehlerAntwort, readLimitedBody } from "@/lib/http";
 import { requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -54,29 +55,25 @@ export async function GET(req: Request) {
 
 /** Prüft eine hochgeladene Excel-Fachschaftsvorlage (.xlsx) für die Vergleichsansicht „Quelle gegen Entscheidung“. */
 export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
+  const zugriff = await pruefeSchreibzugriff(req);
+  if (!zugriff.ok) return zugriff.response;
 
   const url = new URL(req.url);
   const planId = url.searchParams.get("plan") ?? "";
   const fachId = url.searchParams.get("fach") || undefined;
   if (!planId) {
-    return NextResponse.json({ error: "Parameter plan ist erforderlich." }, { status: 400 });
+    return fehlerAntwort("Parameter plan ist erforderlich.");
   }
 
   const bodyRes = await readLimitedBody(req, MAX_EXCEL_BYTES);
   if (!bodyRes.ok) return bodyRes.response;
 
   if (bodyRes.bytes.byteLength === 0) {
-    return NextResponse.json({ error: "Leere Datei hochgeladen." }, { status: 400 });
+    return fehlerAntwort("Leere Datei hochgeladen.");
   }
   if (hasSqliteMagicBytes(bodyRes.bytes)) {
-    return NextResponse.json(
-      { error: "Rohe SQLite-Dateien werden hier nicht angenommen. Bitte eine Excel-Fachschaftsvorlage (.xlsx) wählen." },
-      { status: 400 },
+    return fehlerAntwort(
+      "Rohe SQLite-Dateien werden hier nicht angenommen. Bitte eine Excel-Fachschaftsvorlage (.xlsx) wählen.",
     );
   }
 

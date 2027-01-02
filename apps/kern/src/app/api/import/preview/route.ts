@@ -1,68 +1,30 @@
 import { NextResponse } from "next/server";
-import { hasSqliteMagicBytes, ImportPaketV1Schema } from "@fachwerk/schema";
 import {
   erstelleImportPruefliste,
   ladePlanAbzugAusDb,
   vergleicheImportPaketMitUvPlan,
 } from "@fachwerk/fach";
+import { istJsonObjekt } from "@/lib/api-route";
 import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody, verifyImportPaketSha256 } from "@/lib/http";
-import { requireSchulleitungApi } from "@/lib/session";
+import { fachErrorResponse } from "@/lib/http";
+import { leseImportAnfrage, pruefeImportPaket } from "@/lib/import-anfrage";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-
-  const authRes = await requireSchulleitungApi();
-  if (!authRes.ok) return authRes.response;
-
-  const bodyRes = await readLimitedBody(req);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  if (hasSqliteMagicBytes(bodyRes.bytes)) {
-    return NextResponse.json(
-      {
-        error:
-          "Rohe SVWS-SQLite-Dateien werden vom Fachwerk-Kern abgewiesen. Bitte erzeugen Sie zuerst ein schmales Importpaket mit dem eigenständigen Extraktor.",
-      },
-      { status: 400 },
-    );
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültige JSON-Datei." }, { status: 400 });
-  }
-
-  if (!parsedJson || typeof parsedJson !== "object" || Array.isArray(parsedJson)) {
-    return NextResponse.json({ error: "Importpaket muss ein JSON-Objekt sein." }, { status: 400 });
-  }
-
-  const envelope = parsedJson as Record<string, unknown>;
-  const rawPaket =
-    envelope.paket && typeof envelope.paket === "object" && !Array.isArray(envelope.paket)
-      ? (envelope.paket as Record<string, unknown>)
-      : envelope;
+  const anfrage = await leseImportAnfrage(req, {
+    sqliteFehler:
+      "Rohe SVWS-SQLite-Dateien werden vom Fachwerk-Kern abgewiesen. Bitte erzeugen Sie zuerst ein schmales Importpaket mit dem eigenständigen Extraktor.",
+    jsonFehler: "Ungültige JSON-Datei.",
+    objektFehler: "Importpaket muss ein JSON-Objekt sein.",
+  });
+  if (!anfrage.ok) return anfrage.response;
+  const envelope = anfrage.data;
+  const rawPaket = istJsonObjekt(envelope.paket) ? envelope.paket : envelope;
   const requestedUvPlanId = typeof envelope.uv_plan_id === "string" && envelope.uv_plan_id ? envelope.uv_plan_id : null;
 
-  const parsed = ImportPaketV1Schema.safeParse(rawPaket);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Ungültiges Importpaket (erwartet fachwerk-import.v1).", details: parsed.error.flatten() },
-      { status: 400 },
-    );
-  }
-
-  if (!verifyImportPaketSha256(rawPaket)) {
-    return NextResponse.json(
-      { error: "Prüfsumme (paket_sha256) stimmt nicht mit dem Paketinhalt überein." },
-      { status: 400 },
-    );
-  }
+  const parsed = pruefeImportPaket(rawPaket, "Ungültiges Importpaket (erwartet fachwerk-import.v1).");
+  if (!parsed.ok) return parsed.response;
 
   const conn = getKernConnection();
   try {
