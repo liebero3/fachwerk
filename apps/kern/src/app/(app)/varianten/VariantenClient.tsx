@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type { HalbjahrDiffDaten, VarianteVergleichDaten } from "@fachwerk/fach";
 import { Meldung, Tabelle, type Statusmeldung } from "@/components/ui";
-import { mitKomma } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, formatiereDatumDe, formatiereZeitraumDe, mitKomma } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { Auswahl, Knopf, rechts } from "../uv/uv-bausteine";
 
@@ -47,7 +47,7 @@ function Konfliktpunkte({ titel, farbe, punkte }: { titel: string; farbe: string
       ) : (
         <ul className={`mt-1 list-disc pl-5 ${farbe}`}>
           {punkte.map((k, i) => (
-            <li key={i}>{mitKomma(k.text)}</li>
+            <li key={i}>{ersetzeIsoDatenDe(mitKomma(k.text))}</li>
           ))}
         </ul>
       )}
@@ -260,7 +260,7 @@ export function VariantenClient({
         setze({ begruendung: "" });
         setMsg({
           type: "ok",
-          text: `Änderung (${activeRange.ab} bis ${activeRange.bis}) zur Variante hinzugefügt.`,
+          text: `Änderung (${formatiereZeitraumDe(activeRange.ab, activeRange.bis)}) zur Variante hinzugefügt.`,
         });
       },
     );
@@ -478,7 +478,9 @@ export function VariantenClient({
                       <td className="px-2.5 py-2 font-mono">
                         {d.alt_person_kuerzel ?? "unbesetzt"} → <strong>{d.neu_person_kuerzel ?? "unbesetzt"}</strong>
                       </td>
-                      <td className="px-2.5 py-2 font-mono text-slate-600">{d.gilt_ab}–{d.gilt_bis}</td>
+                      <td className="px-2.5 py-2 font-mono text-slate-600">
+                        {formatiereZeitraumDe(d.gilt_ab, d.gilt_bis)}
+                      </td>
                       <td className="px-2.5 py-2 text-right font-mono">
                         {formatHours(d.deputat_stunden_ch)} Std.
                       </td>
@@ -539,9 +541,16 @@ export function VariantenClient({
                     wert={umbesetzung.zeitraum}
                     onWert={(zeitraum) => setze({ zeitraum })}
                     optionen={[
-                      ["zuteilung", `Gesamte Zuteilung (${selectedLg?.aktuell_gilt_ab}–${selectedLg?.aktuell_gilt_bis})`],
-                      ...(hj1Range ? [["hj1", `Nur 1. HJ (${hj1Range.ab}–${hj1Range.bis})`] as const] : []),
-                      ...(hj2Range ? [["hj2", `Nur 2. HJ / Wechsel ab ${hj2Range.ab}`] as const] : []),
+                      [
+                        "zuteilung",
+                        `Gesamte Zuteilung (${formatiereZeitraumDe(selectedLg?.aktuell_gilt_ab, selectedLg?.aktuell_gilt_bis)})`,
+                      ],
+                      ...(hj1Range
+                        ? [["hj1", `Nur 1. HJ (${formatiereZeitraumDe(hj1Range.ab, hj1Range.bis)})`] as const]
+                        : []),
+                      ...(hj2Range
+                        ? [["hj2", `Nur 2. HJ / Wechsel ab ${formatiereDatumDe(hj2Range.ab)}`] as const]
+                        : []),
                     ]}
                     className="rounded border border-slate-300 bg-white px-2 py-1.5"
                   />
@@ -556,7 +565,7 @@ export function VariantenClient({
                     className="flex-1 min-w-52 rounded border border-slate-300 px-2.5 py-1.5"
                   />
                   <span className="font-mono text-[11px] text-slate-500">
-                    Zeitraum: {activeRange.ab} bis {activeRange.bis}
+                    Zeitraum: {formatiereZeitraumDe(activeRange.ab, activeRange.bis)}
                   </span>
                   <button
                     type="submit"

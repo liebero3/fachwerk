@@ -260,7 +260,7 @@ export function Auswahl<T extends string>({
       aria-label={label}
       value={wert}
       onChange={(e) => onWert(e.target.value as T)}
-      className={className}
+      className={`min-w-0 max-w-full ${className}`}
     >
       {leer && <option value="">{leer}</option>}
       {optionen.map(([kennung, text]) => (
@@ -278,7 +278,7 @@ export function Umschalter<T extends string>({
   wert,
   onWert,
   tabs,
-  className = "inline-flex rounded border border-slate-300 bg-slate-50 p-0.5 text-xs",
+  className = "inline-flex max-w-full flex-wrap rounded border border-slate-300 bg-slate-50 p-0.5 text-xs",
   knopf = "px-2.5 py-1",
   aktiv = "bg-slate-900 text-white",
   sonst = "text-slate-700 hover:bg-white",
@@ -328,7 +328,7 @@ export function Fachleiste({
   const { ws, fachId, setFachId } = useUv();
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3.5">
-      <div className="flex flex-wrap items-center gap-2 text-xs">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs">
         <label htmlFor={id} className="font-semibold text-slate-700">
           Fach:
         </label>

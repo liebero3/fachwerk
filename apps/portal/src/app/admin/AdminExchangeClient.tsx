@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Meldung, sendeJson, useAktion } from "../portal-bausteine";
+import { formatiereDatumDe, Meldung, sendeJson, useAktion } from "../portal-bausteine";
 
 interface FingerabdruckPaar {
   sign: string;
@@ -127,7 +127,7 @@ export function AdminExchangeClient({
       <div className="rounded-lg border border-slate-200 bg-white p-4 flex flex-wrap justify-between gap-2">
         <div>
           Kern-Schlüssel: <strong>{hatKernKeys ? "Hinterlegt" : "Fehlen"}</strong> · Stand:{" "}
-          <strong className="font-mono">{stand ?? "–"}</strong>
+          <strong className="font-mono">{formatiereDatumDe(stand)}</strong>
         </div>
         <div className="font-mono">
           Hin #{letzteHinNr} · Rück #{letzteRueckNr}
@@ -142,13 +142,16 @@ export function AdminExchangeClient({
       <Meldung msg={msg} />
 
       <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2">
-        <label className="block font-semibold text-slate-900">Sync-Token (Bearer)</label>
+        <label htmlFor="portal-sync-token" className="block font-semibold text-slate-900">
+          Sync-Token (Bearer)
+        </label>
         <input
+          id="portal-sync-token"
           type="password"
           value={syncToken}
           onChange={(e) => setSyncToken(e.target.value)}
           placeholder="FACHWERK_PORTAL_SYNC_TOKEN eingeben"
-          className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+          className="w-full min-w-0 rounded border border-slate-300 px-2.5 py-1.5 font-mono"
         />
       </div>
 
@@ -167,19 +170,20 @@ export function AdminExchangeClient({
         </div>
         <textarea
           readOnly
+          aria-label="Öffentliche Schlüssel dieses Portals im JSON-Format"
           rows={8}
           value={portalKeysJson}
-          className="w-full rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[11px]"
+          className="w-full min-w-0 rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[11px]"
         />
       </div>
 
       <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2">
         <h2 className="text-sm font-semibold text-slate-900">Öffentliche Schlüssel des Kerns hinterlegen</h2>
         {kernFingerabdruecke ? (
-          <div className="rounded border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-1 text-[11px] text-emerald-950">
+          <div className="break-words rounded border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-1 text-[11px] text-emerald-950">
             <div className="font-semibold">
               Gepinnte Kern-Schlüssel aktiv (ein Überschreiben über die API ist gesperrt; Schlüsselrotation erfolgt
-              ausschließlich über <code>FACHWERK_PORTAL_KERN_*_PUB_JWK</code> + Neustart):
+              ausschließlich über <code className="break-all">FACHWERK_PORTAL_KERN_*_PUB_JWK</code> + Neustart):
             </div>
             <div className="font-mono">
               Signatur: <strong>{kernFingerabdruecke.sign_kurz}</strong> · Verschlüsselung:{" "}
@@ -189,11 +193,12 @@ export function AdminExchangeClient({
         ) : (
           <>
             <textarea
+              aria-label="Öffentliche Schlüssel des Kerns im JSON-Format"
               rows={6}
               value={kernKeysText}
               onChange={(e) => setKernKeysText(e.target.value)}
               placeholder='{"sign_pub_jwk": {...}, "enc_pub_jwk": {...}}'
-              className="w-full rounded border border-slate-300 p-2 font-mono text-[11px]"
+              className="w-full min-w-0 rounded border border-slate-300 p-2 font-mono text-[11px]"
             />
             <button
               type="button"
@@ -208,7 +213,12 @@ export function AdminExchangeClient({
       </div>
 
       <div className="rounded-lg border border-slate-200 bg-white p-4 flex flex-wrap items-center gap-3">
-        <label className="cursor-pointer rounded bg-blue-800 px-3.5 py-2 font-semibold text-white hover:bg-blue-900">
+        <label
+          aria-disabled={busy || !hatKernKeys}
+          className={`rounded bg-blue-800 px-3.5 py-2 font-semibold text-white focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-blue-800 ${
+            busy || !hatKernKeys ? "cursor-not-allowed opacity-50" : "cursor-pointer hover:bg-blue-900"
+          }`}
+        >
           Hin-Paket (.json) einspielen…
           <input
             type="file"

@@ -54,3 +54,66 @@ export const FACHSTATUS: Record<string, string> = {
 
 /** Heutiger Tag in deutscher Zeit als „JJJJ-MM-TT“, auf Server und Browser gleich. */
 export const heuteDe = () => lokalesDatumDe();
+
+const ISO_DATUM_AM_ANFANG = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/;
+const ISO_ZEIT_NACH_DATUM = /^\d{4}-\d{2}-\d{2}[T\s](\d{2}:\d{2})(?::(\d{2}))?/;
+const ISO_DATUM_IM_TEXT = /(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])/g;
+
+function istKalenderdatum(jahr: number, monat: number, tag: number): boolean {
+  if (monat < 1 || monat > 12 || tag < 1 || tag > 31) return false;
+  const d = new Date(Date.UTC(jahr, monat - 1, tag));
+  return d.getUTCFullYear() === jahr && d.getUTCMonth() === monat - 1 && d.getUTCDate() === tag;
+}
+
+/**
+ * Formatiert ein ISO-Datum („2026-08-01“) oder einen ISO-Zeitstempel („2026-12-17T14:30:00Z“)
+ * einheitlich deutsch als „TT.MM.JJJJ“. Leere Werte liefern „–“, unlesbare Texte bleiben unverändert.
+ */
+export function formatiereDatumDe(iso: string | null | undefined): string {
+  if (iso == null) return "–";
+  const text = iso.trim();
+  if (!text) return "–";
+  const treffer = ISO_DATUM_AM_ANFANG.exec(text);
+  if (!treffer) return iso;
+  const [, jahrStr, monatStr, tagStr] = treffer;
+  if (!istKalenderdatum(Number(jahrStr), Number(monatStr), Number(tagStr))) return iso;
+  return `${tagStr}.${monatStr}.${jahrStr}`;
+}
+
+/**
+ * Formatiert einen Zeitraum aus zwei ISO-Daten deutsch, z. B. „01.08.2026 – 31.01.2027“.
+ * Fehlt ein Ende, wird „ab TT.MM.JJJJ“ bzw. „bis TT.MM.JJJJ“ ausgegeben; ohne beide Daten „–“.
+ */
+export function formatiereZeitraumDe(
+  von: string | null | undefined,
+  bis: string | null | undefined,
+): string {
+  const start = von?.trim() ? formatiereDatumDe(von) : null;
+  const ende = bis?.trim() ? formatiereDatumDe(bis) : null;
+  if (start && ende) return `${start} – ${ende}`;
+  if (start) return `ab ${start}`;
+  if (ende) return `bis ${ende}`;
+  return "–";
+}
+
+/**
+ * Formatiert einen ISO-Zeitstempel mit Datum und Uhrzeit deutsch („17.12.2026, 14:30“).
+ * Ohne Uhrzeitanteil entspricht das Ergebnis `formatiereDatumDe`.
+ */
+export function formatiereZeitpunktDe(iso: string | null | undefined, mitSekunden = false): string {
+  const datum = formatiereDatumDe(iso);
+  if (!iso || datum === "–" || datum === iso) return datum;
+  const zeit = ISO_ZEIT_NACH_DATUM.exec(iso.trim());
+  if (!zeit) return datum;
+  const uhr = mitSekunden && zeit[2] ? `${zeit[1]}:${zeit[2]}` : zeit[1];
+  return `${datum}, ${uhr}`;
+}
+
+/** Ersetzt alle gültigen ISO-Daten („JJJJ-MM-TT“) in einem Hinweistext durch „TT.MM.JJJJ“. */
+export function ersetzeIsoDatenDe(text: string): string {
+  return text.replace(ISO_DATUM_IM_TEXT, (treffer, jahrStr: string, monatStr: string, tagStr: string) =>
+    istKalenderdatum(Number(jahrStr), Number(monatStr), Number(tagStr))
+      ? `${tagStr}.${monatStr}.${jahrStr}`
+      : treffer,
+  );
+}

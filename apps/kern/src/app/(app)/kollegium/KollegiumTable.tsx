@@ -7,7 +7,7 @@ import type { KollegiumZeile } from "@fachwerk/fach";
 import { PersonenSchublade } from "@/components/PersonenSchublade";
 import { Tabelle } from "@/components/ui";
 import { FARBE, FilterChips, ZeilenKnopf } from "@/components/ui-formular";
-import { kopfrechnungText, mitKomma, nameVorname } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, formatiereDatumDe, kopfrechnungText, mitKomma, nameVorname } from "@/lib/anzeige";
 
 type Filter = "alle" | "lehrkraefte" | "saldo" | "abgang" | "wechsel" | "platzhalter";
 
@@ -169,13 +169,13 @@ export function KollegiumTable({
                 <td className="px-3 py-2 text-xs text-slate-600 space-y-0.5">
                   {z.wechsel_im_halbjahr && z.wechsel_hinweis && (
                     <div className="inline-block rounded bg-blue-100 px-1.5 py-0.5 text-[11px] font-medium text-blue-900">
-                      {mitKomma(z.wechsel_hinweis)}
+                      {ersetzeIsoDatenDe(mitKomma(z.wechsel_hinweis))}
                     </div>
                   )}
-                  {z.befristet_bis && <div>befristet bis {z.befristet_bis}</div>}
+                  {z.befristet_bis && <div>befristet bis {formatiereDatumDe(z.befristet_bis)}</div>}
                   {zeigtAbgang && (
                     <div>
-                      Abgang {z.abgang_voraussichtlich} ({z.abgang_sicherheit})
+                      Abgang {formatiereDatumDe(z.abgang_voraussichtlich)} ({z.abgang_sicherheit})
                     </div>
                   )}
                   {!z.wechsel_im_halbjahr && !z.befristet_bis && !zeigtAbgang && <span>–</span>}

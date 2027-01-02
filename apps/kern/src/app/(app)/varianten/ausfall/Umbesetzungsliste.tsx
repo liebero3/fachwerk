@@ -1,8 +1,8 @@
 import { formatHours } from "@fachwerk/schema/client";
 import type { AusfallErgebnis, AusfallFolgen } from "@fachwerk/fach";
-import { heuteDe } from "../../../../lib/anzeige";
+import { formatiereDatumDe, heuteDe } from "../../../../lib/anzeige";
 
-export const datum = (iso: string) => iso.split("-").reverse().join(".");
+export const datum = (iso: string) => formatiereDatumDe(iso);
 
 /** Kursbezeichnung ergänzen, wo die Klasse allein nicht eindeutig ist (z. B. klassenübergreifende Gruppen). */
 const lerngruppe = (l: { klasse: string; bezeichnung: string }) =>

@@ -323,42 +323,44 @@ export function Schritt2Vorbelegung() {
             Bei Bedarf können hier optionale Stunden-Zielkorridore je Person und Fach hinterlegt werden.
           </p>
           {fachRahmenGefiltert.length > 0 && (
-            <Tabelle
-              zelle="px-2.5 py-1.5"
-              className="min-w-full divide-y divide-slate-200 text-left"
-              kopf={[
-                "Person",
-                "Stufe",
-                ...rechts("Soll", "Toleranz ±"),
-                ...(kannSchreiben ? rechts("Aktion") : []),
-              ]}
-            >
-              {fachRahmenGefiltert.map((z) => (
-                <tr key={`${z.person_id}-${z.stufe}`}>
-                  <td className="px-2.5 py-1.5 font-medium">
-                    <span className="font-mono font-semibold">{z.person_kuerzel}</span> {z.person_name}
-                  </td>
-                  <td className="px-2.5 py-1.5">{z.stufe}</td>
-                  <td className="px-2.5 py-1.5 text-right font-mono">{formatHours(z.stunden_soll_ch)} Std.</td>
-                  <td className="px-2.5 py-1.5 text-right font-mono">±{formatHours(z.toleranz_ch)} Std.</td>
-                  {kannSchreiben && (
-                    <td className="px-2.5 py-1.5 text-right">
-                      <Knopf
-                        disabled={busy}
-                        onClick={() => void handleRemoveFachrahmen(z.person_id, z.stufe)}
-                        className="text-red-700 hover:underline disabled:opacity-40"
-                      >
-                        Entfernen
-                      </Knopf>
+            <div className="overflow-x-auto max-w-full">
+              <Tabelle
+                zelle="px-2.5 py-1.5"
+                className="min-w-full divide-y divide-slate-200 text-left"
+                kopf={[
+                  "Person",
+                  "Stufe",
+                  ...rechts("Soll", "Toleranz ±"),
+                  ...(kannSchreiben ? rechts("Aktion") : []),
+                ]}
+              >
+                {fachRahmenGefiltert.map((z) => (
+                  <tr key={`${z.person_id}-${z.stufe}`}>
+                    <td className="px-2.5 py-1.5 font-medium">
+                      <span className="font-mono font-semibold">{z.person_kuerzel}</span> {z.person_name}
                     </td>
-                  )}
-                </tr>
-              ))}
-            </Tabelle>
+                    <td className="px-2.5 py-1.5">{z.stufe}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">{formatHours(z.stunden_soll_ch)} Std.</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">±{formatHours(z.toleranz_ch)} Std.</td>
+                    {kannSchreiben && (
+                      <td className="px-2.5 py-1.5 text-right">
+                        <Knopf
+                          disabled={busy}
+                          onClick={() => void handleRemoveFachrahmen(z.person_id, z.stufe)}
+                          className="text-red-700 hover:underline disabled:opacity-40"
+                        >
+                          Entfernen
+                        </Knopf>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </Tabelle>
+            </div>
           )}
           {kannSchreiben && (
             <form onSubmit={handleSaveFachrahmen} className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3">
-              <div>
+              <div className="min-w-0 max-w-full">
                 <label className="block text-slate-600">Lehrkraft</label>
                 <Auswahl
                   wert={fr.personId}

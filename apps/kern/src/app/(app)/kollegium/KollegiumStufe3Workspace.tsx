@@ -7,7 +7,7 @@ import type { KollegiumStufe3Daten, KollegiumZeile } from "@fachwerk/fach";
 import { PersonenSchublade } from "@/components/PersonenSchublade";
 import { Tabelle } from "@/components/ui";
 import { FilterChips, Knopf, LeerZeile, Marke, Reiter, ZeilenKnopf, dringlichkeitFarbe } from "@/components/ui-formular";
-import { mitKomma, nameVorname } from "@/lib/anzeige";
+import { ersetzeIsoDatenDe, formatiereDatumDe, mitKomma, nameVorname } from "@/lib/anzeige";
 import { KollegiumTable } from "./KollegiumTable";
 
 type KollegiumTab = "liste" | "belastung" | "gespraeche";
@@ -238,7 +238,7 @@ export function KollegiumStufe3Workspace({
                           {av.kuerzel} – {nameVorname(av)}
                         </Knopf>
                         <span className="ml-2 text-slate-600">
-                          {av.grund} zum <strong>{av.datum}</strong> ({av.sicherheit})
+                          {av.grund} zum <strong>{formatiereDatumDe(av.datum)}</strong> ({av.sicherheit})
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
@@ -317,9 +317,9 @@ export function KollegiumStufe3Workspace({
                       </Marke>
                       <ZeilenKnopf className="text-left font-bold text-slate-900 hover:underline">{g.titel}</ZeilenKnopf>
                       <span className="ml-2 text-slate-600">({g.name})</span>
-                      <div className="mt-0.5 text-slate-500">{g.detail}</div>
+                      <div className="mt-0.5 text-slate-500">{ersetzeIsoDatenDe(g.detail)}</div>
                     </div>
-                    {g.datum && <span className="font-mono text-slate-500">{g.datum}</span>}
+                    {g.datum && <span className="font-mono text-slate-500">{formatiereDatumDe(g.datum)}</span>}
                   </li>
                 ))}
               </ul>

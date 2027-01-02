@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { lerngruppeMitJahrgang, mitKomma } from "./anzeige";
+import {
+  ersetzeIsoDatenDe,
+  formatiereDatumDe,
+  formatiereZeitpunktDe,
+  formatiereZeitraumDe,
+  lerngruppeMitJahrgang,
+  mitKomma,
+} from "./anzeige";
 
 describe("mitKomma", () => {
   it.each([
@@ -27,4 +34,50 @@ describe("lerngruppeMitJahrgang", () => {
     ["7", "07a", "07a"],
     ["9", "WP Informatik", "9 WP Informatik"],
   ])("%s und %s", (jahrgang, bezeichnung, text) => expect(lerngruppeMitJahrgang(jahrgang, bezeichnung)).toBe(text));
+});
+
+describe("formatiereDatumDe", () => {
+  it.each([
+    ["2026-08-01", "01.08.2026"],
+    ["2027-01-31", "31.01.2027"],
+    ["2026-12-17T14:30:05.000Z", "17.12.2026"],
+    ["2026-12-17 08:15:00", "17.12.2026"],
+    [" 2028-02-29 ", "29.02.2028"],
+    ["", "–"],
+    ["   ", "–"],
+    [null, "–"],
+    [undefined, "–"],
+    ["unbefristet", "unbefristet"],
+    ["2026/27", "2026/27"],
+    ["2026-02-30", "2026-02-30"],
+    ["2026-13-01", "2026-13-01"],
+  ])("%s -> %s", (eingabe, erwartet) => expect(formatiereDatumDe(eingabe)).toBe(erwartet));
+});
+
+describe("formatiereZeitraumDe", () => {
+  it.each([
+    ["2026-08-01", "2027-01-31", "01.08.2026 – 31.01.2027"],
+    ["2026-08-01T00:00:00Z", "2027-07-31T23:59:59Z", "01.08.2026 – 31.07.2027"],
+    ["2026-08-01", null, "ab 01.08.2026"],
+    [null, "2027-01-31", "bis 31.01.2027"],
+    [null, undefined, "–"],
+    ["", " ", "–"],
+  ])("%s bis %s -> %s", (von, bis, erwartet) => expect(formatiereZeitraumDe(von, bis)).toBe(erwartet));
+});
+
+describe("formatiereZeitpunktDe", () => {
+  it("formatiert Datum mit Uhrzeit optional inkl. Sekunden", () => {
+    expect(formatiereZeitpunktDe("2026-12-17T14:30:05Z")).toBe("17.12.2026, 14:30");
+    expect(formatiereZeitpunktDe("2026-12-17T14:30:05Z", true)).toBe("17.12.2026, 14:30:05");
+    expect(formatiereZeitpunktDe("2026-12-17")).toBe("17.12.2026");
+    expect(formatiereZeitpunktDe(null)).toBe("–");
+  });
+});
+
+describe("ersetzeIsoDatenDe", () => {
+  it("wandelt gültige ISO-Daten in Texten um und lässt ungültige sowie Schuljahre unberührt", () => {
+    expect(ersetzeIsoDatenDe("Vertragsende am 2027-07-31 (2026/27-2)")).toBe("Vertragsende am 31.07.2027 (2026/27-2)");
+    expect(ersetzeIsoDatenDe("Wechsel 2026-08-01 bis 2027-01-31")).toBe("Wechsel 01.08.2026 bis 31.01.2027");
+    expect(ersetzeIsoDatenDe("Ungültig: 2026-02-30")).toBe("Ungültig: 2026-02-30");
+  });
 });
