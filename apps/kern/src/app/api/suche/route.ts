@@ -1,28 +1,15 @@
-import { NextResponse } from "next/server";
-import { ladePlanAbzugAusDb } from "@fachwerk/fach";
-import { getKernConnection } from "@/lib/db";
+import { ermittleJahrespaar, holeJahrespaarLerngruppen, ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { leseRoute } from "@/lib/api-route";
 import { loesePlanKontext } from "@/lib/plan-context";
-import { requireSchulleitungApi } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: Request) {
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
+export const GET = leseRoute({}, ({ conn, query }) => {
+  const q = (query.get("q") ?? "").trim().toLowerCase();
+  if (q.length < 1 || q.length > 80) return { treffer: [] };
 
-  const url = new URL(req.url);
-  const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
-  if (q.length < 1 || q.length > 80) {
-    return NextResponse.json({ ok: true, treffer: [] });
-  }
-
-  const { db } = getKernConnection();
-  const abzug = ladePlanAbzugAusDb(db);
-  const ctx = loesePlanKontext(
-    abzug,
-    url.searchParams.get("plan") ?? undefined,
-    url.searchParams.get("variante") ?? undefined,
-  );
+  const abzug = ladePlanAbzugAusDb(conn.db);
+  const ctx = loesePlanKontext(abzug, query.get("plan") ?? undefined, query.get("variante") ?? undefined);
   const qs = new URLSearchParams();
   if (ctx.planId) qs.set("plan", ctx.planId);
   if (ctx.varianteId) qs.set("variante", ctx.varianteId);
@@ -93,11 +80,9 @@ export async function GET(req: Request) {
   }
 
   if (ctx.plan && treffer.length < 22) {
-    for (const lg of abzug.lerngruppen) {
-      const imPaar =
-        lg.plan_id === ctx.plan.plan_id ||
-        (ctx.plan.partner_plan_id !== null && lg.plan_id === ctx.plan.partner_plan_id);
-      if (!imPaar) continue;
+    const paar = ermittleJahrespaar(abzug, ctx.plan.plan_id);
+    const lgs = paar ? holeJahrespaarLerngruppen(abzug, paar) : [];
+    for (const lg of lgs) {
       const aufg = aufgById.get(lg.aufgabe_id);
       const full = `${lg.bezeichnung} ${lg.jahrgang} ${lg.kursart} ${aufg?.bezeichnung ?? ""}`.toLowerCase();
       if (!full.includes(q)) continue;
@@ -114,5 +99,5 @@ export async function GET(req: Request) {
     }
   }
 
-  return NextResponse.json({ ok: true, treffer: treffer.slice(0, 18) });
-}
+  return { treffer: treffer.slice(0, 18) };
+});

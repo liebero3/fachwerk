@@ -3,6 +3,11 @@ import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3"
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  entferneIntegritaetsTrigger,
+  protokolliereRegelverstoesse,
+  setzeIntegritaetsTrigger,
+} from "./integritaet.ts";
 import * as schema from "./schema.ts";
 
 export type FachwerkDb = BetterSQLite3Database<typeof schema>;
@@ -533,9 +538,7 @@ CREATE TABLE IF NOT EXISTS "two_factor" (
 DROP VIEW IF EXISTS "v_einsatz_unterricht";
 `;
 
-const VIEW_V2_SQL = `
-DROP VIEW IF EXISTS "v_einsatz_unterricht";
-CREATE VIEW "v_einsatz_unterricht" AS
+const VIEW_V2_CREATE_SQL = `CREATE VIEW "v_einsatz_unterricht" AS
 WITH plan_lgs AS (
   SELECT
     p.plan_id AS ziel_plan_id,
@@ -544,9 +547,13 @@ WITH plan_lgs AS (
     l.lerngruppe_id,
     l.aufgabe_id
   FROM planstand p
+  LEFT JOIN planstand p_partner
+    ON p.partner_plan_id IS NOT NULL
+   AND p_partner.plan_id = p.partner_plan_id
+   AND p_partner.art <> 'Variante'
   JOIN lerngruppe l
     ON l.plan_id = p.plan_id
-    OR (p.partner_plan_id IS NOT NULL AND l.plan_id = p.partner_plan_id)
+    OR (p.art = 'Planung' AND p_partner.art = 'Planung' AND l.plan_id = p_partner.plan_id)
   WHERE p.art <> 'Variante'
     AND (
       (p.halbjahr LIKE '%-1' AND l.gilt_in IN ('beide', 'nur 1. HJ'))
@@ -582,10 +589,11 @@ stichtag_meta AS (
   SELECT
     ziel_plan_id,
     lerngruppe_id,
+    doppelbesetzung,
     MAX(aktiv_ab_beginn) AS hat_beginn,
     MIN(gilt_ab) AS fruehestes_ab
   FROM kandidaten
-  GROUP BY ziel_plan_id, lerngruppe_id
+  GROUP BY ziel_plan_id, lerngruppe_id, doppelbesetzung
 ),
 wirksame_zeitscheibe AS (
   SELECT k.*
@@ -593,13 +601,14 @@ wirksame_zeitscheibe AS (
   JOIN stichtag_meta sm
     ON sm.ziel_plan_id = k.ziel_plan_id
    AND sm.lerngruppe_id = k.lerngruppe_id
+   AND sm.doppelbesetzung = k.doppelbesetzung
   WHERE (sm.hat_beginn = 1 AND k.aktiv_ab_beginn = 1)
      OR (sm.hat_beginn = 0 AND k.gilt_ab = sm.fruehestes_ab)
 ),
 max_prio AS (
-  SELECT ziel_plan_id, lerngruppe_id, MAX(prio) AS best_prio
+  SELECT ziel_plan_id, lerngruppe_id, doppelbesetzung, MAX(prio) AS best_prio
   FROM wirksame_zeitscheibe
-  GROUP BY ziel_plan_id, lerngruppe_id
+  GROUP BY ziel_plan_id, lerngruppe_id, doppelbesetzung
 )
 SELECT
   r.person_id,
@@ -611,8 +620,13 @@ FROM wirksame_zeitscheibe r
 JOIN max_prio m
   ON m.ziel_plan_id = r.ziel_plan_id
  AND m.lerngruppe_id = r.lerngruppe_id
+ AND m.doppelbesetzung = r.doppelbesetzung
  AND m.best_prio = r.prio
-GROUP BY r.person_id, r.aufgabe_id, r.ziel_plan_id;
+GROUP BY r.person_id, r.aufgabe_id, r.ziel_plan_id`;
+
+const VIEW_V2_SQL = `
+DROP VIEW IF EXISTS "v_einsatz_unterricht";
+${VIEW_V2_CREATE_SQL};
 `;
 
 export interface SchemaMigration {
@@ -869,23 +883,192 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 7,
+    name: "007_indizes_und_integritaetsregeln",
+    run: (sqlite) => {
+      // Beide Spalten werden beim Löschen jeder einzelnen Lerngruppe durchsucht (Fremdschlüsselprüfung und
+      // Umhängen beim Übergang Planung -> gültig). Ohne Index wächst der Aufwand quadratisch mit dem Bestand.
+      sqlite.exec(`
+        CREATE INDEX IF NOT EXISTS "ix_lerngruppe_vorgaenger" ON "lerngruppe" ("vorgaenger_id");
+        CREATE INDEX IF NOT EXISTS "ix_wunsch_lerngruppe" ON "wunsch" ("lerngruppe_id");
+      `);
+      // Bestandsprüfung und Prüf-Trigger laufen zentral am Ende von runMigrations, nachdem alle anstehenden
+      // Migrationen (einschließlich späterer v8+-Datenmigrationen) abgeschlossen sind.
+    },
+  },
+  {
+    version: 8,
+    name: "008_datenstruktur_haertung_v8",
+    run: (sqlite) => {
+      const zeitpunkt = new Date().toISOString();
+      const protokolliereDuplikat = sqlite.prepare(
+        `INSERT INTO "aenderungsprotokoll"
+           ("log_id", "zeitpunkt", "benutzer_kennung", "tabelle", "datensatz_id", "aktion", "alt_wert_json", "neu_wert_json")
+         VALUES (?, ?, 'System', 'person_extern', 'Migration 008', 'bestandspruefung_duplikat', NULL, ?)`,
+      );
+      const loescheExternRow = sqlite.prepare(`DELETE FROM "person_extern" WHERE rowid = ?`);
+      let dupLaufNr = 0;
+
+      // 1a. Doppelte SVWS-Zuordnungen (quelle = 'SVWS', nicht-leere extern_id) deterministisch bereinigen:
+      // älteste Zuordnung (kleinste rowid, bei Gleichstand person_id) behalten; Person selbst bleibt erhalten.
+      const svwsDoppelte = sqlite
+        .prepare(
+          `SELECT "extern_id"
+           FROM "person_extern"
+           WHERE "quelle" = 'SVWS' AND "extern_id" IS NOT NULL AND "extern_id" <> ''
+           GROUP BY "extern_id"
+           HAVING COUNT(*) > 1
+           ORDER BY "extern_id"`,
+        )
+        .all() as Array<{ extern_id: string }>;
+
+      const selSvwsGruppe = sqlite.prepare(
+        `SELECT rowid AS "rid", "person_id"
+         FROM "person_extern"
+         WHERE "quelle" = 'SVWS' AND "extern_id" = ?
+         ORDER BY rowid ASC, "person_id" ASC`,
+      );
+
+      for (const grp of svwsDoppelte) {
+        const zeilen = selSvwsGruppe.all(grp.extern_id) as Array<{ rid: number; person_id: string }>;
+        if (zeilen.length < 2) continue;
+        const [behalten, ...entfernen] = zeilen;
+        for (const z of entfernen) {
+          loescheExternRow.run(z.rid);
+        }
+        dupLaufNr += 1;
+        protokolliereDuplikat.run(
+          `LOG_Migration_008_DUP_${String(dupLaufNr).padStart(2, "0")}`,
+          zeitpunkt,
+          JSON.stringify({
+            quelle: "SVWS",
+            extern_id: grp.extern_id,
+            behalten_person_id: behalten!.person_id,
+            entfernte_person_ids: entfernen.map((e) => e.person_id),
+          }),
+        );
+      }
+
+      // 1b. Doppelte OIDC-Zuordnungen (quelle = 'OIDC', Paar (extern_id = provider_id, oidc_sub)) deterministisch bereinigen.
+      // Im Protokoll erscheint niemals das rohe oidc_sub, sondern ausschließlich ein gekürzter SHA-256-Hash.
+      const oidcDoppelte = sqlite
+        .prepare(
+          `SELECT "extern_id", "oidc_sub"
+           FROM "person_extern"
+           WHERE "quelle" = 'OIDC'
+             AND "extern_id" IS NOT NULL AND "extern_id" <> ''
+             AND "oidc_sub" IS NOT NULL AND "oidc_sub" <> ''
+           GROUP BY "extern_id", "oidc_sub"
+           HAVING COUNT(*) > 1
+           ORDER BY "extern_id", "oidc_sub"`,
+        )
+        .all() as Array<{ extern_id: string; oidc_sub: string }>;
+
+      const selOidcGruppe = sqlite.prepare(
+        `SELECT rowid AS "rid", "person_id"
+         FROM "person_extern"
+         WHERE "quelle" = 'OIDC' AND "extern_id" = ? AND "oidc_sub" = ?
+         ORDER BY rowid ASC, "person_id" ASC`,
+      );
+
+      for (const grp of oidcDoppelte) {
+        const zeilen = selOidcGruppe.all(grp.extern_id, grp.oidc_sub) as Array<{ rid: number; person_id: string }>;
+        if (zeilen.length < 2) continue;
+        const [behalten, ...entfernen] = zeilen;
+        for (const z of entfernen) {
+          loescheExternRow.run(z.rid);
+        }
+        dupLaufNr += 1;
+        const subHash = crypto.createHash("sha256").update(grp.oidc_sub).digest("hex").slice(0, 16);
+        protokolliereDuplikat.run(
+          `LOG_Migration_008_DUP_${String(dupLaufNr).padStart(2, "0")}`,
+          zeitpunkt,
+          JSON.stringify({
+            quelle: "OIDC",
+            provider_id: grp.extern_id,
+            sub_hash: subHash,
+            behalten_person_id: behalten!.person_id,
+            entfernte_person_ids: entfernen.map((e) => e.person_id),
+          }),
+        );
+      }
+
+      // 1c. Partielle Unique-Indizes für externe Kennungen anlegen
+      sqlite.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS "ux_person_extern_svws"
+          ON "person_extern" ("extern_id")
+          WHERE "quelle" = 'SVWS' AND "extern_id" IS NOT NULL AND "extern_id" <> '';
+        CREATE UNIQUE INDEX IF NOT EXISTS "ux_person_extern_oidc"
+          ON "person_extern" ("extern_id", "oidc_sub")
+          WHERE "quelle" = 'OIDC' AND "extern_id" IS NOT NULL AND "extern_id" <> ''
+            AND "oidc_sub" IS NOT NULL AND "oidc_sub" <> '';
+      `);
+
+      // 2. Vereinheitlichung des Anrechnungstopfs ('zweckgebundene Zuweisung' -> 'zweckgebunden');
+      // die Prüf-Trigger werden zentral am Ende von runMigrations neu angelegt.
+      sqlite.exec(`
+        UPDATE "bedarf"
+        SET "anrechnung_aus" = 'zweckgebunden'
+        WHERE "anrechnung_aus" = 'zweckgebundene Zuweisung';
+        UPDATE "einsatz"
+        SET "anrechnung_aus" = 'zweckgebunden'
+        WHERE "anrechnung_aus" = 'zweckgebundene Zuweisung';
+      `);
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1]!.version;
+
+export interface RunMigrationsOptions {
+  /** Optionale Migrationsliste (Standard: SCHEMA_MIGRATIONS; z. B. für Simulationstests). */
+  migrations?: readonly SchemaMigration[];
+  /** Optionales Drizzle-Schema für Bestandsprüfung und Prüf-Trigger (Standard: aktuelles Schema). */
+  schema?: Record<string, unknown>;
+}
 
 export function getSchemaVersion(sqlite: Database.Database): number {
   return Number(sqlite.pragma("user_version", { simple: true }) ?? 0);
 }
 
+/**
+ * Hält Views idempotent auf aktuellem Stand: Views sind datenfrei und werden deshalb
+ * ohne Schema-Versionskonflikt erneuert, sobald ihre Definition in sqlite_master abweicht.
+ */
+function ensureCurrentViews(sqlite: Database.Database): void {
+  if (sqlite.readonly || Number(sqlite.pragma("query_only", { simple: true }) ?? 0) !== 0) {
+    return;
+  }
+  const existing = sqlite
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'v_einsatz_unterricht'`)
+    .get() as { sql: string | null } | undefined;
+  if ((existing?.sql ?? "").trim() === VIEW_V2_CREATE_SQL.trim()) {
+    return;
+  }
+  withImmediateTransaction(sqlite, () => {
+    sqlite.exec(VIEW_V2_SQL);
+  });
+}
+
 /** Führt ausstehende, versionierte SQL-Migrationen atomar & race-frei (BEGIN IMMEDIATE) aus. */
-export function runMigrations(sqlite: Database.Database): number {
+export function runMigrations(sqlite: Database.Database, options?: RunMigrationsOptions): number {
+  const migrations = options?.migrations ?? SCHEMA_MIGRATIONS;
+  const targetSchema = options?.schema;
+  if (migrations.length === 0) {
+    return getSchemaVersion(sqlite);
+  }
+  const targetVersion = migrations[migrations.length - 1]!.version;
   let current = getSchemaVersion(sqlite);
-  if (current > CURRENT_SCHEMA_VERSION) {
+  if (current > targetVersion) {
     throw new Error(
-      `Datenbank-Schemaversion (${current}) ist neuer als diese Programmversion (${CURRENT_SCHEMA_VERSION}).`,
+      `Datenbank-Schemaversion (${current}) ist neuer als diese Programmversion (${targetVersion}).`,
     );
   }
-  if (current === CURRENT_SCHEMA_VERSION) {
+  if (current === targetVersion) {
+    if (!options?.migrations || current >= 2) {
+      ensureCurrentViews(sqlite);
+    }
     return current;
   }
   withImmediateTransaction(sqlite, () => {
@@ -896,19 +1079,33 @@ export function runMigrations(sqlite: Database.Database): number {
         "applied_at" TEXT NOT NULL
       );
     `);
-    let live = getSchemaVersion(sqlite);
-    for (const mig of SCHEMA_MIGRATIONS) {
-      if (mig.version <= live) continue;
-      if (mig.run) {
-        mig.run(sqlite);
-      } else if (mig.sql) {
-        sqlite.exec(mig.sql);
+    const startVersion = getSchemaVersion(sqlite);
+    let live = startVersion;
+    if (startVersion < targetVersion) {
+      // Vorhandene Prüf-Trigger vor den Migrationen entfernen, damit Datenmigrationen (z. B. geänderte
+      // Wertelisten ab v8) nicht an Triggern einer älteren Schema-Version scheitern.
+      entferneIntegritaetsTrigger(sqlite);
+      for (const mig of migrations) {
+        if (mig.version <= live) continue;
+        if (mig.run) {
+          mig.run(sqlite);
+        } else if (mig.sql) {
+          sqlite.exec(mig.sql);
+        }
+        sqlite
+          .prepare(`INSERT OR REPLACE INTO "schema_migrations" ("version", "name", "applied_at") VALUES (?, ?, ?)`)
+          .run(mig.version, mig.name, new Date().toISOString());
+        sqlite.pragma(`user_version = ${mig.version}`);
+        live = mig.version;
       }
-      sqlite
-        .prepare(`INSERT OR REPLACE INTO "schema_migrations" ("version", "name", "applied_at") VALUES (?, ?, ?)`)
-        .run(mig.version, mig.name, new Date().toISOString());
-      sqlite.pragma(`user_version = ${mig.version}`);
-      live = mig.version;
+      if (live >= 7) {
+        // Bestandszeilen bleiben unverändert; beim erstmaligen Anheben einer Bestandsdatenbank auf >= v7
+        // werden verbleibende Abweichungen erst nach Abschluss aller anstehenden Migrationen protokolliert.
+        if (startVersion > 0 && startVersion < 7) {
+          protokolliereRegelverstoesse(sqlite, "Migration 007", targetSchema);
+        }
+        setzeIntegritaetsTrigger(sqlite, targetSchema);
+      }
     }
     const fkErrs = sqlite.pragma("foreign_key_check") as unknown[];
     if (fkErrs.length > 0) {
@@ -916,6 +1113,9 @@ export function runMigrations(sqlite: Database.Database): number {
     }
     current = live;
   });
+  if (!options?.migrations || current >= 2) {
+    ensureCurrentViews(sqlite);
+  }
   return current;
 }
 
@@ -994,14 +1194,19 @@ export function createVerifiedBackup(
       }
 
       if (options?.maxBackups && options.maxBackups > 0) {
-        const all = fs
-          .readdirSync(dir)
-          .filter((f) => f.endsWith(".sqlite") && (!options.prefix || f.startsWith(options.prefix)))
-          .map((f) => {
-            const p = path.join(dir, f);
-            return { p, mtime: fs.statSync(p).mtimeMs };
-          })
-          .sort((a, b) => b.mtime - a.mtime);
+        const all: Array<{ p: string; mtime: number }> = [];
+        for (const f of fs.readdirSync(dir)) {
+          if (!f.endsWith(".sqlite") || (options.prefix && !f.startsWith(options.prefix))) continue;
+          const p = path.join(dir, f);
+          try {
+            const lstat = fs.lstatSync(p);
+            if (!lstat.isFile()) continue;
+            all.push({ p, mtime: lstat.mtimeMs });
+          } catch {
+            // Defekte oder zwischenzeitlich entfernte Einträge dürfen die frische Sicherung nicht abbrechen
+          }
+        }
+        all.sort((a, b) => b.mtime - a.mtime);
         for (const stale of all.slice(options.maxBackups)) {
           if (stale.p !== targetPath) {
             try {

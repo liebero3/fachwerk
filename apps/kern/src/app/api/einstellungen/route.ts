@@ -1,10 +1,7 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
-import { schule_einstellung } from "@fachwerk/schema";
+import { schule_einstellung, type FachwerkConnection } from "@fachwerk/schema";
 import { aktualisiereSchuleEinstellungen } from "@fachwerk/fach";
-import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
-import { requireSchulleitungApi } from "@/lib/session";
+import { leseRoute, schreibRoute } from "@/lib/api-route";
 
 export const dynamic = "force-dynamic";
 
@@ -16,43 +13,19 @@ const updateSchema = z.object({
   schulname: z.string().min(1).max(160).optional(),
 });
 
-export async function GET() {
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-  const { db } = getKernConnection();
-  const row = db.select().from(schule_einstellung).limit(1).all()[0] ?? null;
-  return NextResponse.json({ ok: true, einstellung: row });
-}
+const ladeEinstellung = ({ db }: FachwerkConnection) => db.select().from(schule_einstellung).limit(1).all()[0] ?? null;
 
-export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
+export const GET = leseRoute({}, ({ conn }) => ({ einstellung: ladeEinstellung(conn) }));
 
-  const bodyRes = await readLimitedBody(req, 64 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiger JSON-Body." }, { status: 400 });
-  }
-  const parsed = updateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Ungültige Einstellungen." }, { status: 400 });
-  }
-
-  try {
-    const conn = getKernConnection();
-    aktualisiereSchuleEinstellungen(conn, {
-      ...parsed.data,
-      benutzer_kennung: authCheck.session.user.email,
-    });
-    const row = conn.db.select().from(schule_einstellung).limit(1).all()[0] ?? null;
-    return NextResponse.json({ ok: true, einstellung: row });
-  } catch (err) {
-    return fachErrorResponse(err, "Einstellungen konnten nicht gespeichert werden.");
-  }
-}
+export const POST = schreibRoute(
+  {
+    maxBytes: 64 * 1024,
+    schema: updateSchema,
+    schemaFehler: "Ungültige Einstellungen.",
+    fehler: "Einstellungen konnten nicht gespeichert werden.",
+  },
+  ({ conn, data, benutzer }) => {
+    aktualisiereSchuleEinstellungen(conn, { ...data, benutzer_kennung: benutzer });
+    return { einstellung: ladeEinstellung(conn) };
+  },
+);

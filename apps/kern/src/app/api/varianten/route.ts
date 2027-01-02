@@ -1,9 +1,6 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import { erstelleDeltaVariante } from "@fachwerk/fach";
-import { getKernConnection } from "@/lib/db";
-import { assertSameOrigin, fachErrorResponse, readLimitedBody } from "@/lib/http";
-import { requireSchulleitungApi } from "@/lib/session";
+import { ersteMeldung, schreibRoute } from "@/lib/api-route";
 
 export const dynamic = "force-dynamic";
 
@@ -12,40 +9,14 @@ const createSchema = z.object({
   bezeichnung: z.string().trim().min(2, "Bitte eine Bezeichnung angeben.").max(120),
 });
 
-export async function POST(req: Request) {
-  const originErr = assertSameOrigin(req);
-  if (originErr) return originErr;
-
-  const authCheck = await requireSchulleitungApi();
-  if (!authCheck.ok) return authCheck.response;
-
-  const bodyRes = await readLimitedBody(req, 64 * 1024);
-  if (!bodyRes.ok) return bodyRes.response;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(bodyRes.bytes));
-  } catch {
-    return NextResponse.json({ error: "Ungültiges JSON." }, { status: 400 });
-  }
-
-  const parsed = createSchema.safeParse(raw);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message || "Ungültige Eingaben." },
-      { status: 400 },
-    );
-  }
-
-  try {
-    const conn = getKernConnection();
-    const res = erstelleDeltaVariante(conn, {
-      basis_plan_id: parsed.data.basis_plan_id,
-      bezeichnung: parsed.data.bezeichnung,
-      benutzer_kennung: authCheck.session.user.email || authCheck.session.user.name,
-    });
-    return NextResponse.json({ ok: true, ...res }, { status: 201 });
-  } catch (err) {
-    return fachErrorResponse(err, "Variante konnte nicht erstellt werden.");
-  }
-}
+export const POST = schreibRoute(
+  {
+    maxBytes: 64 * 1024,
+    jsonFehler: "Ungültiges JSON.",
+    schema: createSchema,
+    schemaFehler: ersteMeldung("Ungültige Eingaben."),
+    fehler: "Variante konnte nicht erstellt werden.",
+    antwort: { status: 201 },
+  },
+  ({ conn, data, benutzer }) => erstelleDeltaVariante(conn, { ...data, benutzer_kennung: benutzer }),
+);

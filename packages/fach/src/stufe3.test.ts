@@ -199,7 +199,9 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
         backupDir,
       });
 
-      const wsDanach = berechneAufgabenGvpWorkspace(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-10-15")!;
+      const wsDanach = berechneAufgabenGvpWorkspace(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-10-15", {
+        conn,
+      })!;
       expect(wsDanach.fassungen).toHaveLength(2);
       const latest = wsDanach.fassungen[0]!;
       expect(latest.versionsnummer).toBe("2026/27-v2");
@@ -208,6 +210,7 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       // Gespeicherte Fassung 1 bleibt unveränderlich (enthält die neue Aufgabe NICHT!)
       const f1Ausgabe = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "vollfassung", {
         fassungId: f1.fassung_id,
+        conn,
       });
       expect(f1Ausgabe.nachweise?.aktenzeichen).toBe("43.1-GVP-2026");
       expect(
@@ -950,6 +953,7 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       // P1-6: Ausgabe 1 schwärzt Personennamen & Kürzel auch aus Freitexten und liefert keine Bemerkung/Aktenzeichen
       const strAusgabe = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "struktur", {
         fassungId: f1.fassung_id,
+        conn,
       });
       const strJson = JSON.stringify(strAusgabe);
       const strCsv = erzeugeGvpCsv(strAusgabe);
@@ -970,6 +974,7 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       // P1-8: CSV enthält Metadaten-Kopfzeilen, Vertraulichkeitshinweis und Spalte „Ausgabe“
       const vollAusgabe = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "vollfassung", {
         fassungId: f1.fassung_id,
+        conn,
       });
       const vollCsv = erzeugeGvpCsv(vollAusgabe);
       expect(vollCsv).toContain("# Vertraulichkeit;VERTRAULICH – NICHT ZUR VERÖFFENTLICHUNG");
@@ -1281,6 +1286,7 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
       conn.sqlite.prepare(`DELETE FROM person WHERE person_id = ?`).run(pTest.person_id);
       const ausgabeArchiv = erzeugeGvpAusgabeDaten(ladePlanAbzugAusDb(conn.db), "2026/27-1", "struktur", {
         fassungId: fArchiv.fassung_id,
+        conn,
       });
       const zeileArchiv = ausgabeArchiv.bereiche
         .flatMap((b) => b.zeilen)
@@ -1416,6 +1422,109 @@ describe("@fachwerk/fach – Stufe 3 (Aufgabenkatalog, GVP, Sekretariat & Kolleg
             h.detail.includes(pHof.name),
         ),
       ).toBe(true);
+    } finally {
+      conn.sqlite.close();
+    }
+  });
+
+  it("normalisiert leere Zeichenketten für anrechnung_aus, beginnt_am und endet_am auf null (ohne v7-Trigger-Fehler)", () => {
+    const conn = openFachwerkDb(":memory:");
+    try {
+      importiereMusterschuleJson(conn, musterschuleRaw);
+      // Aufgabe ohne Anrechnung mit leerem String für anrechnung_aus -> NULL statt ''
+      const aLeer = speichereAufgabe(conn, {
+        plan_id: "2026/27-1",
+        benutzer_kennung: "sl@test",
+        bezeichnung: "Aufgabe mit leerem Topf",
+        art: "organisatorische Sonderaufgabe",
+        funktionsart: "",
+        gvp_bereich: "2 Schulspezifische Schwerpunkte",
+        gvp_sortierung: null,
+        aufgabenbeschreibung: "   ",
+        uebergeordnete_aufgabe_id: "",
+        ziel_id: "",
+        fundstelle: "",
+        besetzung_durch: "   ",
+        aktiv: true,
+        herkunft: "Organisation",
+        soll_personen: 1,
+        soll_vertretung: 0,
+        anrechnung_vorgesehen_std: 0,
+        anrechnung_aus: "",
+      });
+      const bedarfLeer = conn.sqlite
+        .prepare(`SELECT anrechnung_aus FROM bedarf WHERE aufgabe_id = ? AND plan_id = '2026/27-1'`)
+        .get(aLeer.aufgabe_id) as { anrechnung_aus: string | null };
+      expect(bedarfLeer.anrechnung_aus).toBeNull();
+
+      // Aufgabe mit Anrechnung > 0 und nur Whitespace im Topf -> Fallback auf Standard-Topf
+      const aMitAnr = speichereAufgabe(conn, {
+        plan_id: "2026/27-1",
+        benutzer_kennung: "sl@test",
+        bezeichnung: "Aufgabe mit Fallback-Topf",
+        art: "organisatorische Sonderaufgabe",
+        funktionsart: "dauerhaft übertragen",
+        gvp_bereich: "2 Schulspezifische Schwerpunkte",
+        gvp_sortierung: null,
+        aufgabenbeschreibung: null,
+        uebergeordnete_aufgabe_id: null,
+        ziel_id: null,
+        fundstelle: null,
+        besetzung_durch: "Schulleitung",
+        aktiv: true,
+        herkunft: "Organisation",
+        soll_personen: 1,
+        soll_vertretung: 0,
+        anrechnung_vorgesehen_std: 1,
+        anrechnung_aus: "   ",
+      });
+      const bedarfMitAnr = conn.sqlite
+        .prepare(`SELECT anrechnung_aus FROM bedarf WHERE aufgabe_id = ? AND plan_id = '2026/27-1'`)
+        .get(aMitAnr.aufgabe_id) as { anrechnung_aus: string | null };
+      expect(bedarfMitAnr.anrechnung_aus).toBe("Anrechnungsstunden der Schule");
+
+      // Einsatz mit anrechnung_aus: "", beginnt_am: "2026-08-01", endet_am: "" -> kein Zeitraum-/Enum-Trigger-Fehler
+      const ein1 = speichereAufgabeEinsatz(conn, {
+        plan_id: "2026/27-1",
+        aufgabe_id: aMitAnr.aufgabe_id,
+        person_id: "P_006",
+        rolle: "Leitung",
+        anrechnungsstunden_std: 1,
+        anrechnung_aus: "",
+        beginnt_am: "2026-08-01",
+        endet_am: "",
+        benutzer_kennung: "sl@test",
+      });
+      const ein1Row = conn.sqlite
+        .prepare(`SELECT anrechnung_aus, beginnt_am, endet_am FROM einsatz WHERE einsatz_id = ?`)
+        .get(ein1.einsatz_id) as { anrechnung_aus: string | null; beginnt_am: string | null; endet_am: string | null };
+      expect(ein1Row).toEqual({
+        anrechnung_aus: "Anrechnungsstunden der Schule",
+        beginnt_am: "2026-08-01",
+        endet_am: null,
+      });
+
+      // Update mit beginnt_am: "", endet_am: "2027-01-31", anrechnung_aus: "  " und 0 Std. -> NULL
+      speichereAufgabeEinsatz(conn, {
+        einsatz_id: ein1.einsatz_id,
+        plan_id: "2026/27-1",
+        aufgabe_id: aMitAnr.aufgabe_id,
+        person_id: "P_006",
+        rolle: "Leitung",
+        anrechnungsstunden_std: 0,
+        anrechnung_aus: "   ",
+        beginnt_am: "",
+        endet_am: "2027-01-31",
+        benutzer_kennung: "sl@test",
+      });
+      const ein1Updated = conn.sqlite
+        .prepare(`SELECT anrechnung_aus, beginnt_am, endet_am FROM einsatz WHERE einsatz_id = ?`)
+        .get(ein1.einsatz_id) as { anrechnung_aus: string | null; beginnt_am: string | null; endet_am: string | null };
+      expect(ein1Updated).toEqual({
+        anrechnung_aus: null,
+        beginnt_am: null,
+        endet_am: "2027-01-31",
+      });
     } finally {
       conn.sqlite.close();
     }

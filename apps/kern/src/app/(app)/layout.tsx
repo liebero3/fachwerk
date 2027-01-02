@@ -1,5 +1,5 @@
 import { planstand, schule_einstellung } from "@fachwerk/schema";
-import { AppShell, type ShellPlanOption, type ShellVarianteOption } from "@/components/AppShell";
+import { AppShell } from "@/components/AppShell";
 import { getKernConnection } from "@/lib/db";
 import { isTwoFactorRequired, requireSekretariatOderSchulleitung } from "@/lib/session";
 
@@ -9,9 +9,8 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
   // Layout erlaubt Zugriff auf /system zur 2FA-Ersteinrichtung; jede Fachseite prüft ihre Rolle selbst.
   const session = await requireSekretariatOderSchulleitung({ allowWithoutTwoFactor: true });
   const u = session.user as { name: string; role?: string; twoFactorEnabled?: boolean };
-  const userRole = u.role ?? "schulleitung";
-  const twoFactorEnabled = Boolean(u.twoFactorEnabled);
-  const twoFactorPending = isTwoFactorRequired() && !twoFactorEnabled;
+  const benutzer = { userName: session.user.name, userRole: u.role ?? "schulleitung" };
+  const twoFactorPending = isTwoFactorRequired() && !u.twoFactorEnabled;
 
   // P2-1: Solange 2FA nicht erfüllt ist, keinerlei Schulnamen, Planstände oder Variantennamen ausliefern!
   if (twoFactorPending) {
@@ -19,8 +18,7 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
       <AppShell
         schuleName="Fachwerk"
         uebungsdatenAktiv={false}
-        userName={session.user.name}
-        userRole={userRole}
+        {...benutzer}
         plaene={[]}
         varianten={[]}
         aktiverPlanId={null}
@@ -44,36 +42,14 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
     .from(planstand)
     .all();
 
-  const plaene: ShellPlanOption[] = allePlaene
+  const plaene = allePlaene
     .filter((p) => p.art !== "Variante")
-    .sort((a, b) => a.halbjahr.localeCompare(b.halbjahr))
-    .map((p) => ({
-      plan_id: p.plan_id,
-      halbjahr: p.halbjahr,
-      art: p.art,
-      partner_plan_id: p.partner_plan_id,
-      bezeichnung: p.bezeichnung,
-    }));
-
-  const planArtById = new Map(plaene.map((p) => [p.plan_id, p.art]));
+    .sort((a, b) => a.halbjahr.localeCompare(b.halbjahr));
+  const planungen = new Set(plaene.filter((p) => p.art === "Planung").map((p) => p.plan_id));
   // Sekretariat erhält keine Schulleitungs-Variantennamen
-  const varianten: ShellVarianteOption[] =
-    userRole === "schulleitung"
-      ? allePlaene
-          .filter(
-            (p) =>
-              p.art === "Variante" &&
-              p.basis_plan_id !== null &&
-              planArtById.get(p.basis_plan_id) === "Planung",
-          )
-          .sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de"))
-          .map((v) => ({
-            plan_id: v.plan_id,
-            basis_plan_id: v.basis_plan_id!,
-            halbjahr: v.halbjahr,
-            bezeichnung: v.bezeichnung,
-          }))
-      : [];
+  const varianten = allePlaene
+    .filter((p) => benutzer.userRole === "schulleitung" && p.art === "Variante" && planungen.has(p.basis_plan_id ?? ""))
+    .sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, "de"));
 
   const standardPlan = plaene.find((p) => p.art === "gültig")?.plan_id ?? plaene[0]?.plan_id ?? null;
 
@@ -81,8 +57,7 @@ export default async function AuthenticatedLayout({ children }: { children: Reac
     <AppShell
       schuleName={einstellung?.schulname ?? "Noch nicht eingerichtet"}
       uebungsdatenAktiv={einstellung?.uebungsdaten_aktiv ?? false}
-      userName={session.user.name}
-      userRole={userRole}
+      {...benutzer}
       plaene={plaene}
       varianten={varianten}
       aktiverPlanId={standardPlan}

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { openFachwerkDb, type FachwerkConnection } from "@fachwerk/schema";
+import { leseSicherungsDateien, type SicherungsDateiInfo } from "@fachwerk/fach";
 
 declare global {
   var __fachwerkConn: FachwerkConnection | undefined;
@@ -18,4 +19,9 @@ export function getKernConnection(): FachwerkConnection {
     globalThis.__fachwerkConn = openFachwerkDb(getDbPath());
   }
   return globalThis.__fachwerkConn;
+}
+
+/** Vorhandene reguläre Sicherungsdateien (ohne Symlinks und ohne aktive DB), neueste zuerst. */
+export function listeSicherungen(): SicherungsDateiInfo[] {
+  return leseSicherungsDateien(getBackupDir(), { aktiveDbPfad: getDbPath() });
 }

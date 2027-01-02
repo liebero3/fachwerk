@@ -887,11 +887,11 @@ def build_dataset() -> dict:
          [("P_026", "Leitung", 1.0), ("P_027", "Stellvertretung", 0.0)]),
         ("A_GVP_ABB", "Ausbildungsbeauftragte (Vorbereitungsdienst)", "Beauftragung mit Rechtspflicht", "dauerhaft übertragen", "1.5 Fächerübergreifende Schwerpunkte",
          "Koordination der Ausbildung von Lehramtsanwärterinnen und -anwärtern mit dem ZfsL.", "A_GVP_LEITUNG", None, None,
-         "§ 15 OVP, § 13 Abs. 7 OVP", "Schulleitung", 2, 0, 4.0, "zweckgebundene Zuweisung", "besetzt", None, "940", 8, "SVWS",
+         "§ 15 OVP, § 13 Abs. 7 OVP", "Schulleitung", 2, 0, 4.0, "zweckgebunden", "besetzt", None, "940", 8, "SVWS",
          [("P_029", "Leitung", 2.0), ("P_030", "Mitarbeit", 2.0)]),
         ("A_GVP_DIGI", "Digitalisierungsbeauftragte und IT-Koordination", "Beauftragung mit Rechtspflicht", "Beförderungsamt", "1.5 Fächerübergreifende Schwerpunkte",
          "Medienkonzept, pädagogische Digitalisierung, Geräte- und Plattformkoordination.", "A_GVP_LEITUNG", None, "Z_DIGI",
-         "BASS 12-21 Nr. 20", "Schulleitung", 1, 1, 1.0, "zweckgebundene Zuweisung", "in_ausschreibung", "Q_DIGI_Q", "960", 9, "SVWS",
+         "BASS 12-21 Nr. 20", "Schulleitung", 1, 1, 1.0, "zweckgebunden", "in_ausschreibung", "Q_DIGI_Q", "960", 9, "SVWS",
          [("P_016", "Leitung", 1.0)]),
         ("A_GVP_BERAT", "Beratungslehrkräfte und Krisenteam / Schutzkonzept", "pädagogische Sonderaufgabe", "Beförderungsamt", "1.5 Fächerübergreifende Schwerpunkte",
          "Psychosoziale Beratung, Fortschreibung Schutzkonzept, Organisation Krisenteam.", "A_GVP_STELLV", None, None,
@@ -2032,10 +2032,10 @@ def write_sqlite(data: dict, db_path: Path) -> None:
             f'INSERT INTO "{tname}" ({col_names}) VALUES ({placeholders})',
             [[row.get(c) for c in cols] for row in rows],
         )
-    # Abgeleitete Sicht für Unterrichtseinsätze über beide Halbjahre im Jahrespaar:
-    # - projiziert Lerngruppen auf das Zielhalbjahr (partner_plan_id + gilt_in),
-    # - filtert zeitlich auf zuteilung.gilt_ab/gilt_bis im Zielhalbjahr,
-    # - wendet die Ebenen-Überlagerung (Entscheidung > Vorbelegung > Vorschlag) an.
+    # Abgeleitete Sicht für Unterrichtseinsätze (identisch zu VIEW_V2_CREATE_SQL in packages/schema/src/db.ts):
+    # - koppelt Partner-Halbjahre nur, wenn beide im Status 'Planung' stehen,
+    # - rechnet zum Halbjahresbeginn (sonst frühestes Segment im Halbjahr),
+    # - trennt Ebenen-Überlagerung (Entscheidung > Vorbelegung > Vorschlag) nach doppelbesetzung.
     cur.execute("""
         CREATE VIEW v_einsatz_unterricht AS
         WITH plan_lgs AS (
@@ -2046,23 +2046,31 @@ def write_sqlite(data: dict, db_path: Path) -> None:
                 l.lerngruppe_id,
                 l.aufgabe_id
             FROM planstand p
+            LEFT JOIN planstand p_partner
+              ON p.partner_plan_id IS NOT NULL
+             AND p_partner.plan_id = p.partner_plan_id
+             AND p_partner.art <> 'Variante'
             JOIN lerngruppe l
               ON l.plan_id = p.plan_id
-              OR (p.partner_plan_id IS NOT NULL AND l.plan_id = p.partner_plan_id)
+              OR (p.art = 'Planung' AND p_partner.art = 'Planung' AND l.plan_id = p_partner.plan_id)
             WHERE p.art <> 'Variante'
               AND (
                 (p.halbjahr LIKE '%-1' AND l.gilt_in IN ('beide', 'nur 1. HJ'))
                 OR (p.halbjahr LIKE '%-2' AND l.gilt_in IN ('beide', 'nur 2. HJ'))
               )
         ),
-        ranked AS (
+        kandidaten AS (
             SELECT
                 pl.ziel_plan_id,
                 pl.aufgabe_id,
                 pl.lerngruppe_id,
+                pl.plan_ab,
                 z.person_id,
+                z.gilt_ab,
+                z.gilt_bis,
                 z.deputat_stunden,
                 z.doppelbesetzung,
+                CASE WHEN z.gilt_ab <= pl.plan_ab AND z.gilt_bis >= pl.plan_ab THEN 1 ELSE 0 END AS aktiv_ab_beginn,
                 CASE z.ebene
                     WHEN 'Entscheidung der Schulleitung' THEN 3
                     WHEN 'Vorbelegung der Schulleitung' THEN 2
@@ -2074,10 +2082,30 @@ def write_sqlite(data: dict, db_path: Path) -> None:
              AND z.gilt_ab <= pl.plan_bis
              AND z.gilt_bis >= pl.plan_ab
         ),
+        stichtag_meta AS (
+            SELECT
+                ziel_plan_id,
+                lerngruppe_id,
+                doppelbesetzung,
+                MAX(aktiv_ab_beginn) AS hat_beginn,
+                MIN(gilt_ab) AS fruehestes_ab
+            FROM kandidaten
+            GROUP BY ziel_plan_id, lerngruppe_id, doppelbesetzung
+        ),
+        wirksame_zeitscheibe AS (
+            SELECT k.*
+            FROM kandidaten k
+            JOIN stichtag_meta sm
+              ON sm.ziel_plan_id = k.ziel_plan_id
+             AND sm.lerngruppe_id = k.lerngruppe_id
+             AND sm.doppelbesetzung = k.doppelbesetzung
+            WHERE (sm.hat_beginn = 1 AND k.aktiv_ab_beginn = 1)
+               OR (sm.hat_beginn = 0 AND k.gilt_ab = sm.fruehestes_ab)
+        ),
         max_prio AS (
-            SELECT ziel_plan_id, lerngruppe_id, MAX(prio) AS best_prio
-            FROM ranked
-            GROUP BY ziel_plan_id, lerngruppe_id
+            SELECT ziel_plan_id, lerngruppe_id, doppelbesetzung, MAX(prio) AS best_prio
+            FROM wirksame_zeitscheibe
+            GROUP BY ziel_plan_id, lerngruppe_id, doppelbesetzung
         )
         SELECT
             r.person_id,
@@ -2085,10 +2113,11 @@ def write_sqlite(data: dict, db_path: Path) -> None:
             r.ziel_plan_id AS plan_id,
             SUM(CASE WHEN r.doppelbesetzung = 0 THEN r.deputat_stunden ELSE 0.0 END) AS unterrichtsstunden,
             SUM(CASE WHEN r.doppelbesetzung = 1 THEN r.deputat_stunden ELSE 0.0 END) AS doppelbesetzung_std
-        FROM ranked r
+        FROM wirksame_zeitscheibe r
         JOIN max_prio m
           ON m.ziel_plan_id = r.ziel_plan_id
          AND m.lerngruppe_id = r.lerngruppe_id
+         AND m.doppelbesetzung = r.doppelbesetzung
          AND m.best_prio = r.prio
         GROUP BY r.person_id, r.aufgabe_id, r.ziel_plan_id
     """)

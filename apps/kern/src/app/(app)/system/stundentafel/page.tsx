@@ -1,9 +1,11 @@
 import Link from "next/link";
 import {
   berechneStundentafelBedarfsVorschau,
+  gekoppelterPlanungsPartner,
   ladePlanAbzugAusDb,
   leiteStundentafelAusIstAb,
 } from "@fachwerk/fach";
+import { KeinPlanstand, KontextHinweis } from "@/components/ui-formular";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -24,24 +26,13 @@ export default async function StundentafelPage({
 
   if (!ctx.plan) {
     return (
-      <div className="rounded-lg border border-slate-200 bg-white p-6">
-        <h1 className="text-xl font-semibold text-slate-900">Stundentafel ableiten</h1>
-        <p className="mt-2 text-sm text-slate-600">
-          Es ist noch kein Planstand importiert. Laden Sie zuerst ein SVWS-Importpaket oder die Musterschule.
-        </p>
-        <Link
-          href="/import"
-          className="mt-4 inline-block rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-        >
-          Zum SVWS-Import
-        </Link>
-      </div>
+      <KeinPlanstand titel="Stundentafel ableiten">
+        Es ist noch kein Planstand importiert. Laden Sie zuerst ein SVWS-Importpaket oder die Musterschule.
+      </KeinPlanstand>
     );
   }
 
-  const partnerPlan = ctx.plan.partner_plan_id
-    ? abzug.planstaende.find((p) => p.plan_id === ctx.plan!.partner_plan_id)
-    : undefined;
+  const partnerPlan = gekoppelterPlanungsPartner(abzug.planstaende, ctx.plan);
   const gueltigAbDefault =
     partnerPlan && partnerPlan.gilt_ab < ctx.plan.gilt_ab ? partnerPlan.gilt_ab : ctx.plan.gilt_ab;
 
@@ -63,11 +54,7 @@ export default async function StundentafelPage({
 
   return (
     <section className="space-y-4">
-      {ctx.kontextHinweis && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          {ctx.kontextHinweis}
-        </div>
-      )}
+      <KontextHinweis text={ctx.kontextHinweis} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">
@@ -94,6 +81,7 @@ export default async function StundentafelPage({
         </div>
       ) : (
         <StundentafelAssistent
+          key={ctx.plan.plan_id}
           planId={ctx.plan.plan_id}
           planArt={ctx.plan.art}
           gueltigAbDefault={gueltigAbDefault}

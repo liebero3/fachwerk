@@ -1,7 +1,7 @@
 # Fachwerk: Umsetzungsplan – Technik, Architektur, Betrieb und Ausbaustufen (B5)
 
 **Status:** Konzeptdokument zu Roadmap-Schritt B5 (geschärft nach Dreier-Diskussion vor Stufe 0), Stand 17. Dezember 2026.  
-**Voraussetzung:** Dieses Dokument beschreibt, *wie* Fachwerk gebaut, betrieben und schrittweise eingeführt wird. Programmiert wird erst nach ausdrücklicher Freigabe für Stufe 0 (Abschnitt 8).
+**Voraussetzung:** Dieses Dokument beschreibt, *wie* Fachwerk gebaut, betrieben und schrittweise eingeführt wird. Die Stufen 0 bis 4 einschließlich Stufe 2b (`GPU002.txt`), Ausfall-Ringtausch und H2-Betrieb/Löschkonzept sind umgesetzt (Stand siehe Abschnitt 8 und `ROADMAP.md`).
 
 Grundlagen sind `gesamtwerkzeug-hauptentwurf.md` (4. Fassung nach Review und Dreier-Diskussion), `ui-ux-konzept.md`, `svws-import-export.md` und der synthetische Testdatensatz in `musterschule/`.
 
@@ -102,14 +102,14 @@ Entscheidung des Auftraggebers (17. Dezember 2026) für den schulnahen Eigenbetr
 
 ```text
 packages/
-  schema/    # Drizzle-Schema, versionierte SQL-Migrationen, Zod-Schemas (Single Source of Truth)
-  fach/      # Reine, deterministische Fachlogik über einem Planabzug (6 Abfragen, Ganzkurs-Korridor, UV-Abgleich, Delta-Varianten)
-  svws/      # SVWS-Extraktor-Kern (Treiber-Interface für node:sqlite & SQLite-WASM), amtliche NRW-ASD-Tabellen (asd.ts), Diagnosemodus
-  export/    # GVP-Profile, UV-Druckblätter, Übergabeliste, Excel-Vorlage/-Rücklauf, optional GPU002.txt
+  schema/       # Drizzle-Schema, versionierte SQL-Migrationen, Zod-Schemas (Single Source of Truth)
+  fach/         # Reine, deterministische Fachlogik über einem Planabzug (6 Abfragen, Ganzkurs-Korridor, UV-Abgleich, Delta-Varianten, GVP, Übergabeliste, Excel-Vorlage/-Rücklauf, GPU002.txt)
+  svws/         # SVWS-Extraktor-Kern (Treiber-Interface für node:sqlite & SQLite-WASM), amtliche NRW-ASD-Tabellen (asd.ts), Diagnosemodus
+  portal-paket/ # Krypto- und Paketverträge (jose JWE+JWS, Ed25519/P-256, scrypt) zwischen Kern und Portal
 apps/
-  kern/      # Next.js-Kernanwendung im Verwaltungsnetz (kein Zugriff auf rohe SVWS-SQLite-Dateien)
-  extraktor/ # Eigenständige CLI (node:sqlite) und separates Offline-HTML/WASM-Bundle (web/) um packages/svws
-  portal/    # Ausgelagerter OIDC-Eingabeteil für Lehrkräfte (ab Stufe 4)
+  kern/         # Next.js-Kernanwendung im Verwaltungsnetz (kein Zugriff auf rohe SVWS-SQLite-Dateien)
+  extraktor/    # Eigenständige CLI (node:sqlite) und separates Offline-HTML/WASM-Bundle (web/) um packages/svws
+  portal/       # Ausgelagerter OIDC-Eingabeteil für Lehrkräfte (ab Stufe 4)
 ```
 
 ---
@@ -125,6 +125,9 @@ Die Schärfung vor Stufe 0 ergänzt das fachliche Kernmodell um eine kleine, kla
 - **Platzhalter-Lehrkräfte:** `person.ist_platzhalter` (Standard `false`) erlaubt die Planung mit noch nicht eingestellten Stellen (z. B. „N. N. Chemie/Mathe“) in Planungsständen und Varianten, ohne sie mit echten SVWS-Personen zu vermischen.
 - **GVP-Reihenfolge & `einsatz.detail`:** `aufgabe.gvp_sortierung` steuert die Reihenfolge innerhalb von `gvp_bereich`; `einsatz.detail` ist `NOT NULL DEFAULT ''`, damit der eindeutige Index `(person_id, aufgabe_id, plan_id, rolle, detail)` in SQLite nicht durch `NULL`-Werte ausgehebelt wird.
 - **Nachweis-Verlängerungen:** `person_qualifikation` erhält eine eigene `id` (statt reinem Verbund-PK), sodass erneuerte Pflichtnachweise (Erste Hilfe, Rettungsfähigkeit, Strahlenschutz) mit Ausstellungs- und Ablaufdatum sauber nachvollziehbar bleiben.
+
+- **Eine Quelle für Wertelisten, Prüfung in der Datenbank (Schema v7):** `packages/schema/src/wertelisten.ts` speist Drizzle-Schema, Zod-Verträge und Prüf-Trigger. Die Trigger prüfen Wertelisten und `gilt_ab <= gilt_bis` nur bei neuen oder geänderten Werten; abweichende Bestandszeilen bleiben erhalten und stehen nach dem erstmaligen Anheben einer Bestandsdatenbank auf Schema >= v7 im Änderungsprotokoll (`bestandspruefung_abweichung`). Bei ausstehenden Migrationen entfernt `runMigrations` vorhandene Prüf-Trigger vorab (`entferneIntegritaetsTrigger`), führt alle Migrationen atomar aus und legt die Trigger am Ende zentral über `setzeIntegritaetsTrigger` neu an (die Bestandsprüfung läuft ebenfalls erst nach allen ausstehenden Migrationen). Wer eine Werteliste ändert, braucht daher eine neue Migration (höhere Schema-Version) für ggf. nötige Datenmigrationen und den Neuaufbau der Trigger. Ein Test vergleicht die migrierte Datenbank mit dem Drizzle-Schema.
+- **Planabzug aus dem Speicher:** `ladePlanAbzugAusDb` liest nur neu, wenn sich die Datenbank geändert hat. In Transaktionen liest die Funktion immer frisch. Der gelieferte Abzug ist eingefroren und darf nicht verändert werden.
 
 ### 4.2 Externe Schlüssel und Zuordnungstabellen
 
@@ -150,6 +153,18 @@ Damit Import, Rückkontrolle und Exporte (Übergabeliste, `GPU002.txt`) ohne Fre
 | `gvp_fassung` | PK `fassung_id`, FK `plan_id`, `versionsnummer`, `stand`, `abzug_json`, `geprueft_am`, `benehmen_am`, `genehmigung_am`, `aktenzeichen`, `bemerkung` | Unveränderliche Archivfassung des GVP inkl. Änderungsliste zur Vorfassung sowie Nachweis von Prüfung (BASS 21-02 Nr. 7), Benehmen (Nr. 5 Ziffer 2) und Genehmigung (Nr. 5 Ziffer 4). |
 | `rueckmeldung` | PK `rueckmeldung_id`, FK `person_id`, `bezug_typ`, `bezug_id`, `text`, `status` (`offen`, `im_svws_berichtigen`, `im_werkzeug_berichtigt`, `bestaetigt`), `antwort_text`, `erstellt_am`, `erledigt_am` | Vier-Stationen-Ablauf für „Unstimmigkeit melden“ aus dem Lehrkräfte-Personenblatt (Schutzklasse 1, nach Erledigung gemäß Frist löschbar). |
 | `aenderungsprotokoll` | PK `log_id`, `zeitpunkt`, `benutzer_kennung`, `tabelle`, `datensatz_id`, `aktion`, `alt_wert_json`, `neu_wert_json` | Nachvollziehbarkeit von Entscheidungen in Schutzklasse 1. **Ausschluss:** Inhalte der Schutzklassen 2 (`wunsch`) und 3 (`vereinbarung`) werden im Änderungsprotokoll niemals im Klartext protokolliert. |
+
+Umgesetzte Verbesserungen der Datenstruktur in **Schema v8**:
+
+- **Eindeutigkeit externer Kennungen (`person_extern`):** Partielle Unique-Indizes sichern SVWS (`extern_id`) und OIDC (`(extern_id, oidc_sub)`) direkt in SQLite. Migration v8 prüft den Bestand vorab auf Doppelungen, protokolliert betroffene Konflikte im Änderungsprotokoll (`bestandspruefung_duplikat`, ohne Klartext-Geheimnisse) und bereinigt sie deterministisch unter Erhalt der Person.
+- **Einheitlicher Anrechnungstopf (`zweckgebunden`):** Migration v8 normalisiert Bestandszeilen mit `zweckgebundene Zuweisung` in `bedarf` und `einsatz` auf `zweckgebunden` und aktualisiert die Prüf-Trigger auf die bereinigte Werteliste. Importe und Tabellen-Einfügen normalisieren die Altschreibweise am Eingang weiter, damit ältere Datenpakete lesbar bleiben.
+- **Gezieltes Nachladen von Fassungsabzügen:** `ladePlanAbzugAusDb` hält für `uv_fassung` und `gvp_fassung` ausschließlich Metadaten (`abzug_json: null`) im gemeinsamen Planabzug-Puffer. Vollständige Fassungsabzüge werden erst beim Öffnen oder Vergleichen einer Fassung gezielt über `ladeUvFassungAbzug`, `ladeGvpFassungAbzug` bzw. `ladeGvpFassungAbzuege` aus SQLite gelesen.
+
+Verbleibende offene Punkte der Datenstruktur:
+
+1. Wertelisten in der Fachlogik typisieren: Drizzle-Spalten geben dann die Literaltypen statt `string` zurück, rund 35 Schreibstellen brauchen eine Prüfung ihrer Rohwerte.
+2. Ungenutztes entfernen oder fertig bauen: `import_entwurf` und `import_zuordnung` werden nirgends beschrieben, `einsatz.unterrichtsstunden_ch` und `doppelbesetzung_ch` sind immer 0. `vereinbarung.von_beiden_bestaetigt` folgt aus den beiden Bestätigungsdaten, gehört aber zum Portal-Paketformat.
+3. Überlappungsfreiheit von `zuteilung` und `kapazitaet` bleibt in der Fachlogik: Der Import schreibt neue Zeilen, bevor er entfallene löscht, und lässt geplante Teilzeiträume neben importierten stehen.
 
 ### 4.4 Vereinheitlichte Fachregeln
 
@@ -236,4 +251,4 @@ Die technischen und fachlichen Grundentscheidungen vor Stufe 0 sind damit getrof
 Unabhängig von Stufe 0 bleiben für den späteren Echtbetrieb auf der Agenda (`ROADMAP.md`, Block D):
 - **D1** (Datenschutz- und Mitbestimmungsklärung für Verwaltungsdaten Klasse 1) parallel zu Stufe 0 sowie Ergänzung der Kollegiumsnamen in der lokalen Sperrliste vor jedem Ablegen echter Personaldaten; **D2** (Selbstauskunft und Vereinbarungen) vor Stufe 4,
 - **späteres Review zum SVWS-Rückweg** (ob neben Übergabeliste + Rückkontroll-Import weitere sichere Schreibwege wie ein bestehender Untis-→-SchILD-Weg, SchILD-NRW-3 `Kurse.dat` oder direkter SVWS-REST-`PATCH`-Zugriff praktisch nutzbar sind),
-- Praxisprüfung von `GPU002.txt` an einer realen Untis-Installation (erst relevant für optionales Extra 2b).
+- Praxisprüfung des umgesetzten Exports `GPU002.txt` (Stufe 2b) an einer realen Untis-Installation.

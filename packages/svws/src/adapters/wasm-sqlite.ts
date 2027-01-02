@@ -1,13 +1,18 @@
 import initSqlJs from "sql.js";
 import { hasSqliteMagicBytes, hasZipMagicBytes, type DiagnoseBericht, type ImportPaketV1 } from "@fachwerk/schema/client";
 import type { SqliteReadonlyAdapter } from "../adapter.ts";
-import { erstelleDiagnoseBericht, extrahiereImportPaket } from "../extractor.ts";
+import { erstelleDiagnoseBericht, extrahiereImportPaket, type ExtraktionOptionen } from "../extractor.ts";
+import { sha256Bytes } from "../bloom-hmac.ts";
 import { extractSqliteFromZipSafe } from "../zip-safe.ts";
 
 export async function webSha256(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest))
+  const subtle = globalThis.crypto?.subtle;
+  const digest =
+    subtle && typeof subtle.digest === "function"
+      ? new Uint8Array(await subtle.digest("SHA-256", bytes))
+      : sha256Bytes(bytes);
+  return Array.from(digest)
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
@@ -70,9 +75,7 @@ export async function openWasmSqliteReadonly(
 
 export async function extrahiereAusBytesWasm(
   bytes: Uint8Array,
-  optionen?: {
-    abschnittId?: number;
-    erzeugtAm?: string;
+  optionen?: ExtraktionOptionen & {
     locateWasmFile?: (file: string) => string;
     wasmBinary?: Uint8Array;
   },

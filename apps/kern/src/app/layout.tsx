@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Fachwerk – Personalplanung & Unterrichtsverteilung",
-  description: "Schulisches Planungswerkzeug im Verwaltungsnetz (Stufe 0 – Durchstich).",
+  description: "Planungswerkzeug für das Personal einer Schule.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

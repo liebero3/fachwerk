@@ -25,6 +25,7 @@ import {
   hatRueckgaengigeUvAktion,
   importiereMusterschuleJson,
   ladePlanAbzugAusDb,
+  ladeUvFassungAbzug,
   loeschePlatzhalterPerson,
   macheLetzteUvAktionRueckgaengig,
   pruefeFachschaftsExcel,
@@ -508,7 +509,9 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
         benutzer_kennung: "test@sl",
       });
 
-      const diff = berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2027/28-1", fassung.fassung_id);
+      const diff = berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2027/28-1", fassung.fassung_id, undefined, {
+        conn,
+      });
       expect(diff.aenderungen).toHaveLength(1);
       expect(diff.aenderungen[0]?.lerngruppe_id).toBe(testLg.lerngruppe_id);
       expect(diff.aenderungen[0]?.neu_person_kuerzel).toBe(neuLk.kuerzel);
@@ -527,6 +530,7 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
 
       const uebergabeDelta = berechneWeg1Uebergabeliste(ladePlanAbzugAusDb(conn.db), "2027/28-1", {
         seitFassungId: fassung.fassung_id,
+        conn,
       });
       expect(uebergabeDelta.klassenverband.length + uebergabeDelta.kurse.length).toBe(1);
 
@@ -692,9 +696,8 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
         (f) => f.fassung_id === uebergang.fassung_id,
       );
       expect(gespeicherteFassung).toBeDefined();
-      const fSnap = JSON.parse(gespeicherteFassung!.abzug_json) as {
-        lerngruppen: Array<{ bemerkung: string | null }>;
-      };
+      expect(gespeicherteFassung?.abzug_json).toBeNull();
+      const fSnap = ladeUvFassungAbzug(conn, uebergang.fassung_id)!;
       expect(fSnap.lerngruppen.every((l) => l.bemerkung === null)).toBe(true);
       // P2-18: Offene Delta-Variante auf dem gültig gewordenen Plan wurde aufgeräumt
       expect(nachUebergang.planstaende.some((p) => p.plan_id === "2027/28-1-V1")).toBe(false);
@@ -1038,9 +1041,9 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
         backup_dir: "",
         benutzer_kennung: "test@sl",
       });
-      expect(() => berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2028/29-1", fassung.fassung_id)).toThrow(
-        /gehört zum Planstand/i,
-      );
+      expect(() =>
+        berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2028/29-1", fassung.fassung_id, undefined, { conn }),
+      ).toThrow(/gehört zum Planstand/i);
       speichereUvEntscheidung(conn, {
         plan_id: "2027/28-1",
         lerngruppe_id: lgTauschB.lerngruppe_id,
@@ -1050,7 +1053,9 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
         gilt_bis: "2028-07-31",
         benutzer_kennung: "test@sl",
       });
-      const diffWechsel = berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2027/28-1", fassung.fassung_id);
+      const diffWechsel = berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2027/28-1", fassung.fassung_id, undefined, {
+        conn,
+      });
       expect(diffWechsel.aenderungen.some((a) => a.lerngruppe_id === lgTauschB.lerngruppe_id)).toBe(true);
 
       // P1-15: Rückkontrolle erkennt abweichende Teilgruppe und zusätzliche Doppelbesetzung im SVWS (kein falsches „ok“)
@@ -1409,7 +1414,9 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
       const wsNachR7 = berechneUvWorkspace(ladePlanAbzugAusDb(conn.db), "2027/28-1", "2027-05-15")!;
       const lgBNachR7 = wsNachR7.lerngruppen.find((l) => l.lerngruppe_id === lgB.lerngruppe_id)!;
       expect(lgBNachR7.doppelbesetzungen.some((d) => d.person_id === pE.person_id)).toBe(true);
-      const diffR7 = berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2027/28-1", fassVorR7.fassung_id);
+      const diffR7 = berechneUvFassungsDiff(ladePlanAbzugAusDb(conn.db), "2027/28-1", fassVorR7.fassung_id, undefined, {
+        conn,
+      });
       const diffLgB = diffR7.aenderungen.find((a) => a.lerngruppe_id === lgB.lerngruppe_id);
       expect(diffLgB).toBeDefined();
       // Z5: Zeitraum der geänderten Doppelbesetzung erscheint auch in der Änderungsliste
@@ -1418,6 +1425,7 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
       // N9: Weg-1-CSV enthält ebenfalls Abschnitt 4 (4_Aenderungsliste) inkl. Detail
       const weg1Delta = berechneWeg1Uebergabeliste(ladePlanAbzugAusDb(conn.db), "2027/28-1", {
         seitFassungId: fassVorR7.fassung_id,
+        conn,
       });
       const csvDelta = erzeugeWeg1UebergabelisteCsv(weg1Delta);
       expect(csvDelta).toContain("4_Aenderungsliste;");
@@ -1452,13 +1460,13 @@ describe("@fachwerk/fach – Stufe 2 (Unterrichtsverteilung, Excel, Weg 1 & Rüc
       conn.sqlite
         .prepare(
           `INSERT INTO zuteilung (lerngruppe_id, person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, doppelbesetzung, zeilenart, erfasst_quelle, stand)
-           VALUES (?, ?, 'SVWS-Ist', '2026-08-01', '2027-01-31', 200, 200, 0, 'importiert', 'SVWS', '2026-09-01')`,
+           VALUES (?, ?, 'Entscheidung der Schulleitung', '2026-08-01', '2027-01-31', 200, 200, 0, 'importiert', 'SVWS', '2026-09-01')`,
         )
         .run(lgZ2Id1, pA.person_id);
       conn.sqlite
         .prepare(
           `INSERT INTO zuteilung (lerngruppe_id, person_id, ebene, gilt_ab, gilt_bis, wochenstunden_ch, deputat_stunden_ch, doppelbesetzung, zeilenart, erfasst_quelle, stand)
-           VALUES (?, ?, 'SVWS-Ist', '2026-08-01', '2027-01-31', 200, 200, 0, 'importiert', 'SVWS', '2026-09-01')`,
+           VALUES (?, ?, 'Entscheidung der Schulleitung', '2026-08-01', '2027-01-31', 200, 200, 0, 'importiert', 'SVWS', '2026-09-01')`,
         )
         .run(lgZ2Id2, pB.person_id);
       const bauZ2Paket = (l1: number, l2: number): ImportPaketV1 => ({

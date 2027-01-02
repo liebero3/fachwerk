@@ -4,6 +4,11 @@
   color-scheme: light;
 }
 
+/* Beim Öffnen einer Schublade verschwindet der Rollbalken; der Platz bleibt, damit nichts springt */
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   background-color: #f8fafc;
@@ -35,9 +40,20 @@ body {
     page-break-inside: avoid;
   }
 
+  .print-break-after-avoid {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  main#inhalt {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+
   /* P1-9: Durchgängige Kopf- und Fußzeile (Verwechslungsschutz / Vertraulichkeit) auf jeder Druckseite */
   table.gvp-print-frame {
     width: 100%;
+    table-layout: fixed;
     border-collapse: collapse;
   }
 
@@ -52,5 +68,30 @@ body {
   table.gvp-print-frame > thead td,
   table.gvp-print-frame > tfoot td {
     padding: 0;
+  }
+
+  /* GVP-Tabellen im A4-Hochformat: kein Abschneiden breiter Spalten, saubere Zeilen- und Kopfwiederholung */
+  table.gvp-print-table {
+    width: 100%;
+    max-width: 100%;
+    table-layout: fixed;
+    font-size: 8.5pt;
+    line-height: 1.3;
+  }
+
+  table.gvp-print-table thead {
+    display: table-header-group;
+  }
+
+  table.gvp-print-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  table.gvp-print-table th,
+  table.gvp-print-table td {
+    overflow-wrap: break-word;
+    word-wrap: break-word;
+    hyphens: auto;
   }
 }

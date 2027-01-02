@@ -1,7 +1,7 @@
-import type { JWK } from "jose";
-import { berechneJwkFingerabdruck, formatiereFingerabdruckKurz } from "@fachwerk/portal-paket";
+import { formatiereFingerabdruckKurz } from "@fachwerk/portal-paket";
 import { getPortalDb } from "@/lib/db";
 import {
+  fingerabdruckAusJson,
   holePortalPublicKeys,
   holeQuarantaeneGesamtAnzahl,
   ladeOderInitialisierePortalConfig,
@@ -16,12 +16,8 @@ export default async function PortalAdminPage() {
   const pubKeys = await holePortalPublicKeys(db);
   const quarantaeneAnzahl = holeQuarantaeneGesamtAnzahl(db);
 
-  const kernSignFp = cfg.kern_sign_pub_jwk_json
-    ? berechneJwkFingerabdruck(JSON.parse(cfg.kern_sign_pub_jwk_json) as JWK)
-    : null;
-  const kernEncFp = cfg.kern_enc_pub_jwk_json
-    ? berechneJwkFingerabdruck(JSON.parse(cfg.kern_enc_pub_jwk_json) as JWK)
-    : null;
+  const kernSignFp = fingerabdruckAusJson(cfg.kern_sign_pub_jwk_json);
+  const kernEncFp = fingerabdruckAusJson(cfg.kern_enc_pub_jwk_json);
 
   return (
     <main className="mx-auto max-w-3xl px-4 py-8 space-y-6">
@@ -32,10 +28,11 @@ export default async function PortalAdminPage() {
         <h1 className="mt-1 text-2xl font-semibold text-slate-900">
           Schlüsselkopplung &amp; manueller Dateiaustausch
         </h1>
-        <p className="mt-1 text-sm text-slate-600">
+        <p className="mt-1 break-words text-sm text-slate-600">
           Für Erstkopplung und Dateiaustausch ohne direkte Netzverbindung zum Kern. Alle Schreibaktionen erfordern das
-          konfigurierte <code>FACHWERK_PORTAL_SYNC_TOKEN</code> (mind. 32 Zeichen). Im Produktivbetrieb sollte{" "}
-          <code>/admin</code> zusätzlich am Reverse-Proxy auf das interne Verwaltungsnetz beschränkt werden.
+          konfigurierte <code className="break-all">FACHWERK_PORTAL_SYNC_TOKEN</code> (mind. 32 Zeichen). Im
+          Produktivbetrieb sollte <code>/admin</code> zusätzlich am Reverse-Proxy auf das interne Verwaltungsnetz
+          beschränkt werden.
         </p>
       </div>
 

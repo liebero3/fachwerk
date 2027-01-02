@@ -134,8 +134,10 @@ async function main() {
         "/kollegium/P_001",
         "/faecher",
         "/varianten",
+        "/varianten/ausfall?person=P_001",
         "/system/stundentafel",
         "/system/szenarien",
+        "/system/datenschutz-druck",
       ]) {
         const r = await fetch(`${base}${p}`, { redirect: "manual" });
         assert(r.status === 307 && r.headers.get("location")?.includes("/login"), `Unauth ${p} -> 307`);
@@ -151,6 +153,8 @@ async function main() {
         ["POST", "/api/uv"],
         ["GET", "/api/uv/vorlage?plan=2027/28-1&fach=F_CH"],
         ["GET", "/api/uv/export?plan=2027/28-1&format=csv"],
+        ["GET", "/api/uv/untis?planId=2027/28-1"],
+        ["GET", "/api/uv/untis?planId=2027/28-1&format=txt"],
         ["GET", "/api/aufgaben?plan=2026/27-1"],
         ["POST", "/api/aufgaben"],
         ["GET", "/api/aufgaben/gvp?profil=struktur&plan=2026/27-1"],
@@ -161,7 +165,11 @@ async function main() {
         ["POST", "/api/benutzer"],
         ["POST", "/api/stundentafel"],
         ["POST", "/api/varianten"],
+        ["POST", "/api/ausfall"],
         ["POST", "/api/szenarien"],
+        ["GET", "/api/datenschutz"],
+        ["GET", "/api/backup"],
+        ["DELETE", "/api/backup"],
       ]) {
         const r = await fetch(`${base}${p}`, {
           method: m,
@@ -196,8 +204,10 @@ async function main() {
         ["POST", "/api/benutzer"],
         ["POST", "/api/stundentafel"],
         ["POST", "/api/varianten"],
+        ["POST", "/api/ausfall"],
         ["POST", "/api/szenarien"],
         ["PATCH", "/api/personen/P_002"],
+        ["DELETE", "/api/backup"],
       ]) {
         const rCsrf = await fetch(`${base}${p}`, {
           method: m,
@@ -252,7 +262,7 @@ async function main() {
         ["/uv?plan=2027/28-1&schritt=5&sicht=konflikte", "Offene Punkte"],
         ["/uv?plan=2027/28-1&schritt=5&sicht=tafel", "Tastaturbedienung"],
         ["/uv?plan=2027/28-1&schritt=5&sicht=lehrkraefte", "Freie Stunden zuerst"],
-        ["/uv?plan=2027/28-1&schritt=6", "Weg 1: Übergabeliste"],
+        ["/uv?plan=2027/28-1&schritt=6", "4. Übergabeliste für SVWS"],
         ["/uv/druck?typ=vorlage&plan=2027/28-1&fach=F_CH", "Fachschaftsvorlage:"],
         ["/uv/druck?typ=einsatzmitteilung&plan=2027/28-1", "Einsatzmitteilungen"],
         ["/uv/druck?typ=klassenuebersicht&plan=2027/28-1", "Klassenübersichten"],
@@ -267,8 +277,10 @@ async function main() {
         ["/faecher?plan=2026/27-1&fach=F_CH&tab=vorschau", "Ganzkurs-Korridor"],
         ["/faecher?plan=2026/27-1&fach=F_CH&tab=ausschreibung", "Übersicht, keine Entscheidung"],
         ["/varianten?plan=2027/28-1&variante=2027/28-1-V1", "Auswirkung Partner-Halbjahr"],
+        ["/varianten/ausfall?plan=2027/28-1&person=P_001", "Kein Vertretungsplan."],
         ["/system/stundentafel?plan=2026/27-1", "Stundentafel aus dem Ist ableiten"],
         ["/system/szenarien", "Dauerhaft fünfzügig"],
+        ["/system/datenschutz-druck", "Datenschutz- &amp; Freigabe-Statusbericht (D1 / D2)"],
       ];
       for (const [p, needle] of pages) {
         const r = await fetch(`${base}${p}`, { headers: { Cookie: cookies }, redirect: "manual" });
@@ -281,6 +293,124 @@ async function main() {
         }
       }
       console.log(`  OK: Keines der ${geburtsdaten.length} Geburtsdaten taucht auf den ${pages.length} Seiten auf`);
+
+      // H2-Betrieb & D1/D2-Datenschutz: GET/POST/DELETE /api/backup & GET /api/datenschutz
+      const bBadQuery = await fetch(`${base}/api/backup?aufbewahrungTage=abc`, { headers: { Cookie: cookies } });
+      assert(bBadQuery.status === 400, "H2: GET /api/backup?aufbewahrungTage=abc -> 400");
+
+      // 4 manuelle Sicherungen erzeugen (zusammen mit vor-musterschule-* mindestens 5 Sicherungen)
+      for (let i = 1; i <= 4; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+        const bPost = await fetch(`${base}/api/backup`, {
+          method: "POST",
+          headers: { Cookie: cookies, Origin: base },
+        });
+        assert(
+          bPost.status === 200 && bPost.headers.get("cache-control")?.includes("no-store"),
+          `H2: POST /api/backup #${i} -> 200 mit Cache-Control: no-store`,
+        );
+      }
+
+      const bGet = await fetch(`${base}/api/backup`, { headers: { Cookie: cookies } });
+      const bJson = await bGet.json();
+      assert(
+        bGet.status === 200 &&
+          bGet.headers.get("cache-control")?.includes("no-store") &&
+          Array.isArray(bJson.backups) &&
+          bJson.aufbewahrung &&
+          bJson.aufbewahrung.aufbewahrungTage === 30 &&
+          bJson.aufbewahrung.mindestBehalten === 3 &&
+          bJson.aufbewahrung.gesamtAnzahl >= 5 &&
+          bJson.aufbewahrung.geschuetzteNamen.length === 3,
+        "H2: GET /api/backup liefert backups + aufbewahrung mit Cache-Control: no-store",
+      );
+
+      const bBadDel = await fetch(`${base}/api/backup`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({ modus: "einzeln", name: "../fachwerk.sqlite" }),
+      });
+      assert(bBadDel.status === 400, "H2: DELETE /api/backup weist Path-Traversal ab (400)");
+
+      // 1) Einzel-Löschung (200) einer nicht geschützten Sicherung
+      const loeschbare = bJson.aufbewahrung.eintraege.filter((e) => e.loeschbar);
+      assert(loeschbare.length >= 2, "H2: Mindestens 2 löschbare Sicherungen oberhalb des 3er-Schutzes");
+      const einzelZiel = loeschbare[0].name;
+      const bSingleDel = await fetch(`${base}/api/backup`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({ modus: "einzeln", name: einzelZiel }),
+      });
+      const bSingleJson = await bSingleDel.json();
+      assert(
+        bSingleDel.status === 200 &&
+          bSingleDel.headers.get("cache-control")?.includes("no-store") &&
+          Array.isArray(bSingleJson.geloescht) &&
+          bSingleJson.geloescht.includes(einzelZiel) &&
+          bSingleJson.verbleibend === bJson.aufbewahrung.gesamtAnzahl - 1,
+        "H2: DELETE /api/backup (modus=einzeln) löscht ungeschützte Sicherung (200)",
+      );
+
+      // 2) Abgelaufene Bereinigung (200) bis genau zum 3er-Schutz
+      const verbleibendeLoeschbare = loeschbare.slice(1).map((e) => e.name);
+      const vor45Tagen = new Date(Date.now() - 45 * 86_400_000);
+      for (const name of verbleibendeLoeschbare) {
+        fs.utimesSync(path.join(backupDir, name), vor45Tagen, vor45Tagen);
+      }
+      const bExpiredDel = await fetch(`${base}/api/backup`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({ modus: "abgelaufene", aufbewahrungTage: 30 }),
+      });
+      const bExpiredJson = await bExpiredDel.json();
+      assert(
+        bExpiredDel.status === 200 &&
+          bExpiredDel.headers.get("cache-control")?.includes("no-store") &&
+          bExpiredJson.geloescht.length === verbleibendeLoeschbare.length &&
+          bExpiredJson.verbleibend === 3,
+        "H2: DELETE /api/backup (modus=abgelaufene) bereinigt bis zum 3er-Mindestschutz (200)",
+      );
+
+      // 3) 3er-Mindestschutz (409) auch bei Rückdatierung der verbleibenden 3 Sicherungen
+      const bRest = await fetch(`${base}/api/backup`, { headers: { Cookie: cookies } });
+      const bRestJson = await bRest.json();
+      assert(bRestJson.aufbewahrung.gesamtAnzahl === 3, "H2: Genau 3 geschützte Sicherungen verbleiben");
+      const aeltesteGeschuetzte = bRestJson.aufbewahrung.geschuetzteNamen[2];
+      const vor60Tagen = new Date(Date.now() - 60 * 86_400_000);
+      fs.utimesSync(path.join(backupDir, aeltesteGeschuetzte), vor60Tagen, vor60Tagen);
+
+      const bExpiredEmpty = await fetch(`${base}/api/backup`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({ modus: "abgelaufene", aufbewahrungTage: 30 }),
+      });
+      const bExpiredEmptyJson = await bExpiredEmpty.json();
+      assert(
+        bExpiredEmpty.status === 200 &&
+          bExpiredEmptyJson.geloescht.length === 0 &&
+          bExpiredEmptyJson.verbleibend === 3,
+        "H2: DELETE /api/backup (abgelaufene) unterschreitet niemals 3 Sicherungen",
+      );
+
+      const bProtDel = await fetch(`${base}/api/backup`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({ modus: "einzeln", name: aeltesteGeschuetzte }),
+      });
+      assert(bProtDel.status === 409, "H2: DELETE /api/backup schützt letzte 3 Sicherungen (409)");
+
+      const dsBadQuery = await fetch(`${base}/api/datenschutz?aufbewahrungTage=5`, { headers: { Cookie: cookies } });
+      assert(dsBadQuery.status === 400, "D1/D2: GET /api/datenschutz?aufbewahrungTage=5 -> 400");
+      const dsGet = await fetch(`${base}/api/datenschutz`, { headers: { Cookie: cookies } });
+      const dsText = await dsGet.text();
+      assert(
+        dsGet.status === 200 &&
+          dsGet.headers.get("cache-control")?.includes("no-store") &&
+          dsText.includes('"aktive_personen":84') &&
+          !dsText.includes("Hoffmann") &&
+          !dsText.includes("sl@e2e.test"),
+        "D1/D2: GET /api/datenschutz liefert klartextfreie Aggregate (200, no-store)",
+      );
 
       // P0-2: Stundentafel-Bedarfs-Update auf gültig -> 400
       const badSt = await fetch(`${base}/api/stundentafel`, {
@@ -314,6 +444,78 @@ async function main() {
         badDelta.status === 400 && !String(badDeltaJson.error).includes("FOREIGN KEY"),
         "P1-1/P2-5: Delta auf gültigen Plan sauber abgewiesen (400)",
       );
+
+      // Ausfall durchrechnen: rechnen, Folgen ansehen, als Variante anlegen (und wieder verwerfen)
+      const ausfall = (body, headers = {}) =>
+        fetch(`${base}/api/ausfall`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base, ...headers },
+          body: JSON.stringify(body),
+        });
+      const ausfallBasis = { plan_id: "2027/28-1", person_id: "P_001", gilt_ab: "2027-08-01", gilt_bis: "2028-01-31" };
+      const ausfallRes = await ausfall({ aktion: "berechnen", ...ausfallBasis });
+      const ausfallText = await ausfallRes.text();
+      const { ergebnis } = JSON.parse(ausfallText);
+      assert(
+        ausfallRes.status === 200 && ergebnis.moeglichkeiten.length > 0 && !geburtsdaten.some((gd) => ausfallText.includes(gd)),
+        "Ausfall: Möglichkeiten berechnet, ohne Geburtsdaten",
+      );
+      const auswahl = ergebnis.moeglichkeiten[0].wechsel.map((w) => ({
+        lerngruppe_id: w.lerngruppe_id,
+        person_id: w.nach_person_id,
+      }));
+      const ausfallUnzulaessig = await ausfall({
+        aktion: "variante_anlegen",
+        ...ausfallBasis,
+        auswahl: [{ ...auswahl[0], person_id: "P_001" }],
+        bezeichnung: "Unzulässig",
+        plan_version: ergebnis.plan_version,
+      });
+      assert(ausfallUnzulaessig.status === 409, "Ausfall: Auswahl gegen die Regeln abgewiesen (409)");
+      const fachfremdBasis = { ...ausfallBasis, person_id: "P_007", gilt_bis: "2028-07-31" };
+      const fachfremdWahl = { auswahl: [{ lerngruppe_id: "LG_0629", person_id: "P_008" }] };
+      const fachfremdFolgen = await ausfall({ aktion: "folgen", ...fachfremdBasis, ...fachfremdWahl });
+      const fachfremdVariante = await ausfall({
+        aktion: "variante_anlegen",
+        ...fachfremdBasis,
+        ...fachfremdWahl,
+        bezeichnung: "Fachfremd",
+        plan_version: ergebnis.plan_version,
+      });
+      assert(
+        fachfremdFolgen.status === 409 && fachfremdVariante.status === 409,
+        "Ausfall: fachfremde Übernahme ohne Zulassung abgewiesen (Folgen und Variante, 409)",
+      );
+      const ausfallFolgen = await ausfall({ aktion: "folgen", ...ausfallBasis, auswahl });
+      assert(ausfallFolgen.status === 200 && (await ausfallFolgen.json()).folgen.personen.length > 1, "Ausfall: Folgen -> 200");
+      const ausfallVariante = await ausfall({
+        aktion: "variante_anlegen",
+        ...ausfallBasis,
+        auswahl,
+        bezeichnung: "E2E Ausfall",
+        plan_version: ergebnis.plan_version,
+      });
+      const ausfallVarianteJson = await ausfallVariante.json();
+      assert(ausfallVariante.status === 201 && ausfallVarianteJson.variante_plan_id, "Ausfall: als Variante angelegt (201)");
+      const ausfallWeg = await fetch(`${base}/api/varianten/${encodeURIComponent(ausfallVarianteJson.variante_plan_id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: base },
+        body: JSON.stringify({ aktion: "verwerfen" }),
+      });
+      assert(ausfallWeg.status === 200, "Ausfall: Variante wieder verworfen");
+      const ausfallGueltig = await ausfall({
+        aktion: "variante_anlegen",
+        plan_id: "2026/27-1",
+        person_id: "P_001",
+        gilt_ab: "2026-08-01",
+        gilt_bis: "2027-01-31",
+        auswahl,
+        bezeichnung: "Gültig",
+        plan_version: 1,
+      });
+      assert(ausfallGueltig.status === 400, "Ausfall: keine Variante auf gültigem Plan (400)");
+      const ausfallGross = await ausfall({ aktion: "berechnen", fuellung: "x".repeat(70 * 1024) });
+      assert(ausfallGross.status === 413, "Ausfall: Body über 64 KiB abgewiesen (413)");
 
       // Stufe 2 Live-Checks: Excel-Vorlage downloaden + zurückprüfen (idempotent), CSV/Excel Übergabeliste, Schutz gegen gültigen Plan
       const xlVorlage = await fetch(`${base}/api/uv/vorlage?plan=2027/28-1&fach=F_CH&format=xlsx`, {
@@ -360,6 +562,76 @@ async function main() {
       assert(
         xlExp.status === 200 && xlExpBytes.byteLength > 4000 && xlExpBytes[0] === 0x50 && xlExpBytes[1] === 0x4b,
         "Stufe 2: Weg-1-Übergabeliste Excel (.xlsx) erzeugt",
+      );
+
+      // Stufe 2b Live-Checks: Weg-2-Untis-Export (/api/uv/untis): Cross-Site-Schutz, Same-Origin-Vorschau/TXT, Header, Varianten-Sperre & Datenschutz
+      const untisCrossSiteVorschau = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=vorschau`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "cross-site" },
+      });
+      assert(untisCrossSiteVorschau.status === 403, "Stufe 2b: /api/uv/untis (vorschau) Cross-Site -> 403");
+
+      const untisCrossSiteTxt = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=txt`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "cross-site" },
+      });
+      assert(untisCrossSiteTxt.status === 403, "Stufe 2b: /api/uv/untis (txt) Cross-Site -> 403");
+
+      const untisCrossOrigin = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=txt`, {
+        headers: { Cookie: cookies, Origin: "https://evil.example" },
+      });
+      assert(untisCrossOrigin.status === 403, "Stufe 2b: /api/uv/untis fremder Origin -> 403");
+
+      const untisCrossReferer = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=txt`, {
+        headers: { Cookie: cookies, Referer: "https://evil.example/angriff" },
+      });
+      assert(untisCrossReferer.status === 403, "Stufe 2b: /api/uv/untis fremder Referer -> 403");
+
+      const untisVorschau = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=vorschau`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "same-origin" },
+      });
+      const untisVorschauText = await untisVorschau.text();
+      const untisVorschauJson = JSON.parse(untisVorschauText);
+      assert(
+        untisVorschau.status === 200 &&
+          untisVorschau.headers.get("cache-control")?.includes("no-store") &&
+          untisVorschauJson.ok === true &&
+          untisVorschauJson.zeilenAnzahl > 500 &&
+          !("warnungenNachTyp" in untisVorschauJson),
+        "Stufe 2b: /api/uv/untis Same-Origin Vorschau -> 200 (Cache-Control: no-store)",
+      );
+
+      const untisTxt = await fetch(`${base}/api/uv/untis?planId=2027/28-1&format=txt`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "same-origin" },
+      });
+      const untisTxtBody = await untisTxt.text();
+      const untisErsteZeile = untisTxtBody.split("\r\n")[0] ?? "";
+      assert(
+        untisTxt.status === 200 &&
+          untisTxt.headers.get("content-disposition") === 'attachment; filename="GPU002-2027-28-1.txt"' &&
+          untisTxt.headers.get("cache-control")?.includes("no-store") &&
+          untisTxt.headers.get("x-content-type-options") === "nosniff" &&
+          untisErsteZeile.split(";").length === 46,
+        "Stufe 2b: /api/uv/untis TXT-Download -> 200 mit 46 Spalten & Sicherheits-Headern",
+      );
+
+      for (const gd of geburtsdaten) {
+        if (
+          untisVorschauText.includes(gd) ||
+          untisVorschauText.includes(gd.replace(/-/g, "")) ||
+          untisTxtBody.includes(gd) ||
+          untisTxtBody.includes(gd.replace(/-/g, ""))
+        ) {
+          throw new Error(`DATENSCHUTZ-LEAK im Untis-Export: Geburtsdatum ${gd}`);
+        }
+      }
+      console.log(`  OK: Stufe 2b: Keines der ${geburtsdaten.length} Geburtsdaten im Untis-Export (Vorschau & TXT)`);
+
+      const untisVarAufGueltig = await fetch(
+        `${base}/api/uv/untis?planId=2026/27-1&variante=2027/28-1-V1&format=vorschau`,
+        { headers: { Cookie: cookies, "Sec-Fetch-Site": "same-origin" } },
+      );
+      assert(
+        untisVarAufGueltig.status === 400,
+        "Stufe 2b: Variante auf gültigem Planstand an /api/uv/untis abgewiesen (400)",
       );
 
       // UV-Mutation auf gültigem Plan abgewiesen (400)
@@ -483,9 +755,11 @@ async function main() {
         "/kollegium/P_001",
         "/faecher",
         "/varianten",
+        "/varianten/ausfall?person=P_001",
         "/import",
         "/system/stundentafel",
         "/system/szenarien",
+        "/system/datenschutz-druck",
       ]) {
         const rHtml = await fetch(`${base}${slPage}`, { headers: { Cookie: sekCookies }, redirect: "manual" });
         assert(
@@ -512,19 +786,24 @@ async function main() {
         ["GET", "/api/personen/P_001"],
         ["GET", "/api/uv?plan=2027/28-1"],
         ["POST", "/api/uv"],
+        ["GET", "/api/uv/untis?planId=2027/28-1"],
+        ["GET", "/api/uv/untis?planId=2027/28-1&format=txt"],
         ["GET", "/api/aufgaben?plan=2026/27-1"],
         ["POST", "/api/aufgaben"],
+        ["POST", "/api/ausfall"],
         ["GET", "/api/aufgaben/gvp?profil=struktur&plan=2026/27-1"],
         ["POST", "/api/einstellungen"],
         ["GET", "/api/benutzer"],
         ["POST", "/api/benutzer"],
         ["GET", "/api/backup"],
         ["POST", "/api/backup"],
+        ["DELETE", "/api/backup"],
+        ["GET", "/api/datenschutz"],
       ]) {
         const r = await fetch(`${base}${p}`, {
           method: m,
           headers: { "Content-Type": "application/json", Cookie: sekCookies, Origin: base },
-          body: m === "POST" ? "{}" : undefined,
+          body: m === "POST" || m === "DELETE" ? "{}" : undefined,
         });
         assert(r.status === 403, `RBAC Sekretariat ${m} ${p} -> 403`);
       }
@@ -1053,6 +1332,46 @@ async function main() {
 
       const r2faApi = await fetch(`${srv.base}/api/suche?q=HOF`, { headers: { Cookie: cookies } });
       assert(r2faApi.status === 403, "API ohne 2FA (SL) -> 403 2FA_REQUIRED");
+      const r2faUntis = await fetch(`${srv.base}/api/uv/untis?planId=2027/28-1`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "same-origin" },
+      });
+      assert(r2faUntis.status === 403, "GET /api/uv/untis ohne 2FA (SL) -> 403");
+      const r2faUntisTxt = await fetch(`${srv.base}/api/uv/untis?planId=2027/28-1&format=txt`, {
+        headers: { Cookie: cookies, "Sec-Fetch-Site": "same-origin" },
+      });
+      assert(r2faUntisTxt.status === 403, "GET /api/uv/untis (txt) ohne 2FA (SL) -> 403");
+      const r2faAusfall = await fetch(`${srv.base}/api/ausfall`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: srv.base },
+        body: "{}",
+      });
+      assert(r2faAusfall.status === 403, "POST /api/ausfall ohne 2FA (SL) -> 403");
+      const r2faAusfallSeite = await fetch(`${srv.base}/varianten/ausfall?person=P_001`, {
+        headers: { Cookie: cookies },
+        redirect: "manual",
+      });
+      assert(
+        r2faAusfallSeite.status === 307 && r2faAusfallSeite.headers.get("location")?.includes("/system?setup2fa=1"),
+        "/varianten/ausfall ohne 2FA (SL) -> 307 /system?setup2fa=1",
+      );
+      const r2faDsSeite = await fetch(`${srv.base}/system/datenschutz-druck`, {
+        headers: { Cookie: cookies },
+        redirect: "manual",
+      });
+      assert(
+        r2faDsSeite.status === 307 && r2faDsSeite.headers.get("location")?.includes("/system?setup2fa=1"),
+        "/system/datenschutz-druck ohne 2FA (SL) -> 307 /system?setup2fa=1",
+      );
+      const r2faDsApi = await fetch(`${srv.base}/api/datenschutz`, { headers: { Cookie: cookies } });
+      assert(r2faDsApi.status === 403, "GET /api/datenschutz ohne 2FA (SL) -> 403");
+      const r2faGetBackup = await fetch(`${srv.base}/api/backup`, { headers: { Cookie: cookies } });
+      assert(r2faGetBackup.status === 403, "GET /api/backup ohne 2FA (SL) -> 403");
+      const r2faDelBackup = await fetch(`${srv.base}/api/backup`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Cookie: cookies, Origin: srv.base },
+        body: "{}",
+      });
+      assert(r2faDelBackup.status === 403, "DELETE /api/backup ohne 2FA (SL) -> 403");
 
       // Auch Sekretariat ohne 2FA wird umgeleitet und bekommt 403 auf /api/sekretariat + keine SL-Karten auf /system
       const r2faSekPage = await fetch(`${srv.base}/sekretariat`, {
@@ -1069,9 +1388,10 @@ async function main() {
       const sekSysHtml = await r2faSekSystem.text();
       assert(
         r2faSekSystem.status === 200 &&
-          !sekSysHtml.includes("SQLite-Sicherungspunkte") &&
-          !sekSysHtml.includes("Benutzerkonten (Schulleitung"),
-        "2FA-Pflicht: /system zeigt Sekretariat keine Backups & keine Kontoverwaltung",
+          !sekSysHtml.includes("Sicherungspunkte der Datenbank") &&
+          !sekSysHtml.includes("Benutzerkonten (Schulleitung") &&
+          !sekSysHtml.includes("Datenschutz &amp; Mitbestimmung"),
+        "2FA-Pflicht: /system zeigt Sekretariat keine Backups, keinen D1/D2-Bericht & keine Kontoverwaltung",
       );
     } finally {
       await stopServer(srv.proc);

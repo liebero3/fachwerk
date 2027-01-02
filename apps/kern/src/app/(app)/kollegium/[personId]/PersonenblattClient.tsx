@@ -1,23 +1,88 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type { PersonenblattDaten, VereinbarungDetailRec } from "@fachwerk/fach";
+import { Rueckmeldung } from "@/components/Rueckmeldung";
+import { Tabelle } from "@/components/ui";
+import { AuswahlFeld, Knopf, TextFeld, umschalter } from "@/components/ui-formular";
+import type { AbgangsvorschauAnsicht } from "@/lib/abgangsvorschau";
+import { formatiereDatumDe, formatiereZeitraumDe, kopfrechnungText, nameVorname, saldoFarbe } from "@/lib/anzeige";
+import { useAktion, useFormular } from "@/lib/formular";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { PersonenblattStufe4Panel } from "./PersonenblattStufe4Panel";
 
-interface AbgangsvorschauData {
-  unterricht: Array<{ aufgabe_id: string; bezeichnung: string; stunden_ch: number }>;
-  aufgaben: Array<{
-    aufgabe_id: string;
-    bezeichnung: string;
-    rolle: string;
-    anrechnung_ch: number;
-    weitere_traeger_labels: string[];
-    qualifizierte_reserve_labels: string[];
-    interessierte_labels: string[];
-    einzelabhaengig_ohne_reserve: boolean;
-  }>;
+const ABGANGSARTEN = [
+  "Ruhestand",
+  "Versetzung",
+  "Befristungsende",
+  "Vorbereitungsdienst-Ende",
+  "Abordnung-Ende",
+  "Sonstiges",
+];
+const FELD = { rahmen: "block min-w-0 space-y-1", beschriftung: "block font-medium text-slate-700" };
+const DATUM = "w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono";
+const LISTE = "w-full min-w-0 max-w-full rounded border border-slate-300 bg-white px-2.5 py-1.5";
+const TABELLE = {
+  zelle: "px-2 py-1.5",
+  className: "mt-3 min-w-full divide-y divide-slate-200 text-left text-xs",
+};
+
+interface PlanungWerte {
+  befristet_bis: string;
+  abgang_voraussichtlich: string;
+  abgang_art: string;
+  abgang_sicherheit: string;
+}
+
+function planungAusPerson(p: PersonenblattDaten["person"]): PlanungWerte {
+  const abgang = p.abgang_voraussichtlich ?? "";
+  return {
+    befristet_bis: p.befristet_bis ?? "",
+    abgang_voraussichtlich: abgang,
+    abgang_art: abgang ? (p.abgang_art ?? "") : "",
+    abgang_sicherheit: abgang ? (p.abgang_sicherheit ?? "") : "",
+  };
+}
+
+function planungZuApi(w: PlanungWerte) {
+  const abgang = w.abgang_voraussichtlich.trim() || null;
+  return {
+    befristet_bis: w.befristet_bis.trim() || null,
+    abgang_voraussichtlich: abgang,
+    abgang_art: (abgang && w.abgang_art.trim()) || null,
+    abgang_sicherheit: (abgang && w.abgang_sicherheit) || null,
+  };
+}
+
+function planungAusApi(a: ReturnType<typeof planungZuApi>): PlanungWerte {
+  return {
+    befristet_bis: a.befristet_bis ?? "",
+    abgang_voraussichtlich: a.abgang_voraussichtlich ?? "",
+    abgang_art: a.abgang_art ?? "",
+    abgang_sicherheit: a.abgang_sicherheit ?? "",
+  };
+}
+
+function planungGleich(a: PlanungWerte, b: PlanungWerte): boolean {
+  return (
+    a.befristet_bis === b.befristet_bis &&
+    a.abgang_voraussichtlich === b.abgang_voraussichtlich &&
+    a.abgang_art === b.abgang_art &&
+    a.abgang_sicherheit === b.abgang_sicherheit
+  );
+}
+
+/** Karte mit Überschrift; `leer` erscheint anstelle des Inhalts, wenn nichts eingetragen ist. */
+function BlattKarte({ titel, leer, children }: { titel: ReactNode; leer: string | false; children: ReactNode }) {
+  return (
+    <div className="print-break-inside-avoid min-w-0 rounded-lg border border-slate-200 bg-white p-4">
+      <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">{titel}</h3>
+      {leer ? <p className="mt-2 text-sm text-slate-500">{leer}</p> : children}
+    </div>
+  );
 }
 
 export function PersonenblattClient({
@@ -32,7 +97,7 @@ export function PersonenblattClient({
   schreibgeschuetzt,
 }: {
   blatt: PersonenblattDaten;
-  abgangsvorschau: AbgangsvorschauData;
+  abgangsvorschau: AbgangsvorschauAnsicht;
   initialVereinbarungen?: VereinbarungDetailRec[];
   aufgabenOptionen?: Array<{ aufgabe_id: string; bezeichnung: string; art: string }>;
   schuleName: string;
@@ -45,40 +110,99 @@ export function PersonenblattClient({
   const [editOpen, setEditOpen] = useState(false);
   const [showAbgangSim, setShowAbgangSim] = useState(false);
 
-  const [befristetBis, setBefristetBis] = useState(blatt.person.befristet_bis ?? "");
-  const [abgangDatum, setAbgangDatum] = useState(blatt.person.abgang_voraussichtlich ?? "");
-  const [abgangArt, setAbgangArt] = useState(blatt.person.abgang_art ?? "");
-  const [abgangSicherheit, setAbgangSicherheit] = useState<string>(blatt.person.abgang_sicherheit ?? "");
-  const [saving, setSaving] = useState(false);
-  const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [gespeichertPlanung, setGespeichertPlanung] = useState<PlanungWerte>(() => planungAusPerson(blatt.person));
+  const gespeichertPlanungRef = useRef(gespeichertPlanung);
+  gespeichertPlanungRef.current = gespeichertPlanung;
+
+  useEffect(() => {
+    const ausBlatt = planungAusPerson(blatt.person);
+    setGespeichertPlanung((alt) => (planungGleich(alt, ausBlatt) ? alt : ausBlatt));
+  }, [
+    blatt.person.befristet_bis,
+    blatt.person.abgang_voraussichtlich,
+    blatt.person.abgang_art,
+    blatt.person.abgang_sicherheit,
+  ]);
+
+  const planung = useFormular(() => planungAusPerson(blatt.person));
+  const { busy: saving, msg, setMsg, sende } = useAktion();
+  const schliesseMeldung = useCallback(() => setMsg(null), [setMsg]);
+
+  const planungOffen = editOpen && !schreibgeschuetzt && !planungGleich(planung.werte, gespeichertPlanung);
+  useUngespeichert(planungOffen);
+
+  const aktionLaeuftRef = useRef(false);
+  const schreibgeschuetztRef = useRef(schreibgeschuetzt);
+  schreibgeschuetztRef.current = schreibgeschuetzt;
+  const planungOffenRef = useRef(planungOffen);
+  planungOffenRef.current = planungOffen;
+
+  const rueckmeldung = useMemo(
+    () =>
+      msg
+        ? {
+            ...msg,
+            rueckgaengig: !schreibgeschuetzt && !saving ? msg.rueckgaengig : undefined,
+          }
+        : null,
+    [msg, schreibgeschuetzt, saving],
+  );
+
+  function schliessePlanungFormular() {
+    if (!darfVerwerfen(planungOffen)) return;
+    planung.setze(gespeichertPlanungRef.current);
+    setEditOpen(false);
+  }
 
   async function handleSavePlanung(e: React.FormEvent) {
     e.preventDefault();
-    setMsg(null);
-    setSaving(true);
+    if (schreibgeschuetztRef.current || aktionLaeuftRef.current) return;
+    const neu = planungZuApi(planung.werte);
+    const neuForm = planungAusApi(neu);
+    const vorher = planungZuApi(gespeichertPlanungRef.current);
+    const vorherForm = planungAusApi(vorher);
+    const geaendert = JSON.stringify(neu) !== JSON.stringify(vorher);
+    const url = `/api/personen/${encodeURIComponent(blatt.person.person_id)}`;
+
+    aktionLaeuftRef.current = true;
     try {
-      const res = await fetch(`/api/personen/${encodeURIComponent(blatt.person.person_id)}`, {
+      await sende(url, neu, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          befristet_bis: befristetBis.trim() || null,
-          abgang_voraussichtlich: abgangDatum.trim() || null,
-          abgang_art: abgangDatum.trim() ? abgangArt.trim() || null : null,
-          abgang_sicherheit: abgangDatum.trim() ? abgangSicherheit || null : null,
-        }),
+        fallback: "Speichern fehlgeschlagen.",
+        erfolg: "Planungsdaten (Befristung / Abgang) gespeichert.",
+        rueckgaengig: () =>
+          geaendert && !schreibgeschuetztRef.current
+            ? async () => {
+                if (schreibgeschuetztRef.current || aktionLaeuftRef.current) return;
+                if (!darfVerwerfen(planungOffenRef.current)) return;
+                aktionLaeuftRef.current = true;
+                try {
+                  await sende(url, vorher, {
+                    method: "PATCH",
+                    fallback: "Vorherige Befristungs- und Abgangsdaten konnten nicht wiederhergestellt werden.",
+                    erfolg: "Vorherige Befristungs- und Abgangsdaten wiederhergestellt.",
+                    danach: () => {
+                      gespeichertPlanungRef.current = vorherForm;
+                      setGespeichertPlanung(vorherForm);
+                      planung.setze(vorherForm);
+                      router.refresh();
+                    },
+                  });
+                } finally {
+                  aktionLaeuftRef.current = false;
+                }
+              }
+            : null,
+        danach: () => {
+          gespeichertPlanungRef.current = neuForm;
+          setGespeichertPlanung(neuForm);
+          planung.setze(neuForm);
+          setEditOpen(false);
+          router.refresh();
+        },
       });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok) {
-        setMsg({ type: "err", text: data.error || "Speichern fehlgeschlagen." });
-        return;
-      }
-      setMsg({ type: "ok", text: "Planungsdaten (Befristung / Abgang) gespeichert." });
-      setEditOpen(false);
-      router.refresh();
-    } catch {
-      setMsg({ type: "err", text: "Netzwerkfehler beim Speichern." });
     } finally {
-      setSaving(false);
+      aktionLaeuftRef.current = false;
     }
   }
 
@@ -105,12 +229,12 @@ export function PersonenblattClient({
             Personenblatt (Schutzklasse 1 – Tatsachenteil zur stillen Kontrolle)
           </div>
           <div className="text-xs font-mono">
-            {schuleName} · Stand {druckDatum}
+            {schuleName} · Stand {formatiereDatumDe(druckDatum)}
           </div>
         </div>
         <div className="mt-1 text-sm">
           Planstand: <strong>{blatt.planstand.halbjahr}</strong> ({blatt.planstand.art},{" "}
-          {blatt.planstand.gilt_ab} bis {blatt.planstand.gilt_bis})
+          {formatiereZeitraumDe(blatt.planstand.gilt_ab, blatt.planstand.gilt_bis)})
         </div>
       </div>
 
@@ -123,45 +247,38 @@ export function PersonenblattClient({
           <button
             type="button"
             onClick={() => setShowAbgangSim((prev) => !prev)}
-            className={`rounded px-3 py-1.5 text-xs font-medium ${
-              showAbgangSim
-                ? "bg-amber-800 text-white"
-                : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-            }`}
+            className={umschalter(showAbgangSim, "px-3 py-1.5 text-xs font-medium", "bg-amber-800 text-white")}
           >
             {showAbgangSim ? "Abgangsvorschau ausblenden" : "Abgangsvorschau simulieren"}
           </button>
-          {!schreibgeschuetzt && (
-            <button
-              type="button"
-              onClick={() => setEditOpen((prev) => !prev)}
+          {blatt.person.personalgruppe === "Lehrkraft" && !blatt.person.ist_platzhalter && (
+            <Link
+              href={`/varianten/ausfall?plan=${encodeURIComponent(blatt.planstand.plan_id)}&person=${encodeURIComponent(blatt.person.person_id)}`}
               className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
-              {editOpen ? "Bearbeitung schließen" : "Befristung / Abgang bearbeiten"}
-            </button>
+              Ausfall durchrechnen
+            </Link>
           )}
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-          >
-            Personenblatt drucken (stille Kontrolle)
-          </button>
+          {!schreibgeschuetzt && (
+            <Knopf
+              disabled={saving}
+              onClick={() => {
+                if (editOpen) {
+                  schliessePlanungFormular();
+                } else {
+                  planung.setze(gespeichertPlanungRef.current);
+                  setEditOpen(true);
+                }
+              }}
+            >
+              {editOpen ? "Bearbeitung schließen" : "Befristung / Abgang bearbeiten"}
+            </Knopf>
+          )}
+          <Knopf art="dunkel" onClick={() => window.print()}>Personenblatt drucken (stille Kontrolle)</Knopf>
         </div>
       </div>
 
-      {msg && (
-        <div
-          role={msg.type === "err" ? "alert" : "status"}
-          className={`no-print rounded-lg border px-4 py-3 text-sm ${
-            msg.type === "err"
-              ? "border-red-300 bg-red-50 text-red-900"
-              : "border-emerald-300 bg-emerald-50 text-emerald-900"
-          }`}
-        >
-          {msg.text}
-        </div>
-      )}
+      <Rueckmeldung msg={rueckmeldung} onSchliessen={schliesseMeldung} />
 
       {/* Bearbeitungsformular Befristung / Abgang (nicht im Druck) */}
       {editOpen && !schreibgeschuetzt && (
@@ -173,69 +290,48 @@ export function PersonenblattClient({
             Befristung & voraussichtlichen Abgang pflegen (Schutzklasse 1)
           </h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
-            <label className="space-y-1">
-              <span className="block font-medium text-slate-700">Befristet bis</span>
-              <input
-                type="date"
-                value={befristetBis}
-                onChange={(e) => setBefristetBis(e.target.value)}
-                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="block font-medium text-slate-700">Voraussichtlicher Abgang</span>
-              <input
-                type="date"
-                value={abgangDatum}
-                onChange={(e) => setAbgangDatum(e.target.value)}
-                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="block font-medium text-slate-700">Abgangssicherheit</span>
-              <select
-                value={abgangSicherheit}
-                onChange={(e) => setAbgangSicherheit(e.target.value)}
-                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-              >
-                <option value="">– keine –</option>
-                <option value="feststehend">feststehend</option>
-                <option value="angekündigt">angekündigt</option>
-                <option value="rechnerisch">rechnerisch</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="block font-medium text-slate-700">Abgangsart (sachlich)</span>
-              <select
-                value={abgangArt}
-                onChange={(e) => setAbgangArt(e.target.value)}
-                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-              >
-                <option value="">– keine Angabe –</option>
-                <option value="Ruhestand">Ruhestand</option>
-                <option value="Versetzung">Versetzung</option>
-                <option value="Befristungsende">Befristungsende</option>
-                <option value="Vorbereitungsdienst-Ende">Vorbereitungsdienst-Ende</option>
-                <option value="Abordnung-Ende">Abordnung-Ende</option>
-                <option value="Sonstiges">Sonstiges</option>
-              </select>
-            </label>
+            <TextFeld
+              label="Befristet bis"
+              {...FELD}
+              type="date"
+              {...planung.feld("befristet_bis")}
+              className={DATUM}
+            />
+            <TextFeld
+              label="Voraussichtlicher Abgang"
+              {...FELD}
+              type="date"
+              {...planung.feld("abgang_voraussichtlich")}
+              className={DATUM}
+            />
+            <AuswahlFeld
+              label="Abgangssicherheit"
+              {...FELD}
+              leer="– keine –"
+              optionen={["feststehend", "angekündigt", "rechnerisch"]}
+              {...planung.feld("abgang_sicherheit")}
+              className={LISTE}
+            />
+            <AuswahlFeld
+              label="Abgangsart (sachlich)"
+              {...FELD}
+              leer="– keine Angabe –"
+              optionen={ABGANGSARTEN}
+              {...planung.feld("abgang_art")}
+              className={LISTE}
+            />
           </div>
           <div className="flex items-center gap-2">
-            <button
+            <Knopf
+              art="dunkel"
+              mass="px-3.5 py-1.5 text-xs font-medium"
+              zusatz="disabled:opacity-50"
               type="submit"
               disabled={saving}
-              className="rounded bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
             >
               {saving ? "Speichere…" : "Änderungen speichern"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setEditOpen(false)}
-              className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Abbrechen
-            </button>
+            </Knopf>
+            <Knopf disabled={saving} onClick={schliessePlanungFormular}>Abbrechen</Knopf>
           </div>
         </form>
       )}
@@ -318,8 +414,7 @@ export function PersonenblattClient({
                 {blatt.person.kuerzel}
               </span>
               <h2 className="text-xl font-semibold text-slate-900">
-                {blatt.person.name}
-                {blatt.person.vorname ? `, ${blatt.person.vorname}` : ""}
+                {nameVorname(blatt.person)}
               </h2>
               {blatt.person.ist_platzhalter && (
                 <span className="rounded bg-purple-100 px-2 py-0.5 text-xs font-semibold text-purple-900">
@@ -334,16 +429,16 @@ export function PersonenblattClient({
             </p>
           </div>
           <div className="text-right text-xs text-slate-600">
-            {blatt.person.befristet_bis && (
+            {gespeichertPlanung.befristet_bis && (
               <div>
-                Befristet bis: <strong className="font-mono">{blatt.person.befristet_bis}</strong>
+                Befristet bis: <strong className="font-mono">{formatiereDatumDe(gespeichertPlanung.befristet_bis)}</strong>
               </div>
             )}
-            {blatt.person.abgang_voraussichtlich && blatt.person.abgang_sicherheit !== "rechnerisch" && (
+            {gespeichertPlanung.abgang_voraussichtlich && gespeichertPlanung.abgang_sicherheit !== "rechnerisch" && (
               <div className="no-print">
-                Abgang ({blatt.person.abgang_sicherheit}):{" "}
-                <strong className="font-mono">{blatt.person.abgang_voraussichtlich}</strong>
-                {blatt.person.abgang_art ? ` (${blatt.person.abgang_art})` : ""}
+                Abgang ({gespeichertPlanung.abgang_sicherheit}):{" "}
+                <strong className="font-mono">{formatiereDatumDe(gespeichertPlanung.abgang_voraussichtlich)}</strong>
+                {gespeichertPlanung.abgang_art ? ` (${gespeichertPlanung.abgang_art})` : ""}
               </div>
             )}
           </div>
@@ -358,27 +453,13 @@ export function PersonenblattClient({
               <div className="mt-2 flex flex-wrap items-baseline justify-between gap-3">
                 <div className="font-mono text-sm text-slate-900">
                   {formatHours(kr.umfang_ch)} Pflicht
-                  {kr.ermaessigung_ch > 0 && ` − ${formatHours(kr.ermaessigung_ch)} Ermäßigung`}
-                  {kr.abwesenheit_ch > 0 && ` − ${formatHours(kr.abwesenheit_ch)} Abwesenheit`}
-                  {kr.andere_schule_ch > 0 && ` − ${formatHours(kr.andere_schule_ch)} andere Schule`}
-                  {kr.mehrleistung_ch > 0 && ` + ${formatHours(kr.mehrleistung_ch)} Mehrleistung`}
-                  {kr.anrechnung_ch > 0 && ` − ${formatHours(kr.anrechnung_ch)} Anrechnung`} ={" "}
+                  {kopfrechnungText(kr, true)} ={" "}
                   <strong>{formatHours(kr.unterrichtssoll_ch)} Std. Unterrichtssoll</strong>
                 </div>
                 <div className="font-mono text-sm">
                   Ist: <strong>{formatHours(kr.unterricht_ist_ch + kr.doppelbesetzung_ch)} Std.</strong> ·
                   Saldo:{" "}
-                  <strong
-                    className={
-                      Math.abs(kr.saldo_ch) > 300
-                        ? "text-red-800"
-                        : Math.abs(kr.saldo_ch) > 100
-                          ? "text-amber-900"
-                          : "text-emerald-800"
-                    }
-                  >
-                    {formatHours(kr.saldo_ch, true)} Std.
-                  </strong>
+                  <strong className={saldoFarbe(kr.saldo_ch)}>{formatHours(kr.saldo_ch, true)} Std.</strong>
                 </div>
               </div>
             ) : (
@@ -393,7 +474,7 @@ export function PersonenblattClient({
                 <ul className="mt-1 space-y-0.5 font-mono">
                   {blatt.kapazitaeten.map((k) => (
                     <li key={`${k.plan_id}-${k.gilt_ab}`}>
-                      {k.gilt_ab} bis {k.gilt_bis}: Umfang {formatHours(k.umfang_ch)} Std., Erm.{" "}
+                      {formatiereZeitraumDe(k.gilt_ab, k.gilt_bis)}: Umfang {formatHours(k.umfang_ch)} Std., Erm.{" "}
                       {formatHours(k.ermaessigung_ch)}, Abw. {formatHours(k.abwesenheit_ch)}, Status:{" "}
                       {k.einsatzstatus}
                     </li>
@@ -407,168 +488,140 @@ export function PersonenblattClient({
 
       {/* Zone 2: Aktueller Unterricht & Aufgaben */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="print-break-inside-avoid rounded-lg border border-slate-200 bg-white p-4">
-          <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-            Unterrichtseinsatz ({blatt.unterricht.length} Lerngruppen)
-          </h3>
-          {blatt.unterricht.length === 0 ? (
-            <p className="mt-2 text-sm text-slate-500">Kein Unterrichtseinsatz im gewählten Planstand.</p>
-          ) : (
-            <table className="mt-3 min-w-full divide-y divide-slate-200 text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="px-2 py-1.5">Fach / Gruppe</th>
-                  <th className="px-2 py-1.5">Stufe</th>
-                  <th className="px-2 py-1.5">Zeitraum / Status</th>
-                  <th className="px-2 py-1.5">Qualifikation</th>
-                  <th className="px-2 py-1.5 text-right">Deputat</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {blatt.unterricht.map((u) => {
-                  const istSpaetererWechsel = !u.wirksam_zum_beginn && u.gilt_ab > blatt.planstand.gilt_ab;
-                  const istVerdraengt = !u.wirksam_zum_beginn && !istSpaetererWechsel;
-                  return (
-                    <tr
-                      key={`${u.lerngruppe_id}-${u.ebene}-${u.gilt_ab}`}
-                      className={
-                        istVerdraengt
-                          ? "no-print bg-slate-50/80 text-slate-500"
-                          : istSpaetererWechsel
-                            ? "bg-blue-50/40"
-                            : ""
-                      }
-                    >
-                      <td className="px-2 py-1.5 font-medium text-slate-900">
-                        {u.fach_kuerzel} · {u.bezeichnung}
-                        {u.doppelbesetzung && <span className="ml-1 text-slate-500">(Doppelbes.)</span>}
-                        {istSpaetererWechsel && (
-                          <span className="ml-1.5 rounded bg-blue-100 px-1 py-0.5 text-[10px] font-medium text-blue-900">
-                            ab {u.gilt_ab}
-                          </span>
-                        )}
-                        {istVerdraengt && (
-                          <span className="ml-1.5 rounded bg-slate-200 px-1 py-0.5 text-[10px] font-medium text-slate-700">
-                            verdrängt ({u.ebene})
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-2 py-1.5 text-slate-600">{u.stufe}</td>
-                      <td className="px-2 py-1.5 font-mono text-slate-600">
-                        {u.gilt_ab}–{u.gilt_bis}
-                        <div className="no-print font-sans text-[10px] text-slate-400">{u.ebene}</div>
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <span
-                          className={
-                            u.rang === "fachfremd"
-                              ? "font-semibold text-amber-900"
-                              : "text-slate-600"
-                          }
-                        >
-                          {u.rang}
-                        </span>
-                      </td>
-                      <td className="px-2 py-1.5 text-right font-mono font-semibold text-slate-900">
-                        {formatHours(u.deputat_stunden_ch)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        <div className="print-break-inside-avoid rounded-lg border border-slate-200 bg-white p-4">
-          <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-            Aufgaben & Funktionen ({blatt.aufgaben.length})
-          </h3>
-          {blatt.aufgaben.length === 0 ? (
-            <p className="mt-2 text-sm text-slate-500">Keine weiteren Aufgaben im gewählten Planstand.</p>
-          ) : (
-            <table className="mt-3 min-w-full divide-y divide-slate-200 text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="px-2 py-1.5">Aufgabe</th>
-                  <th className="px-2 py-1.5">Rolle / Detail</th>
-                  <th className="px-2 py-1.5 text-right">Anrechnung</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {blatt.aufgaben.map((a) => (
-                  <tr key={a.einsatz_id}>
+        <BlattKarte
+          titel={<>Unterrichtseinsatz ({blatt.unterricht.length} Lerngruppen)</>}
+          leer={blatt.unterricht.length === 0 && "Kein Unterrichtseinsatz im gewählten Planstand."}
+        >
+          <div className="overflow-x-auto max-w-full print:overflow-visible">
+            <Tabelle
+              kopf={["Fach / Gruppe", "Stufe", "Zeitraum / Status", "Qualifikation", ["Deputat", "text-right"]]}
+              {...TABELLE}
+            >
+              {blatt.unterricht.map((u) => {
+                const istSpaetererWechsel = !u.wirksam_zum_beginn && u.gilt_ab > blatt.planstand.gilt_ab;
+                const istVerdraengt = !u.wirksam_zum_beginn && !istSpaetererWechsel;
+                return (
+                  <tr
+                    key={`${u.lerngruppe_id}-${u.ebene}-${u.gilt_ab}`}
+                    className={
+                      istVerdraengt
+                        ? "no-print bg-slate-50/80 text-slate-500"
+                        : istSpaetererWechsel
+                          ? "bg-blue-50/40"
+                          : ""
+                    }
+                  >
                     <td className="px-2 py-1.5 font-medium text-slate-900">
-                      {a.bezeichnung}
-                      {a.gvp_bereich && (
-                        <div className="text-[11px] font-normal text-slate-500">{a.gvp_bereich}</div>
+                      {u.fach_kuerzel} · {u.bezeichnung}
+                      {u.doppelbesetzung && <span className="ml-1 text-slate-500">(Doppelbes.)</span>}
+                      {istSpaetererWechsel && (
+                        <span className="ml-1.5 rounded bg-blue-100 px-1 py-0.5 text-[10px] font-medium text-blue-900">
+                          ab {formatiereDatumDe(u.gilt_ab)}
+                        </span>
+                      )}
+                      {istVerdraengt && (
+                        <span className="ml-1.5 rounded bg-slate-200 px-1 py-0.5 text-[10px] font-medium text-slate-700">
+                          verdrängt ({u.ebene})
+                        </span>
                       )}
                     </td>
-                    <td className="px-2 py-1.5 text-slate-600">
-                      {a.rolle}
-                      {a.detail ? ` (${a.detail})` : ""}
+                    <td className="px-2 py-1.5 text-slate-600">{u.stufe}</td>
+                    <td className="px-2 py-1.5 font-mono text-slate-600">
+                      {formatiereZeitraumDe(u.gilt_ab, u.gilt_bis)}
+                      <div className="no-print font-sans text-[10px] text-slate-400">{u.ebene}</div>
                     </td>
-                    <td className="px-2 py-1.5 text-right font-mono text-slate-900">
-                      {a.anrechnungsstunden_ch > 0
-                        ? `${formatHours(a.anrechnungsstunden_ch)} (${a.anrechnung_aus ?? "Topf"})`
-                        : "–"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </div>
-
-      {/* Zone 3: Formale Qualifikationen & Nachweise (Klasse 1) */}
-      <div className="print-break-inside-avoid rounded-lg border border-slate-200 bg-white p-4">
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-          Formale Qualifikationen & Pflichtnachweise ({blatt.qualifikationen.length})
-        </h3>
-        {blatt.qualifikationen.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-500">Keine formalen Qualifikationen eingetragen.</p>
-        ) : (
-          <table className="mt-3 min-w-full divide-y divide-slate-200 text-left text-xs">
-            <thead className="bg-slate-50 text-slate-600">
-              <tr>
-                <th className="px-2 py-1.5">Bezeichnung</th>
-                <th className="px-2 py-1.5">Art</th>
-                <th className="px-2 py-1.5">Stufe</th>
-                <th className="px-2 py-1.5">Nachweis</th>
-                <th className="px-2 py-1.5">Gültig bis</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {blatt.qualifikationen.map((q, i) => (
-                <tr key={`${q.qualifikation_id}-${i}`}>
-                  <td className="px-2 py-1.5 font-medium text-slate-900">{q.bezeichnung}</td>
-                  <td className="px-2 py-1.5 text-slate-600">{q.art}</td>
-                  <td className="px-2 py-1.5 text-slate-600">{q.stufe ?? "–"}</td>
-                  <td className="px-2 py-1.5 text-slate-600">{q.nachweis}</td>
-                  <td className="px-2 py-1.5 font-mono">
-                    {q.gueltig_bis ? (
+                    <td className="px-2 py-1.5">
                       <span
                         className={
-                          q.status === "abgelaufen"
-                            ? "font-semibold text-red-800"
-                            : q.status === "bald_ablaufend"
-                              ? "font-semibold text-amber-900"
-                              : "text-slate-700"
+                          u.rang === "fachfremd"
+                            ? "font-semibold text-amber-900"
+                            : "text-slate-600"
                         }
                       >
-                        {q.gueltig_bis}
+                        {u.rang}
                       </span>
-                    ) : (
-                      "unbefristet"
+                    </td>
+                    <td className="px-2 py-1.5 text-right font-mono font-semibold text-slate-900">
+                      {formatHours(u.deputat_stunden_ch)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </Tabelle>
+          </div>
+        </BlattKarte>
+
+        <BlattKarte
+          titel={<>Aufgaben & Funktionen ({blatt.aufgaben.length})</>}
+          leer={blatt.aufgaben.length === 0 && "Keine weiteren Aufgaben im gewählten Planstand."}
+        >
+          <div className="overflow-x-auto max-w-full print:overflow-visible">
+            <Tabelle
+              kopf={["Aufgabe", "Rolle / Detail", ["Anrechnung", "text-right"]]}
+              {...TABELLE}
+            >
+              {blatt.aufgaben.map((a) => (
+                <tr key={a.einsatz_id}>
+                  <td className="px-2 py-1.5 font-medium text-slate-900">
+                    {a.bezeichnung}
+                    {a.gvp_bereich && (
+                      <div className="text-[11px] font-normal text-slate-500">{a.gvp_bereich}</div>
                     )}
+                  </td>
+                  <td className="px-2 py-1.5 text-slate-600">
+                    {a.rolle}
+                    {a.detail ? ` (${a.detail})` : ""}
+                  </td>
+                  <td className="px-2 py-1.5 text-right font-mono text-slate-900">
+                    {a.anrechnungsstunden_ch > 0
+                      ? `${formatHours(a.anrechnungsstunden_ch)} (${a.anrechnung_aus ?? "Topf"})`
+                      : "–"}
                   </td>
                 </tr>
               ))}
-            </tbody>
-          </table>
-        )}
+            </Tabelle>
+          </div>
+        </BlattKarte>
       </div>
+
+      {/* Zone 3: Formale Qualifikationen & Nachweise (Klasse 1) */}
+      <BlattKarte
+        titel={<>Formale Qualifikationen & Pflichtnachweise ({blatt.qualifikationen.length})</>}
+        leer={blatt.qualifikationen.length === 0 && "Keine formalen Qualifikationen eingetragen."}
+      >
+        <div className="overflow-x-auto max-w-full print:overflow-visible">
+          <Tabelle
+            kopf={["Bezeichnung", "Art", "Stufe", "Nachweis", "Gültig bis"]}
+            {...TABELLE}
+          >
+            {blatt.qualifikationen.map((q, i) => (
+              <tr key={`${q.qualifikation_id}-${i}`}>
+                <td className="px-2 py-1.5 font-medium text-slate-900">{q.bezeichnung}</td>
+                <td className="px-2 py-1.5 text-slate-600">{q.art}</td>
+                <td className="px-2 py-1.5 text-slate-600">{q.stufe ?? "–"}</td>
+                <td className="px-2 py-1.5 text-slate-600">{q.nachweis}</td>
+                <td className="px-2 py-1.5 font-mono">
+                  {q.gueltig_bis ? (
+                    <span
+                      className={
+                        q.status === "abgelaufen"
+                          ? "font-semibold text-red-800"
+                          : q.status === "bald_ablaufend"
+                            ? "font-semibold text-amber-900"
+                            : "text-slate-700"
+                      }
+                    >
+                      {formatiereDatumDe(q.gueltig_bis)}
+                    </span>
+                  ) : (
+                    "unbefristet"
+                  )}
+                </td>
+              </tr>
+            ))}
+          </Tabelle>
+        </div>
+      </BlattKarte>
 
       {/* Einsatzgeschichte (einklappbar, im Druck ausgeblendet) */}
       {blatt.geschichte.length > 1 && (

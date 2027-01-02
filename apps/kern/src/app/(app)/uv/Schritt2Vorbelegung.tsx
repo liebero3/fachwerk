@@ -1,242 +1,161 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
-import type { UvWorkspaceDaten } from "@fachwerk/fach";
+import type { UvLehrkraftZeile } from "@fachwerk/fach";
+import { Tabelle } from "@/components/ui";
+import { Auswahl, Knopf, Marke } from "@/components/ui-formular";
+import { Fachleiste, rechts, stundenAlsCh, umgeschaltet, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 
-export function Schritt2Vorbelegung({
-  ws,
-  selectedFachId,
-  onSelectFach,
-  kannSchreiben,
-  onOpenLerngruppe,
-  onMutateDone,
-}: {
-  ws: UvWorkspaceDaten;
-  selectedFachId: string;
-  onSelectFach: (fid: string) => void;
-  kannSchreiben: boolean;
-  onOpenLerngruppe: (lgId: string) => void;
-  onMutateDone: (msg: string) => void;
-}) {
-  const router = useRouter();
+const SPALTEN = [
+  "Jg.",
+  "Klasse / Kurs",
+  "Kursart",
+  "Std.",
+  "Halbjahre",
+  "Vorjahr",
+  "📌 Vorbelegung (SL)",
+  "Aktuell wirksam",
+];
+
+const personOption = (lk: UvLehrkraftZeile) => [lk.person_id, `${lk.kuerzel} – ${lk.name}`] as const;
+
+function PersonenOptionen({ label, personen }: { label: string; personen: UvLehrkraftZeile[] }) {
+  if (personen.length === 0) return null;
+  return (
+    <optgroup label={label}>
+      {personen.map(personOption).map(([id, text]) => (
+        <option key={id} value={id}>
+          {text}
+        </option>
+      ))}
+    </optgroup>
+  );
+}
+
+export function Schritt2Vorbelegung() {
+  const { ws, fachId, kannSchreiben, oeffneLerngruppe, setzeEntwuerfe, aktuellePlanVersion } = useUv();
   const [subTab, setSubTab] = useState<"lerngruppen" | "fachrahmen">("lerngruppen");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  // Fachrahmen Formular
-  const [frPersonId, setFrPersonId] = useState(ws.lehrkraefte[0]?.person_id ?? "");
-  const [frStufe, setFrStufe] = useState<"alle" | "Sek I" | "Sek II">("alle");
-  const [frStd, setFrStd] = useState("12");
-  const [frTol, setFrTol] = useState("1");
+  const { busy, sendeUv } = useUvAktion();
+  const [fr, setFr] = useState({
+    personId: ws.lehrkraefte[0]?.person_id ?? "",
+    stufe: "alle" as "alle" | "Sek I" | "Sek II",
+    std: "12",
+    tol: "1",
+  });
 
   const fachLgs = useMemo(
-    () => ws.lerngruppen.filter((l) => l.fach_id === selectedFachId),
-    [ws.lerngruppen, selectedFachId],
+    () => ws.lerngruppen.filter((l) => l.fach_id === fachId),
+    [ws.lerngruppen, fachId],
   );
-  const fachMeta = ws.faecher.find((f) => f.fach_id === selectedFachId);
+  const fachMeta = ws.faecher.find((f) => f.fach_id === fachId);
   const fachGesperrt = fachMeta?.status === "entschieden";
+  const darfVorbelegen = kannSchreiben && !fachGesperrt;
 
   const qualLehrkraefteFuerFach = useMemo(() => {
     return ws.lehrkraefte.filter((lk) => {
-      const q = lk.qualifikationen_je_fach[selectedFachId];
+      const q = lk.qualifikationen_je_fach[fachId];
       return Boolean(q && (q.sek1 || q.sek2));
     });
-  }, [ws.lehrkraefte, selectedFachId]);
+  }, [ws.lehrkraefte, fachId]);
 
-  function toggleId(id: string) {
-    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  }
-
-  function selectAlleMitVorgaenger() {
-    setSelectedIds(fachLgs.filter((l) => l.vorgaenger_person_id).map((l) => l.lerngruppe_id));
-  }
-
-  function selectQ2MitVorgaenger() {
+  function waehleMitVorgaenger(jahrgang?: string) {
     setSelectedIds(
-      fachLgs.filter((l) => l.jahrgang.toUpperCase() === "Q2" && l.vorgaenger_person_id).map((l) => l.lerngruppe_id),
+      fachLgs
+        .filter((l) => l.vorgaenger_person_id && (!jahrgang || l.jahrgang.toUpperCase() === jahrgang))
+        .map((l) => l.lerngruppe_id),
     );
   }
 
   async function handleSammelVorbelegung() {
     if (selectedIds.length === 0) return;
-    setErr(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "vorbelegung_sammel",
-          plan_id: ws.plan.plan_id,
-          lerngruppe_ids: selectedIds,
-        }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        vorbelegt?: number;
-        uebersprungen?: number;
-        error?: string;
-      };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "Sammel-Vorbelegung fehlgeschlagen.");
-        return;
+    const daten = await sendeUv<{ vorbelegt?: number; uebersprungen?: number }>(
+      "vorbelegung_sammel",
+      { lerngruppe_ids: selectedIds },
+      {
+        fehler: "Sammel-Vorbelegung fehlgeschlagen.",
+        erfolg: (d) =>
+          `📌 ${d.vorbelegt ?? 0} Lerngruppen mit bisheriger Lehrkraft vorbelegt${
+            d.uebersprungen ? ` (${d.uebersprungen} übersprungen)` : ""
+          }.`,
+        umkehrbar: (d) => (d.vorbelegt ?? 0) > 0,
+      },
+    );
+    if (daten) {
+      if ((daten.vorbelegt ?? 0) > 0) {
+        setzeEntwuerfe("kuerzel", Object.fromEntries(selectedIds.map((id) => [id, null])));
       }
       setSelectedIds([]);
-      onMutateDone(
-        `📌 ${json.vorbelegt ?? 0} Lerngruppen mit bisheriger Lehrkraft vorbelegt${
-          json.uebersprungen ? ` (${json.uebersprungen} übersprungen)` : ""
-        }.`,
-      );
-      router.refresh();
-    } catch {
-      setErr("Netzwerkfehler.");
-    } finally {
-      setBusy(false);
     }
   }
 
   async function handleEinzelVorbelegung(lgId: string, personId: string | null) {
-    setErr(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "vorbelegung_setzen",
-          plan_id: ws.plan.plan_id,
-          lerngruppe_id: lgId,
-          person_id: personId,
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "Vorbelegung konnte nicht gespeichert werden.");
-        return;
-      }
-      onMutateDone(personId ? "📌 Vorbelegung gespeichert." : "Vorbelegung entfernt.");
-      router.refresh();
-    } catch {
-      setErr("Netzwerkfehler.");
-    } finally {
-      setBusy(false);
-    }
+    const ok = await sendeUv("vorbelegung_setzen", { lerngruppe_id: lgId, person_id: personId }, {
+      fehler: "Vorbelegung konnte nicht gespeichert werden.",
+      erfolg: personId ? "📌 Vorbelegung gespeichert." : "Vorbelegung entfernt.",
+      umkehrbar: true,
+    });
+    if (ok) setzeEntwuerfe("kuerzel", { [lgId]: null });
   }
 
   async function handleSaveFachrahmen(e: React.FormEvent) {
     e.preventDefault();
-    if (!frPersonId || !selectedFachId) return;
-    setErr(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "fachrahmen_speichern",
-          plan_id: ws.plan.plan_id,
-          person_id: frPersonId,
-          fach_id: selectedFachId,
-          stufe: frStufe,
-          stunden_soll_ch: Math.round(Number(frStd.replace(",", ".")) * 100),
-          toleranz_ch: Math.round(Number(frTol.replace(",", ".")) * 100),
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setErr(json.error || "Fachrahmen konnte nicht gespeichert werden.");
-        return;
-      }
-      onMutateDone("Optionaler Fachrahmen gespeichert.");
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    if (!fr.personId || !fachId) return;
+    await sendeUv<{ version?: number }>(
+      "fachrahmen_speichern",
+      {
+        person_id: fr.personId,
+        fach_id: fachId,
+        stufe: fr.stufe,
+        stunden_soll_ch: stundenAlsCh(fr.std),
+        toleranz_ch: stundenAlsCh(fr.tol),
+        erwartete_version: aktuellePlanVersion(),
+      },
+      { fehler: "Fachrahmen konnte nicht gespeichert werden.", erfolg: "Optionaler Fachrahmen gespeichert." },
+    );
   }
 
-  async function handleDeleteFachrahmen(personId: string, stufe: string) {
-    setBusy(true);
-    try {
-      await fetch("/api/uv", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          aktion: "fachrahmen_entfernen",
-          plan_id: ws.plan.plan_id,
-          person_id: personId,
-          fach_id: selectedFachId,
-          stufe,
-        }),
-      });
-      onMutateDone("Fachrahmen-Eintrag entfernt.");
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+  async function handleRemoveFachrahmen(personId: string, stufe: string) {
+    await sendeUv<{ version?: number }>(
+      "fachrahmen_entfernen",
+      {
+        person_id: personId,
+        fach_id: fachId,
+        stufe,
+        erwartete_version: aktuellePlanVersion(),
+      },
+      {
+        fehler: "Fachrahmen konnte nicht entfernt werden.",
+        erfolg: "Fachrahmen-Eintrag entfernt.",
+      },
+    );
   }
 
-  const fachRahmenGefiltert = ws.fachrahmen.filter((fr) => fr.fach_id === selectedFachId);
+  const fachRahmenGefiltert = ws.fachrahmen.filter((fr) => fr.fach_id === fachId);
 
   return (
     <div className="space-y-4">
       {/* Fach-Auswahl + Sub-Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <label htmlFor="schritt2-fach" className="font-semibold text-slate-700">
-            Fach:
-          </label>
-          <select
-            id="schritt2-fach"
-            value={selectedFachId}
-            onChange={(e) => {
-              onSelectFach(e.target.value);
-              setSelectedIds([]);
-            }}
-            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900"
-          >
-            {ws.faecher.map((f) => (
-              <option key={f.fach_id} value={f.fach_id}>
-                {f.kuerzel} – {f.bezeichnung} ({f.lerngruppen_anzahl} Gruppen · 📌 {f.vorbelegungen_anzahl})
-              </option>
-            ))}
-          </select>
-          {fachGesperrt && (
-            <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
-              🔒 Fach abgeschlossen
-            </span>
-          )}
-        </div>
-
-        <div className="inline-flex rounded border border-slate-300 bg-slate-50 p-0.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setSubTab("lerngruppen")}
-            className={`rounded px-2.5 py-1 font-medium ${
-              subTab === "lerngruppen" ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-white"
-            }`}
-          >
-            Lerngruppen & 📌-Vorbelegungen ({fachLgs.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("fachrahmen")}
-            className={`rounded px-2.5 py-1 font-medium ${
-              subTab === "fachrahmen" ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-white"
-            }`}
-          >
-            Fachrahmen (optional, {fachRahmenGefiltert.length})
-          </button>
-        </div>
-      </div>
-
-      {err && (
-        <div role="alert" className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900">
-          {err}
-        </div>
-      )}
+      <Fachleiste
+        id="schritt2-fach"
+        onWechsel={() => setSelectedIds([])}
+        zusatz={(f) => `${f.lerngruppen_anzahl} Gruppen · 📌 ${f.vorbelegungen_anzahl}`}
+        hinweis={
+          fachGesperrt && (
+            <Marke farbe="gruen" mass="rounded px-2 py-0.5 text-[11px]">🔒 Fach abgeschlossen</Marke>
+          )
+        }
+      >
+        <Umschalter
+          wert={subTab}
+          onWert={setSubTab}
+          optionen={[
+            ["lerngruppen", `Lerngruppen & 📌-Vorbelegungen (${fachLgs.length})`],
+            ["fachrahmen", `Fachrahmen (optional, ${fachRahmenGefiltert.length})`],
+          ]}
+        />
+      </Fachleiste>
 
       {subTab === "lerngruppen" ? (
         <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
@@ -246,30 +165,27 @@ export function Schritt2Vorbelegung({
               Jg. 6/7 oder Q2). Die Fachschaft kann in der Bemerkung widersprechen, die Zelle aber nicht still
               überschreiben.
             </p>
-            {kannSchreiben && !fachGesperrt && (
+            {darfVorbelegen && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <button
-                  type="button"
-                  onClick={selectAlleMitVorgaenger}
+                <Knopf
+                  onClick={() => waehleMitVorgaenger()}
                   className="rounded border border-slate-300 px-2 py-1 text-slate-700 hover:bg-slate-50"
                 >
                   Alle mit Vorjahr wählen
-                </button>
-                <button
-                  type="button"
-                  onClick={selectQ2MitVorgaenger}
+                </Knopf>
+                <Knopf
+                  onClick={() => waehleMitVorgaenger("Q2")}
                   className="rounded border border-slate-300 px-2 py-1 text-slate-700 hover:bg-slate-50"
                 >
                   Nur Q2 wählen
-                </button>
-                <button
-                  type="button"
+                </Knopf>
+                <Knopf
                   disabled={busy || selectedIds.length === 0}
                   onClick={handleSammelVorbelegung}
                   className="rounded bg-amber-700 px-3 py-1 font-semibold text-white hover:bg-amber-800 disabled:opacity-40"
                 >
                   📌 Gewählte ({selectedIds.length}) mit bisheriger Lehrkraft vorbelegen
-                </button>
+                </Knopf>
               </div>
             )}
           </div>
@@ -278,43 +194,39 @@ export function Schritt2Vorbelegung({
             <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
               <thead className="bg-slate-50 text-slate-600">
                 <tr>
-                  {kannSchreiben && !fachGesperrt && <th className="w-8 px-2 py-2">Wahl</th>}
-                  <th className="px-2.5 py-2">Jg.</th>
-                  <th className="px-2.5 py-2">Klasse / Kurs</th>
-                  <th className="px-2.5 py-2">Kursart</th>
-                  <th className="px-2.5 py-2 text-right">Std.</th>
-                  <th className="px-2.5 py-2">Halbjahre</th>
-                  <th className="px-2.5 py-2">Vorjahr</th>
-                  <th className="px-2.5 py-2">📌 Vorbelegung (SL)</th>
-                  <th className="px-2.5 py-2">Aktuell wirksam</th>
+                  {darfVorbelegen && <th className="w-8 px-2 py-2">Wahl</th>}
+                  {SPALTEN.map((k) => (
+                    <th key={k} className={k === "Std." ? "px-2.5 py-2 text-right" : "px-2.5 py-2"}>
+                      {k}
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {fachLgs.map((lg) => (
                   <tr key={lg.lerngruppe_id} className="hover:bg-slate-50/70">
-                    {kannSchreiben && !fachGesperrt && (
+                    {darfVorbelegen && (
                       <td className="px-2 py-2">
                         <input
                           type="checkbox"
                           checked={selectedIds.includes(lg.lerngruppe_id)}
-                          onChange={() => toggleId(lg.lerngruppe_id)}
+                          onChange={() => setSelectedIds((prev) => umgeschaltet(prev, lg.lerngruppe_id))}
                           aria-label={`${lg.bezeichnung} auswählen`}
                         />
                       </td>
                     )}
                     <td className="px-2.5 py-2 font-mono">{lg.jahrgang}</td>
                     <td className="px-2.5 py-2 font-medium text-slate-900">
-                      <button
-                        type="button"
-                        onClick={() => onOpenLerngruppe(lg.lerngruppe_id)}
+                      <Knopf
+                        onClick={() => oeffneLerngruppe(lg.lerngruppe_id)}
                         className="hover:underline text-left"
                       >
                         {lg.bezeichnung}
-                      </button>
+                      </Knopf>
                       {lg.kooperation !== "nein" && (
-                        <span className="ml-1.5 rounded bg-blue-100 px-1 py-0.5 text-[10px] text-blue-900">
+                        <Marke farbe="blau" mass="ml-1.5 rounded px-1 py-0.5 text-[10px]" gewicht="">
                           {lg.kooperation}
-                        </span>
+                        </Marke>
                       )}
                     </td>
                     <td className="px-2.5 py-2 text-slate-600">{lg.kursart}</td>
@@ -322,7 +234,7 @@ export function Schritt2Vorbelegung({
                     <td className="px-2.5 py-2 text-slate-600">{lg.gilt_in}</td>
                     <td className="px-2.5 py-2 font-mono text-slate-600">{lg.vorgaenger_kuerzel ?? "–"}</td>
                     <td className="px-2.5 py-2">
-                      {kannSchreiben && !fachGesperrt ? (
+                      {darfVorbelegen ? (
                         <select
                           aria-label={`Vorbelegung für ${lg.bezeichnung}`}
                           value={lg.vorbelegung?.person_id ?? ""}
@@ -335,27 +247,16 @@ export function Schritt2Vorbelegung({
                           }`}
                         >
                           <option value="">— keine —</option>
-                          {qualLehrkraefteFuerFach.length > 0 && (
-                            <optgroup label={`Qualifiziert in ${fachMeta?.kuerzel ?? "Fach"} (alphabetisch)`}>
-                              {qualLehrkraefteFuerFach.map((lk) => (
-                                <option key={lk.person_id} value={lk.person_id}>
-                                  {lk.kuerzel} – {lk.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                          <optgroup label="Alle Lehrkräfte (alphabetisch)">
-                            {ws.lehrkraefte.map((lk) => (
-                              <option key={lk.person_id} value={lk.person_id}>
-                                {lk.kuerzel} – {lk.name}
-                              </option>
-                            ))}
-                          </optgroup>
+                          <PersonenOptionen
+                            label={`Qualifiziert in ${fachMeta?.kuerzel ?? "Fach"} (alphabetisch)`}
+                            personen={qualLehrkraefteFuerFach}
+                          />
+                          <PersonenOptionen label="Alle Lehrkräfte (alphabetisch)" personen={ws.lehrkraefte} />
                         </select>
                       ) : lg.vorbelegung ? (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono font-semibold text-amber-950">
+                        <Marke farbe="gelb" mass="rounded px-1.5 py-0.5 font-mono">
                           📌 {lg.vorbelegung.person_kuerzel}
-                        </span>
+                        </Marke>
                       ) : (
                         <span className="text-slate-400">–</span>
                       )}
@@ -398,87 +299,77 @@ export function Schritt2Vorbelegung({
             Bei Bedarf können hier optionale Stunden-Zielkorridore je Person und Fach hinterlegt werden.
           </p>
           {fachRahmenGefiltert.length > 0 && (
-            <table className="min-w-full divide-y divide-slate-200 text-left">
-              <thead className="bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="px-2.5 py-1.5">Person</th>
-                  <th className="px-2.5 py-1.5">Stufe</th>
-                  <th className="px-2.5 py-1.5 text-right">Soll</th>
-                  <th className="px-2.5 py-1.5 text-right">Toleranz ±</th>
-                  {kannSchreiben && <th className="px-2.5 py-1.5 text-right">Aktion</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {fachRahmenGefiltert.map((fr) => (
-                  <tr key={`${fr.person_id}-${fr.stufe}`}>
+            <div className="overflow-x-auto max-w-full">
+              <Tabelle
+                zelle="px-2.5 py-1.5"
+                className="min-w-full divide-y divide-slate-200 text-left"
+                kopf={[
+                  "Person",
+                  "Stufe",
+                  ...rechts("Soll", "Toleranz ±"),
+                  ...(kannSchreiben ? rechts("Aktion") : []),
+                ]}
+              >
+                {fachRahmenGefiltert.map((z) => (
+                  <tr key={`${z.person_id}-${z.stufe}`}>
                     <td className="px-2.5 py-1.5 font-medium">
-                      <span className="font-mono font-semibold">{fr.person_kuerzel}</span> {fr.person_name}
+                      <span className="font-mono font-semibold">{z.person_kuerzel}</span> {z.person_name}
                     </td>
-                    <td className="px-2.5 py-1.5">{fr.stufe}</td>
-                    <td className="px-2.5 py-1.5 text-right font-mono">{formatHours(fr.stunden_soll_ch)} Std.</td>
-                    <td className="px-2.5 py-1.5 text-right font-mono">±{formatHours(fr.toleranz_ch)} Std.</td>
+                    <td className="px-2.5 py-1.5">{z.stufe}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">{formatHours(z.stunden_soll_ch)} Std.</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">±{formatHours(z.toleranz_ch)} Std.</td>
                     {kannSchreiben && (
                       <td className="px-2.5 py-1.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteFachrahmen(fr.person_id, fr.stufe)}
-                          className="text-red-700 hover:underline"
+                        <Knopf
+                          disabled={busy}
+                          onClick={() => void handleRemoveFachrahmen(z.person_id, z.stufe)}
+                          className="text-red-700 hover:underline disabled:opacity-40"
                         >
                           Entfernen
-                        </button>
+                        </Knopf>
                       </td>
                     )}
                   </tr>
                 ))}
-              </tbody>
-            </table>
+              </Tabelle>
+            </div>
           )}
           {kannSchreiben && (
             <form onSubmit={handleSaveFachrahmen} className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3">
-              <div>
+              <div className="min-w-0 max-w-full">
                 <label className="block text-slate-600">Lehrkraft</label>
-                <select
-                  value={frPersonId}
-                  onChange={(e) => setFrPersonId(e.target.value)}
+                <Auswahl
+                  value={fr.personId}
+                  onChange={(e) => setFr({ ...fr, personId: e.target.value })}
+                  optionen={ws.lehrkraefte.map(personOption)}
                   className="mt-1 rounded border border-slate-300 bg-white px-2 py-1"
-                >
-                  {ws.lehrkraefte.map((lk) => (
-                    <option key={lk.person_id} value={lk.person_id}>
-                      {lk.kuerzel} – {lk.name}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
               <div>
                 <label className="block text-slate-600">Stufe</label>
-                <select
-                  value={frStufe}
-                  onChange={(e) => setFrStufe(e.target.value as typeof frStufe)}
+                <Auswahl
+                  value={fr.stufe}
+                  onChange={(e) => setFr({ ...fr, stufe: e.target.value as "alle" | "Sek I" | "Sek II" })}
+                  optionen={[["alle", "alle"], ["Sek I", "Sek I"], ["Sek II", "Sek II"]]}
                   className="mt-1 rounded border border-slate-300 bg-white px-2 py-1"
-                >
-                  <option value="alle">alle</option>
-                  <option value="Sek I">Sek I</option>
-                  <option value="Sek II">Sek II</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-slate-600">Ziel-Std.</label>
-                <input
-                  type="text"
-                  value={frStd}
-                  onChange={(e) => setFrStd(e.target.value)}
-                  className="mt-1 w-20 rounded border border-slate-300 px-2 py-1 font-mono"
                 />
               </div>
-              <div>
-                <label className="block text-slate-600">Toleranz ±</label>
-                <input
-                  type="text"
-                  value={frTol}
-                  onChange={(e) => setFrTol(e.target.value)}
-                  className="mt-1 w-20 rounded border border-slate-300 px-2 py-1 font-mono"
-                />
-              </div>
+              {(
+                [
+                  ["Ziel-Std.", "std"],
+                  ["Toleranz ±", "tol"],
+                ] as const
+              ).map(([text, feld]) => (
+                <div key={feld}>
+                  <label className="block text-slate-600">{text}</label>
+                  <input
+                    type="text"
+                    value={fr[feld]}
+                    onChange={(e) => setFr({ ...fr, [feld]: e.target.value })}
+                    className="mt-1 w-20 rounded border border-slate-300 px-2 py-1 font-mono"
+                  />
+                </div>
+              ))}
               <button
                 type="submit"
                 disabled={busy}
