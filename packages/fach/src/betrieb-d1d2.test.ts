@@ -509,7 +509,7 @@ describe("@fachwerk/fach – H2-Betrieb, Sicherungs-Aufbewahrung & D1/D2-Datensc
           {
             wunsch_id: "W_TEST_AKTIV",
             person_id: "P_001",
-            richtung: "bevorzugt",
+            richtung: "übernehmen",
             text_inhalt: geheimerWunschText,
             erfasst_am: "2026-11-01",
             verfaellt_am: "2027-07-31",
@@ -520,7 +520,7 @@ describe("@fachwerk/fach – H2-Betrieb, Sicherungs-Aufbewahrung & D1/D2-Datensc
           {
             wunsch_id: "W_TEST_ALT",
             person_id: "P_002",
-            richtung: "lieber nicht",
+            richtung: "abgeben",
             text_inhalt: abgelaufenerWunschText,
             erfasst_am: "2025-11-01",
             verfaellt_am: "2026-07-31",

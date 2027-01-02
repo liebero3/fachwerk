@@ -54,8 +54,8 @@ Die Schulleitung weiß damit zwei Jahre vorher, was in der Stellenausschreibung 
 Fachwerk besteht als `npm`-Workspaces-Monorepo aus drei getrennten Bausteinen (`apps/kern`, `apps/extraktor`, `apps/portal`) und vier gemeinsam genutzten Paketen (`packages/schema`, `packages/fach`, `packages/svws`, `packages/portal-paket`).
 
 ### 1. Fundament, SVWS-Extraktor & Sicherheit (Stufe 0)
-- **Zweistufiger, rein lesender SVWS-Import:** Eigenständiger lokaler Extraktor als CLI (`node:sqlite`, strikt `immutable=1`) **und** als getrenntes Offline-HTML/WASM-Bundle (`apps/extraktor/web/`, `connect-src 'none'`) ohne Netzverbindung – inklusive anonymem Diagnosemodus. Schüler-Einzeldaten, Benutzer-/Zugangstabellen und Einzelgründe für Ermäßigungen/Abwesenheiten (Schlüssel 100–380) verlassen das Verwaltungsnetz nicht.
-- **Datenbank & Sicherung:** SQLite mit Drizzle ORM, versionierten Migrationen (Schema v1–v8), `PRAGMA foreign_keys = ON`, `PRAGMA secure_delete = ON`, Festkomma-Stunden (Hundertstelstunden) und automatischen `VACUUM INTO`-Sicherungspunkten mit Integritäts- und Wiederherstellungsprüfung.
+- **Zweistufiger, rein lesender SVWS-Import:** Eigenständiger lokaler Extraktor als CLI (`node:sqlite`, strikt `immutable=1`) **und** als getrenntes Offline-HTML/WASM-Bundle (`apps/extraktor/web/`, `connect-src 'none'`) ohne Netzverbindung – inklusive anonymem Diagnosemodus und schulspezifischem HMAC-SHA256-Salt (`hmac-v1`) für Teilgruppen-Bloom-Filter. Schüler-Einzeldaten, Benutzer-/Zugangstabellen und Einzelgründe für Ermäßigungen/Abwesenheiten (Schlüssel 100–380) verlassen das Verwaltungsnetz nicht.
+- **Datenbank, Sicherung & H2-Betrieb:** SQLite mit Drizzle ORM, versionierten Migrationen (Schema v1–v8 inkl. Prüf-Triggern aus einer Quelle, eindeutigen partiellen Indizes auf `person_extern`, einheitlichem Topf `zweckgebunden` und gezieltem Nachladen von Fassungsabzügen), `PRAGMA foreign_keys = ON`, `PRAGMA secure_delete = ON`, Festkomma-Stunden (Hundertstelstunden), automatischen `VACUUM INTO`-Sicherungspunkten samt serialisiertem Löschkonzept mit Mindestschutz (`/api/backup`) sowie klartextfreiem D1/D2-Datenschutz-Statusbericht (`/api/datenschutz`, `/system/datenschutz-druck`).
 - **Zugriffsschutz:** Better Auth mit Erststart-Sperre (keine öffentliche Selbstregistrierung), serverseitiger Rollenbindung (`schulleitung` / `sekretariat`), verpflichtender TOTP-2FA, CSRF-/Origin-Prüfung, Body-Limits und Schulleitungs-Kontoverwaltung (`/api/benutzer`).
 - **Import-Assistent (`/import`):** 3-Arten-Prüfliste (zur Kenntnis / zu entscheiden / im SVWS zu berichtigen) mit Zwischenstand, gemerkten Zuordnungen, Schutz geplanter Zeilen und automatischer Summenprobe.
 
@@ -74,7 +74,7 @@ Fachwerk besteht als `npm`-Workspaces-Monorepo aus drei getrennten Bausteinen (`
   3. Fachschaftsvorlagen als Druckblatt (`/uv/druck`) und geschütztes Excel-Formular (`.xlsx` ohne Quer-Stunden anderer Fächer)
   4. Rückläufe per schnellem Tastatur-Erfassungsraster oder idempotentem Excel-Vergleich (*Quelle gegen Entscheidung*)
   5. Fächerübergreifender Abgleich in **4 Sichten** (*Offene Punkte* in 3 Stufen mit „geklärt, bleibt so“, *Tafel Klassen × Fächer* mit Tastatureingabe, *Kursliste*, *Lehrkräfte mit Saldo*) samt Lerngruppen-Schublade mit Zwei-Seiten-Live-Wirkung, „ab Datum“-Wechsel, Doppelbesetzung, 1:1-Tausch, `Strg+Z`-Rückgängig und benannten Sicherungspunkten
-  6. Schrittweises Abschließen, benannte `uv_fassung` mit Änderungsliste, Druckansichten (Einsatzmitteilungen, Klassenübersichten) sowie **Weg-1-Übergabeliste** (`.xlsx`/`.csv`, komplett & Delta) und einheitlichem Rückkontroll-Import inkl. Übergang `Planung → gültig`.
+  6. Schrittweises Abschließen, benannte `uv_fassung` mit Änderungsliste, Druckansichten (Einsatzmitteilungen, Klassenübersichten), **Weg-1-Übergabeliste** (`.xlsx`/`.csv`, komplett & Delta) samt einheitlichem Rückkontroll-Import inkl. Übergang `Planung → gültig` sowie optionaler **Weg-2-Export** für Untis (`GPU002.txt`, 46 Spalten über `/api/uv/untis`; Praxisprüfung an einer realen Untis-Installation noch offen).
 
 ### 4. Aufgabenkatalog, Geschäftsverteilungsplan & Sekretariat (Stufe 3)
 - **Aufgaben & GVP (`/aufgaben`):** Hierarchischer GVP-Baum nach BASS 21-02 Nr. 7 mit Sortierung und `N.N.`-Rückfallzuständigkeit, 4 Ein-Personen-Zuständen, Klassenleitungen, zeitanteiliger Anrechnungsbilanz je Topf, Schulprogramm-Deckung, 22-teiliger rechtlicher NRW-Prüfliste (1-Klick-Anlage), Tabellen-Einfügen für bestehende GVPs, unterjährigem Wechsel ab Datum mit Partner-Halbjahr-Nachzug und unveränderlichen `gvp_fassung`-Ständen (SQLite-Trigger + `VACUUM INTO`-Vorab-Backup).
@@ -101,7 +101,7 @@ Fachwerk besteht als `npm`-Workspaces-Monorepo aus drei getrennten Bausteinen (`
 | Vollständiges Konzept (Kurzfassung, Hauptentwurf, Datenmodell-SVG, UI/UX-Konzept, SVWS-Spezifikation, Umsetzungsplan, 8 Rechts-/Systemrecherchen) | Einen Probelauf mit echten Daten einer Schule |
 | **Alle geplanten Ausbaustufen 0 bis 4 umgesetzt (EUPL-1.2, reine Testdaten):** 7 Workspaces (`packages/{schema,portal-paket,fach,svws}`, `apps/{kern,portal,extraktor}`), Non-Root-Container (`Dockerfile`, `Dockerfile.portal`, `compose.yaml`) | Eine schulische Klärung von Datenschutz und Mitbestimmung (`ROADMAP.md`, Block D1/D2) |
 | Synthetischer Musterschul-Datensatz (`musterschule/`: 78 Lehrkräfte + 6 nichtlehrende Beschäftigte, 20 Fächer, 105 Aufgaben, alle 22 Tabellen) | Gemessene Aufwandszahlen aus dem realen Schulbetrieb (alle Zeiten im Konzept sind geschätzt) |
-| Automatisierte Qualitätssicherung: Typprüfung (7/7), 93 Vitest-Unit-/Integrationstests, Standalone-Builds, 205 Live-E2E- & Sicherheitsprüfungen (`npm run test:e2e`) sowie unabhängige Sicherheitsreviews aller Stufen | Praxisprüfung von Untis `GPU002.txt` (optionales Extra 2b) und späteres Review zu komfortableren SVWS-Rückwegen |
+| Automatisierte Qualitätssicherung: Typprüfung (7/7), 246 Vitest-Unit-/Integrationstests (27 Testdateien), Standalone-Builds, 269 Live-E2E- & Sicherheitsprüfungen (`npm run test:e2e`) sowie unabhängige Sicherheitsreviews aller Stufen | Praxisprüfung von Untis `GPU002.txt` (Extra 2b) an einer realen Untis-Installation und späteres Review zu komfortableren SVWS-Rückwegen |
 
 ---
 
@@ -123,12 +123,12 @@ Voraussetzung: **Node.js 22+** (oder Docker/Docker Compose für den Container-Be
 # 1. Abhängigkeiten installieren
 npm install
 
-# 2. Typprüfung, Unit-/Integrationstests (93 Tests) & Produktionsbuilds (Kern + Portal)
+# 2. Typprüfung, Unit-/Integrationstests (246 Tests) & Produktionsbuilds (Extraktor + Kern + Portal)
 npm run typecheck
 npm test
 npm run build
 
-# 3. Vollständige Live-E2E- & Sicherheitsprüfung (Kern + Portal Standalone, 205 Checks)
+# 3. Vollständige Live-E2E- & Sicherheitsprüfung (Kern + Portal Standalone, 269 Checks)
 npm run test:e2e
 
 # 4. Lokaler Entwicklungsstart (reine Test-/Übungsdaten)
@@ -152,7 +152,7 @@ Alle vier im Umsetzungsplan (`umsetzungsplan.md`) definierten Ausbaustufen (Stuf
 
 1. **Datenschutz & Mitbestimmung (`ROADMAP.md`, Block D1/D2):** Klärung mit Datenschutzbeauftragter und Lehrerrat — zunächst **D1** (reine Verwaltungsdaten Klasse 1 für Stufen 1–3), anschließend **D2** (freiwillige Selbstauskunft Klasse 2 & Vereinbarungen Klasse 3 für Stufe 4).
 2. **Erster Probelauf mit realem SVWS-Export:** Zunächst anonym über den Diagnosemodus des Extraktors, nach D1-Freigabe im abgeschirmten Verwaltungsnetz.
-3. **Optionale Erweiterungen nach Praxiserfahrung:** Untis-Export `GPU002.txt` (Extra 2b) nach Test an einer realen Untis-Installation sowie späteres Review zu komfortableren SVWS-Rückwegen.
+3. **Praxisprüfung & spätere Erweiterungen:** Praxisprüfung des umgesetzten Untis-Exports `GPU002.txt` (Extra 2b) an einer realen Untis-Installation sowie späteres Review zu komfortableren SVWS-Rückwegen.
 
 Die ausführliche Übersicht samt bekannten Prüflücken steht in `ROADMAP.md`.
 

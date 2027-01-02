@@ -118,7 +118,7 @@ export function FaecherWorkspace({
   return (
     <div className="grid gap-5 lg:grid-cols-12">
       {/* Linke Spalte: Schulweite Fachliste (Ausnahmen zuerst) */}
-      <aside className="lg:col-span-4 space-y-3">
+      <aside className="min-w-0 lg:col-span-4 space-y-3">
         <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
           <input
             type="search"
@@ -190,7 +190,7 @@ export function FaecherWorkspace({
       </aside>
 
       {/* Rechte Spalte: Detailfläche mit 3 Reitern */}
-      <div className="lg:col-span-8 space-y-4">
+      <div className="min-w-0 lg:col-span-8 space-y-4">
         {!fachDetail ? (
           <div className="rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-600">
             Wählen Sie links ein Fach aus, um Fachbilanz, Fachpotenzial, Mehrjahresvorschau und

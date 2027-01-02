@@ -57,7 +57,7 @@ export default async function DatenschutzDruckPage({
         <PrintButton />
       </div>
 
-      <table className="gvp-print-frame w-full border-collapse">
+      <table className="gvp-print-frame w-full table-fixed border-collapse">
         <thead>
           <tr>
             <td>
@@ -170,50 +170,52 @@ export default async function DatenschutzDruckPage({
                   <h2 className="border-b border-slate-300 pb-1 text-sm font-bold text-slate-900">
                     2. Schutzklasse 1 (D1 – Verwaltungsdaten)
                   </h2>
-                  <table className="w-full border-collapse border border-slate-200 text-left text-xs">
-                    <thead className="bg-slate-100 text-slate-700">
-                      <tr>
-                        <th className="border border-slate-200 px-2.5 py-1.5">D1-Schalter</th>
-                        <th className="border border-slate-200 px-2.5 py-1.5">Zustand</th>
-                        <th className="border border-slate-200 px-2.5 py-1.5">Bedeutung</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono">geburtsdatum_abgang</td>
-                        <td className="border border-slate-200 px-2.5 py-1.5">
-                          <Marke farbe={d1.schalter.geburtsdatum_abgang ? "gelb" : "gruen"}>
-                            {d1.schalter.geburtsdatum_abgang ? "Aktiv" : "Aus (Standard)"}
-                          </Marke>
-                        </td>
-                        <td className="border border-slate-200 px-2.5 py-1.5 text-slate-700">
-                          Rechnerische Vorbelegung des Altersabgangs aus dem Geburtsdatum
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono">probezeit_hinweis</td>
-                        <td className="border border-slate-200 px-2.5 py-1.5">
-                          <Marke farbe={d1.schalter.probezeit_hinweis ? "gelb" : "gruen"}>
-                            {d1.schalter.probezeit_hinweis ? "Aktiv" : "Aus (Standard)"}
-                          </Marke>
-                        </td>
-                        <td className="border border-slate-200 px-2.5 py-1.5 text-slate-700">
-                          Sachlicher Planungshinweis bei Aufgabenplanung in der Probezeit
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono">gvp_anrechnung_kollegium</td>
-                        <td className="border border-slate-200 px-2.5 py-1.5">
-                          <Marke farbe={d1.schalter.gvp_anrechnung_kollegium ? "gelb" : "gruen"}>
-                            {d1.schalter.gvp_anrechnung_kollegium ? "Aktiv" : "Aus (Standard)"}
-                          </Marke>
-                        </td>
-                        <td className="border border-slate-200 px-2.5 py-1.5 text-slate-700">
-                          Voreinstellung für Anrechnungsstunden im Kollegiums-Geschäftsverteilungsplan
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
+                  <div className="overflow-x-auto print:overflow-visible">
+                    <table className="w-full border-collapse border border-slate-200 text-left text-xs">
+                      <thead className="bg-slate-100 text-slate-700">
+                        <tr>
+                          <th className="border border-slate-200 px-2.5 py-1.5">D1-Schalter</th>
+                          <th className="border border-slate-200 px-2.5 py-1.5">Zustand</th>
+                          <th className="border border-slate-200 px-2.5 py-1.5">Bedeutung</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td className="border border-slate-200 px-2.5 py-1.5 font-mono">geburtsdatum_abgang</td>
+                          <td className="border border-slate-200 px-2.5 py-1.5">
+                            <Marke farbe={d1.schalter.geburtsdatum_abgang ? "gelb" : "gruen"}>
+                              {d1.schalter.geburtsdatum_abgang ? "Aktiv" : "Aus (Standard)"}
+                            </Marke>
+                          </td>
+                          <td className="border border-slate-200 px-2.5 py-1.5 text-slate-700">
+                            Rechnerische Vorbelegung des Altersabgangs aus dem Geburtsdatum
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-200 px-2.5 py-1.5 font-mono">probezeit_hinweis</td>
+                          <td className="border border-slate-200 px-2.5 py-1.5">
+                            <Marke farbe={d1.schalter.probezeit_hinweis ? "gelb" : "gruen"}>
+                              {d1.schalter.probezeit_hinweis ? "Aktiv" : "Aus (Standard)"}
+                            </Marke>
+                          </td>
+                          <td className="border border-slate-200 px-2.5 py-1.5 text-slate-700">
+                            Sachlicher Planungshinweis bei Aufgabenplanung in der Probezeit
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-200 px-2.5 py-1.5 font-mono">gvp_anrechnung_kollegium</td>
+                          <td className="border border-slate-200 px-2.5 py-1.5">
+                            <Marke farbe={d1.schalter.gvp_anrechnung_kollegium ? "gelb" : "gruen"}>
+                              {d1.schalter.gvp_anrechnung_kollegium ? "Aktiv" : "Aus (Standard)"}
+                            </Marke>
+                          </td>
+                          <td className="border border-slate-200 px-2.5 py-1.5 text-slate-700">
+                            Voreinstellung für Anrechnungsstunden im Kollegiums-Geschäftsverteilungsplan
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
 
                   <div className="grid gap-2 text-xs sm:grid-cols-3">
                     <div className="rounded border border-slate-200 p-2.5">
@@ -339,28 +341,30 @@ export default async function DatenschutzDruckPage({
                   <h2 className="border-b border-slate-300 pb-1 text-sm font-bold text-slate-900">
                     5. Technische Schutzmaßnahmen (abgeleiteter Sachstatus)
                   </h2>
-                  <table className="w-full border-collapse border border-slate-200 text-left text-xs">
-                    <thead className="bg-slate-100 text-slate-700">
-                      <tr>
-                        <th className="border border-slate-200 px-2.5 py-1.5">Maßnahme</th>
-                        <th className="border border-slate-200 px-2.5 py-1.5">Status</th>
-                        <th className="border border-slate-200 px-2.5 py-1.5">Sachstand</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {bericht.technische_schutzmassnahmen.map((m) => (
-                        <tr key={m.id}>
-                          <td className="border border-slate-200 px-2.5 py-1.5 font-medium text-slate-900">
-                            {m.titel}
-                          </td>
-                          <td className="border border-slate-200 px-2.5 py-1.5 whitespace-nowrap">
-                            <Marke farbe={statusFarbe(m.status)}>{m.statusLabel}</Marke>
-                          </td>
-                          <td className="border border-slate-200 px-2.5 py-1.5 text-slate-700">{m.detail}</td>
+                  <div className="overflow-x-auto print:overflow-visible">
+                    <table className="w-full border-collapse border border-slate-200 text-left text-xs">
+                      <thead className="bg-slate-100 text-slate-700">
+                        <tr>
+                          <th className="border border-slate-200 px-2.5 py-1.5">Maßnahme</th>
+                          <th className="border border-slate-200 px-2.5 py-1.5">Status</th>
+                          <th className="border border-slate-200 px-2.5 py-1.5">Sachstand</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {bericht.technische_schutzmassnahmen.map((m) => (
+                          <tr key={m.id}>
+                            <td className="border border-slate-200 px-2.5 py-1.5 font-medium text-slate-900">
+                              {m.titel}
+                            </td>
+                            <td className="border border-slate-200 px-2.5 py-1.5 whitespace-nowrap">
+                              <Marke farbe={statusFarbe(m.status)}>{m.statusLabel}</Marke>
+                            </td>
+                            <td className="border border-slate-200 px-2.5 py-1.5 text-slate-700">{m.detail}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </section>
 
                 {/* 6. Abstimmungsvermerk */}
