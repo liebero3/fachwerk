@@ -1213,8 +1213,10 @@ export async function erstelleDiagnoseBericht(
     tabellenVorhanden[t] = tables.has(t);
   }
 
+  // Im anonymen Diagnosemodus ist kein schulspezifischer Salt zulässig; deshalb TEILGRUPPEN_BF_OHNE_SALT nicht mitzählen.
+  const diagnoseWarnungen = paket.warnungen.filter((w) => w.code !== "TEILGRUPPEN_BF_OHNE_SALT");
   const anzahl = (kategorie: ImportWarnung["kategorie"]) =>
-    paket.warnungen.filter((w) => w.kategorie === kategorie).length;
+    diagnoseWarnungen.filter((w) => w.kategorie === kategorie).length;
   return DiagnoseBerichtSchema.parse({
     format: "fachwerk-diagnose.v1",
     erzeugt_am: paket.erzeugt_am,

@@ -1,5 +1,6 @@
-import { lokalesDatumDe } from "@fachwerk/portal-paket/client";
+import { formatiereDatumDe, istKalenderdatum, lokalesDatumDe } from "@fachwerk/portal-paket/client";
 import { formatHours } from "@fachwerk/schema/client";
+export { formatiereDatumDe } from "@fachwerk/portal-paket/client";
 export { formatiereGroesse, formatiereZeitpunktBerlin } from "@fachwerk/schema/client";
 
 /** „Name, Vorname“; ohne Vornamen nur der Name. */
@@ -56,29 +57,7 @@ export const FACHSTATUS: Record<string, string> = {
 /** Heutiger Tag in deutscher Zeit als „JJJJ-MM-TT“, auf Server und Browser gleich. */
 export const heuteDe = () => lokalesDatumDe();
 
-const ISO_DATUM_AM_ANFANG = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/;
 const ISO_DATUM_IM_TEXT = /(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])/g;
-
-function istKalenderdatum(jahr: number, monat: number, tag: number): boolean {
-  if (monat < 1 || monat > 12 || tag < 1 || tag > 31) return false;
-  const d = new Date(Date.UTC(jahr, monat - 1, tag));
-  return d.getUTCFullYear() === jahr && d.getUTCMonth() === monat - 1 && d.getUTCDate() === tag;
-}
-
-/**
- * Formatiert ein ISO-Datum („2026-08-01“) oder einen ISO-Zeitstempel („2026-12-17T14:30:00Z“)
- * einheitlich deutsch als „TT.MM.JJJJ“. Leere Werte liefern „–“, unlesbare Texte bleiben unverändert.
- */
-export function formatiereDatumDe(iso: string | null | undefined): string {
-  if (iso == null) return "–";
-  const text = iso.trim();
-  if (!text) return "–";
-  const treffer = ISO_DATUM_AM_ANFANG.exec(text);
-  if (!treffer) return iso;
-  const [, jahrStr, monatStr, tagStr] = treffer;
-  if (!istKalenderdatum(Number(jahrStr), Number(monatStr), Number(tagStr))) return iso;
-  return `${tagStr}.${monatStr}.${jahrStr}`;
-}
 
 /**
  * Formatiert einen Zeitraum aus zwei ISO-Daten deutsch, z. B. „01.08.2026 – 31.01.2027“.

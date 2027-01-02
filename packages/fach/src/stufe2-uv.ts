@@ -2939,7 +2939,7 @@ export function speichereUvEntscheidung(
     bemerkung?: string | null;
     benutzer_kennung: string;
   },
-): { ok: true; undo_log_id: string } {
+): { ok: true; undo_log_id: string; version: number } {
   return inPlanung(conn, params.plan_id, (ctx) => {
     const { abzug, paar, jetzt, stand } = ctx;
     const lg = holeBearbeitbareLerngruppe(ctx, params.lerngruppe_id);

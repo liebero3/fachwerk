@@ -10,7 +10,7 @@ import {
   standardZeitraumFuerLerngruppe,
   vergleicheVarianteMitHauptplan,
 } from "@fachwerk/fach";
-import { Kontexthinweis } from "@/components/AppShell";
+import { KontextHinweis } from "@/components/ui-formular";
 import { lerngruppeMitJahrgang } from "@/lib/anzeige";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
@@ -99,7 +99,7 @@ export default async function VariantenPage({
     });
     return (
       <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-3">
-        <Kontexthinweis text={ctx.kontextHinweis} />
+        <KontextHinweis text={ctx.kontextHinweis} />
         <h1 className="text-xl font-semibold text-slate-900">
           Varianten erfordern ein vollständig offenes Planungs-Jahrespaar
         </h1>
@@ -178,7 +178,7 @@ export default async function VariantenPage({
 
   return (
     <section className="space-y-4">
-      <Kontexthinweis text={ctx.kontextHinweis} />
+      <KontextHinweis text={ctx.kontextHinweis} />
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">Varianten vergleichen</h1>
         <p className="mt-1 text-sm text-slate-600">

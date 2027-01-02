@@ -42,20 +42,38 @@ function validierePfadOption(optionName: string, raw: string | undefined, beschr
   return raw;
 }
 
+const MAX_SALT_DATEI_BYTES = 4 * 1024;
+const BEKANNTE_CLI_FLAGS = ["-h", "--help", "-o", "--out", "--abschnitt", "--salt", "--salt-file"] as const;
+
+function istBekanntesCliFlag(raw: string): boolean {
+  const trimmed = raw.trimStart();
+  return BEKANNTE_CLI_FLAGS.some((flag) => trimmed === flag || trimmed.startsWith(`${flag}=`));
+}
+
 function leseSaltDatei(saltFile: string): string {
+  let stat: fs.Stats;
   try {
     fs.accessSync(saltFile, fs.constants.R_OK);
-    const stat = fs.statSync(saltFile);
-    if (!stat.isFile()) {
-      throw new Error(`Salt-Pfad ist keine reguläre Datei: ${saltFile}`);
-    }
-    return fs.readFileSync(saltFile, "utf-8").trim();
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith("Salt-Pfad ist keine reguläre Datei:")) {
-      throw err;
-    }
-    throw new Error(`Salt-Datei ist nicht lesbar: ${saltFile}`);
+    stat = fs.statSync(saltFile);
+  } catch {
+    throw new Error("Salt-Datei ist nicht lesbar oder existiert nicht.");
   }
+  if (!stat.isFile()) {
+    throw new Error("Salt-Pfad ist keine reguläre Datei.");
+  }
+  if (stat.size > MAX_SALT_DATEI_BYTES) {
+    throw new Error(`Salt-Datei ist zu groß (maximal ${MAX_SALT_DATEI_BYTES} Bytes erlaubt).`);
+  }
+  let bytes: Buffer;
+  try {
+    bytes = fs.readFileSync(saltFile);
+  } catch {
+    throw new Error("Salt-Datei ist nicht lesbar oder existiert nicht.");
+  }
+  if (bytes.includes(0)) {
+    throw new Error("Salt-Datei enthält ungültige Binärdaten (Nullbytes nicht zulässig).");
+  }
+  return bytes.toString("utf-8").trim();
 }
 
 function ermittleTeilgruppenSalt(
@@ -82,7 +100,7 @@ function ermittleTeilgruppenSalt(
     const trimmed = leseSaltDatei(saltFile);
     if (!trimmed) {
       throw new Error(
-        `Salt-Datei ist leer (mindestens ${MIN_TEILGRUPPEN_SALT_LAENGE} Zeichen erforderlich): ${saltFile}`,
+        `Salt-Datei ist leer (mindestens ${MIN_TEILGRUPPEN_SALT_LAENGE} Zeichen erforderlich).`,
       );
     }
     return validiereTeilgruppenSalt(trimmed);
@@ -122,7 +140,11 @@ async function main() {
     } else if (arg === "--salt") {
       if (i + 1 >= args.length) throw new Error("Option --salt erfordert einen Wert.");
       if (saltArg !== undefined) throw new Error("Option --salt darf nur einmal angegeben werden.");
-      saltArg = args[++i]!;
+      const nextArg = args[++i]!;
+      if (istBekanntesCliFlag(nextArg)) {
+        throw new Error("Option --salt erfordert einen Wert (kein CLI-Flag als nachfolgendes Argument).");
+      }
+      saltArg = nextArg;
     } else if (arg.startsWith("--salt=")) {
       if (saltArg !== undefined) throw new Error("Option --salt darf nur einmal angegeben werden.");
       saltArg = arg.slice("--salt=".length);
@@ -135,10 +157,16 @@ async function main() {
     } else if (arg.startsWith("-")) {
       const eqIdx = arg.indexOf("=");
       const flagName = eqIdx >= 0 ? arg.slice(0, eqIdx) : arg;
-      if (flagName.startsWith("--salt") && flagName !== "--salt" && flagName !== "--salt-file") {
-        throw new Error("Unbekannte Option im --salt-Bereich (erwartet: --salt <wert> oder --salt-file <pfad>).");
+      // Kurze rein kleingeschriebene Optionsnamen nur dann nennen, wenn sie keinen direkt angeklebten
+      // Salt-Wert enthalten können (bei fehlendem '=' nie bei salt/slat-ähnlichen Eingaben).
+      const istHarmloserKurzFlag =
+        /^--?[a-z][a-z-]{0,12}$/.test(flagName) && !(eqIdx < 0 && /^--?(?:salt|slat).+/i.test(flagName));
+      if (istHarmloserKurzFlag) {
+        throw new Error(`Unbekannte Option: ${flagName}`);
       }
-      throw new Error(`Unbekannte Option: ${flagName}`);
+      throw new Error(
+        "Unbekannte Option (zulässig: -o <pfad>, --abschnitt <id>, --salt <wert>, --salt-file <pfad>, -h/--help).",
+      );
     } else {
       if (inputPath !== undefined) {
         throw new Error("Unerwartetes weiteres Positionsargument (es wird genau eine Eingabedatei erwartet).");

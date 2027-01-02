@@ -29,6 +29,8 @@ import {
   person,
   planstand,
   SCHEMA_MIGRATIONS,
+  vereinbarung,
+  wunsch,
   zuteilung,
   type ImportPaketV1,
 } from "@fachwerk/schema";
@@ -55,6 +57,7 @@ import {
   loescheSicherungSicher,
   lokalesDatumAusZeitstempelDe,
   lokalesDatumDe,
+  speichereAufgabe,
   speichereFachrahmen,
   uebernehmeImportPaket,
   UNTIS_GPU002_SPALTEN,
@@ -469,13 +472,34 @@ describe("Gesamtstand-Integration (PR #8 bis #17 auf derselben Datenbank)", () =
         const uvDiff = berechneUvFassungsDiff(abzugNachUv, "2027/28-1", uvFass.fassung_id, undefined, { conn });
         expect(uvDiff.fassung_id).toBe(uvFass.fassung_id);
 
-        // Zwei GVP-Fassungen + Lazy-Loading im GVP-Workspace
+        // Zwei GVP-Fassungen mit echter Zwischenänderung + Nachweis des Lazy-Loadings über diff_zur_vorfassung
         erstelleGvpFassung(conn, abzugNachUv, {
           plan_id: "2027/28-1",
           versionsnummer: "2027/28-v1",
           bemerkung: "Erster Integrationsstand",
           benutzer_kennung: "sl@integration.test",
           backupDir,
+        });
+        const diffAufgabeName = "Integrations-Sonderaufgabe Diff-Prüfung";
+        speichereAufgabe(conn, {
+          plan_id: "2027/28-1",
+          bezeichnung: diffAufgabeName,
+          art: "organisatorische Sonderaufgabe",
+          funktionsart: "dauerhaft übertragen",
+          gvp_bereich: "2 Schulspezifische Schwerpunkte",
+          gvp_sortierung: null,
+          aufgabenbeschreibung: "Prüfaufgabe für GVP-Vorfassungs-Diff",
+          uebergeordnete_aufgabe_id: null,
+          ziel_id: null,
+          fundstelle: null,
+          besetzung_durch: "Schulleitung",
+          aktiv: true,
+          herkunft: "Organisation",
+          soll_personen: 1,
+          soll_vertretung: 0,
+          anrechnung_vorgesehen_std: 0.5,
+          anrechnung_aus: "zweckgebunden",
+          benutzer_kennung: "sl@integration.test",
         });
         erstelleGvpFassung(conn, ladePlanAbzugAusDb(conn.db), {
           plan_id: "2027/28-1",
@@ -488,6 +512,14 @@ describe("Gesamtstand-Integration (PR #8 bis #17 auf derselben Datenbank)", () =
         expect((abzugNachGvp.gvp_fassungen ?? []).every((f) => f.abzug_json === null)).toBe(true);
         const gvpWs = berechneAufgabenGvpWorkspace(abzugNachGvp, "2027/28-1", "2027-04-01", { conn });
         expect(gvpWs?.fassungen.length).toBeGreaterThanOrEqual(2);
+        const gvpV2 = gvpWs!.fassungen.find((f) => f.versionsnummer === "2027/28-v2")!;
+        expect(gvpV2.diff_zur_vorfassung.length).toBeGreaterThan(0);
+        expect(gvpV2.diff_zur_vorfassung.some((d) => d.art === "neu" && d.bezeichnung === diffAufgabeName)).toBe(true);
+        // Gegenprobe: ohne { conn } stehen die lazy gespeicherten Abzüge nicht im Cache-Objekt
+        const gvpWsOhneConn = berechneAufgabenGvpWorkspace(abzugNachGvp, "2027/28-1", "2027-04-01");
+        expect(gvpWsOhneConn!.fassungen.find((f) => f.versionsnummer === "2027/28-v2")!.diff_zur_vorfassung).toEqual(
+          [],
+        );
 
         // Gemischtes Jahrespaar (HJ1 gültig + HJ2 Planung): v_einsatz_unterricht zählt HJ1-Lerngruppe NICHT in HJ2 doppelt
         const q = { erfasst_quelle: "Test", stand: "2028-08-15" };
@@ -623,6 +655,39 @@ describe("Gesamtstand-Integration (PR #8 bis #17 auf derselben Datenbank)", () =
         expect(ausfallVariante.anzahl_aenderungen).toBeGreaterThan(0);
 
         // 6. Untis GPU002.txt-Export auf Hauptplan UND auf der Ausfall-Variante (46 Spalten, keine Kl.-2/3-Lecks)
+        const sentinelWunsch = "GEHEIMER_WUNSCH_SENTINEL_KL2_2027";
+        const sentinelVereinbarung = "VERTRAULICHE_VEREINBARUNG_SENTINEL_KL3_2027";
+        conn.db
+          .insert(wunsch)
+          .values({
+            wunsch_id: "W_INT_SENTINEL",
+            person_id: "P_002",
+            fach_id: "F_CH",
+            richtung: "übernehmen",
+            text_inhalt: sentinelWunsch,
+            erfasst_am: "2027-04-01",
+            verfaellt_am: "2028-04-01",
+            sichtbar_fuer: "nur Schulleitung",
+            erfasst_quelle: "Selbstauskunft",
+            stand: "2027-04-01",
+          })
+          .run();
+        conn.db
+          .insert(vereinbarung)
+          .values({
+            vereinbarung_id: "V_INT_SENTINEL",
+            person_id: "P_002",
+            aufgabe_id: "A_U_CH_S1",
+            ziel: sentinelVereinbarung,
+            unterstuetzung: "Fortbildung",
+            status: "offen",
+            gespraech_am: "2027-04-01",
+            von_beiden_bestaetigt: false,
+            erfasst_quelle: "Schulleitung",
+            stand: "2027-04-01",
+          })
+          .run();
+
         const abzugNachAusfall = ladePlanAbzugAusDb(conn.db);
         const gpuHaupt = erzeugeUntisGpu002Export(abzugNachAusfall, "2027/28-1");
         expect(gpuHaupt.zeilenAnzahl).toBeGreaterThan(50);
@@ -638,9 +703,28 @@ describe("Gesamtstand-Integration (PR #8 bis #17 auf derselben Datenbank)", () =
         });
         expect(gpuVariante.zeilenAnzahl).toBeGreaterThan(50);
         expect(gpuVariante.csvText).not.toBe(gpuHaupt.csvText);
-        // Keine Wünsche / Vereinbarungen (Schutzklasse 2/3) im GPU002-Export
-        expect(gpuVariante.csvText).not.toContain("WUNSCH");
-        expect(gpuVariante.csvText).not.toContain("Vereinbarung");
+        // Keine echten Wunsch-/Vereinbarungsinhalte (Schutzklasse 2/3) und keine Sentinel-Marker im GPU002-Export
+        const kl23Texte = [
+          ...conn.db
+            .select({ text: wunsch.text_inhalt })
+            .from(wunsch)
+            .all()
+            .map((w) => w.text)
+            .filter((t): t is string => Boolean(t?.trim())),
+          ...conn.db
+            .select({ text: vereinbarung.ziel })
+            .from(vereinbarung)
+            .all()
+            .map((v) => v.text)
+            .filter((t): t is string => Boolean(t?.trim())),
+        ];
+        expect(kl23Texte.length).toBeGreaterThanOrEqual(10);
+        expect(kl23Texte).toContain(sentinelWunsch);
+        expect(kl23Texte).toContain(sentinelVereinbarung);
+        for (const sensibelKl23 of kl23Texte) {
+          expect(gpuHaupt.csvText).not.toContain(sensibelKl23);
+          expect(gpuVariante.csvText).not.toContain(sensibelKl23);
+        }
 
         // 7. Sicherungs-Löschkonzept (serialisiert, Mindestschutz 3) & klartextfreier D1/D2-Statusbericht
         const extra1 = path.join(backupDir, "sicherung-2026-10-01.sqlite");

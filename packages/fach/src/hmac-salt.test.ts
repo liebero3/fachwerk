@@ -577,4 +577,42 @@ describe("Z3 – Schulspezifischer HMAC-Salt im Importpaket & Import-Service", (
       conn.sqlite.close();
     }
   });
+
+  it("erkennt N-zu-1-Lehrkraftkollision (2 neue Teilgruppen derselben Lehrkraft auf 1 Alt-Teilgruppe) bei Salt-Wechsel als TEILGRUPPEN_ZUORDNUNG_UNKLAR", () => {
+    const conn = openFachwerkDb(":memory:");
+    try {
+      const saltA = "SchulSalt-Nzu1-Alpha-2026!";
+      const saltB = "SchulSalt-Nzu1-Bravo-2026!";
+      const fpA = saltFingerabdruck(saltA);
+      const fpB = saltFingerabdruck(saltB);
+
+      // Erstimport mit Salt A: TG_1 = HOF (101), TG_2 = DEM (102)
+      uebernehmeImportPaket(
+        conn,
+        bauePaket({
+          tg1: { lehrerId: 101, bf: hmacBloom(301, 3, [10, 11, 12, 13], saltA), sus: 4 },
+          tg2: { lehrerId: 102, bf: hmacBloom(301, 3, [20, 21, 22, 23], saltA), sus: 4 },
+          bfVersion: "hmac-v1",
+          saltFingerprint: fpA,
+        }),
+        { uebungsdaten: true },
+      );
+
+      // Folgeimport mit Salt B: BEIDE neuen Teilgruppen derselben Basis tragen nun HOF (101)
+      // -> für beide gilt einzeln lkTreffer.length === 1 (nämlich die alte HOF-Teilgruppe),
+      //    aber gemeinsam entsteht eine N-zu-1-Kollision auf dasselbe Ziel!
+      const pktNzu1 = bauePaket({
+        tg1: { key: `${BASIS}_TG_1`, lehrerId: 101, bf: hmacBloom(301, 3, [10, 11, 12, 13], saltB), sus: 4 },
+        tg2: { key: `${BASIS}_TG_2`, lehrerId: 101, bf: hmacBloom(301, 3, [20, 21, 22, 23], saltB), sus: 4 },
+        bfVersion: "hmac-v1",
+        saltFingerprint: fpB,
+      });
+
+      const pruef = erstelleImportPruefliste(conn.db, pktNzu1);
+      expect(pruef.zur_kenntnis.some((w) => w.code === "TEILGRUPPEN_SALT_GEWECHSELT")).toBe(true);
+      expect(pruef.zu_entscheiden.some((w) => w.code === "TEILGRUPPEN_ZUORDNUNG_UNKLAR")).toBe(true);
+    } finally {
+      conn.sqlite.close();
+    }
+  });
 });

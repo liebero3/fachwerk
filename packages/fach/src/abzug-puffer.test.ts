@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ANRECHNUNG_TOPF_WERTE,
+  aufgabe,
   BEDARF_HERKUNFT_WERTE,
   fach,
   ImportPaketV1Schema,
@@ -50,6 +51,7 @@ import {
   type PlanAbzug,
 } from "./index.ts";
 import type { ImportPaketV1 } from "@fachwerk/schema";
+import { holeAbzugGepuffert } from "./abzug-puffer.ts";
 
 const musterschuleRaw = JSON.parse(
   fs.readFileSync(path.resolve(import.meta.dirname, "../../../musterschule/musterschule.json"), "utf-8"),
@@ -131,6 +133,47 @@ describe("Planabzug aus dem Speicher", () => {
       expect(faecher()).toEqual([]);
       zweite.exec("COMMIT");
       expect(faecher()).toEqual(["F_2"]);
+    } finally {
+      zweite.close();
+    }
+  });
+
+  it("verhindert Torn Reads über BEGIN DEFERRED, wenn eine zweite Verbindung mitten während des Ladens committet", () => {
+    const zweite = new Database(conn.dbPath);
+    try {
+      let committet = false;
+      const ladeMitNebenlaeufigemCommit = () =>
+        holeAbzugGepuffert(conn.db, (db) => {
+          const ersteFaecher = db.select().from(fach).all();
+          if (!committet) {
+            committet = true;
+            // Zweite Verbindung schreibt und committet mitten zwischen den beiden SELECTs derselben Leseaktion
+            zweite.exec(`
+              BEGIN IMMEDIATE;
+              INSERT INTO fach (fach_id, kuerzel, bezeichnung, erfasst_quelle, stand)
+                VALUES ('F_TORN', 'TRN', 'TornTest', 'Test', '2026-12-01');
+              INSERT INTO aufgabe (aufgabe_id, bezeichnung, art, fach_id, stufe, erfasst_quelle, stand)
+                VALUES ('A_TORN', 'TornTest Sek I', 'Unterricht', 'F_TORN', 'Sek I', 'Test', '2026-12-01');
+              COMMIT;
+            `);
+          }
+          const zweiteAufgaben = db.select().from(aufgabe).all();
+          return {
+            ...ladePlanAbzugAusDb(db),
+            faecher: ersteFaecher,
+            aufgaben: zweiteAufgaben,
+          };
+        });
+
+      // 1. Aufruf läuft auf dem Snapshot vor dem Commit der zweiten Verbindung: konsistent 0 Fächer UND 0 Aufgaben!
+      const ersterStand = ladeMitNebenlaeufigemCommit();
+      expect(ersterStand.faecher.map((f) => f.fach_id)).toEqual([]);
+      expect(ersterStand.aufgaben.map((a) => a.aufgabe_id)).toEqual([]);
+
+      // 2. Aufruf erkennt den neuen data_version sofort und liefert konsistent beide neuen Zeilen zusammen!
+      const zweiterStand = ladeMitNebenlaeufigemCommit();
+      expect(zweiterStand.faecher.map((f) => f.fach_id)).toEqual(["F_TORN"]);
+      expect(zweiterStand.aufgaben.map((a) => a.aufgabe_id)).toEqual(["A_TORN"]);
     } finally {
       zweite.close();
     }

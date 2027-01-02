@@ -16,6 +16,15 @@ export function lokalesDatumDe(date: Date = new Date()): string {
 }
 
 const ISO_DATUM_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATUM_AM_ANFANG = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/;
+const ISO_MIT_ZEITZONE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+/** Prüft, ob Jahr/Monat/Tag ein echtes Kalenderdatum bilden (schließt z. B. 30.02. aus). */
+export function istKalenderdatum(jahr: number, monat: number, tag: number): boolean {
+  if (monat < 1 || monat > 12 || tag < 1 || tag > 31) return false;
+  const d = new Date(Date.UTC(jahr, monat - 1, tag));
+  return d.getUTCFullYear() === jahr && d.getUTCMonth() === monat - 1 && d.getUTCDate() === tag;
+}
 
 /**
  * Wandelt einen Zeitstempel (ISO-String oder Date) in das deutsche Kalenderdatum (JJJJ-MM-TT) um.
@@ -30,4 +39,27 @@ export function lokalesDatumAusZeitstempelDe(zeitstempel: string | Date): string
   const parsed = Date.parse(trimmed);
   if (!Number.isNaN(parsed)) return lokalesDatumDe(new Date(parsed));
   return trimmed.slice(0, 10);
+}
+
+/**
+ * Formatiert ein ISO-Datum („2026-08-01“) oder einen ISO-Zeitstempel („2026-12-17T23:30:00Z“)
+ * einheitlich deutsch als „TT.MM.JJJJ“. Zeitstempel mit expliziter Zeitzone werden vorab nach
+ * Europe/Berlin umgerechnet; leere Werte liefern „–“, unlesbare Texte bleiben unverändert.
+ */
+export function formatiereDatumDe(iso: string | null | undefined): string {
+  if (iso == null) return "–";
+  const text = iso.trim();
+  if (!text) return "–";
+  const treffer = ISO_DATUM_AM_ANFANG.exec(text);
+  if (!treffer) return iso;
+  const [, jahrStr, monatStr, tagStr] = treffer;
+  if (!istKalenderdatum(Number(jahrStr), Number(monatStr), Number(tagStr))) return iso;
+  if (text.length > 10 && ISO_MIT_ZEITZONE.test(text)) {
+    const berlinIso = lokalesDatumAusZeitstempelDe(text);
+    const bt = ISO_DATUM_AM_ANFANG.exec(berlinIso);
+    if (bt && istKalenderdatum(Number(bt[1]), Number(bt[2]), Number(bt[3]))) {
+      return `${bt[3]}.${bt[2]}.${bt[1]}`;
+    }
+  }
+  return `${tagStr}.${monatStr}.${jahrStr}`;
 }

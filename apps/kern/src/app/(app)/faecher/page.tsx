@@ -6,7 +6,7 @@ import {
   berechneMehrjahresVorschau,
   ladePlanAbzugAusDb,
 } from "@fachwerk/fach";
-import { Kontexthinweis } from "@/components/AppShell";
+import { KontextHinweis } from "@/components/ui-formular";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -63,7 +63,7 @@ export default async function FaecherPage({
 
   return (
     <section className="space-y-4">
-      <Kontexthinweis text={ctx.kontextHinweis} />
+      <KontextHinweis text={ctx.kontextHinweis} />
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Fächer & Vorschau</h1>

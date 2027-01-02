@@ -272,6 +272,8 @@ function loeseTeilgruppenZuordnung(
     const MIN_BF_JACCARD_STARK = 0.35;
     const MIN_BF_ABSTAND = 0.10;
     const starkerBfPaar = new Set<string>();
+    const starkZielZaehler = new Map<number, number>();
+    const fallbackZielZaehler = new Map<number, number>();
 
     for (let ni = 0; ni < neuList.length; ni++) {
       const cands = pairs
@@ -285,12 +287,27 @@ function loeseTeilgruppenZuordnung(
       );
       if (istStark && best) {
         starkerBfPaar.add(`${best.neuIdx}:${best.altIdx}`);
+        starkZielZaehler.set(best.altIdx, (starkZielZaehler.get(best.altIdx) ?? 0) + 1);
       } else {
         const lkTreffer = cands.filter((c) => c.lehrerMatch > 0);
         if (lkTreffer.length !== 1) {
           if (!unklareBasen.includes(basis)) unklareBasen.push(basis);
+        } else {
+          const zielAltIdx = lkTreffer[0]!.altIdx;
+          fallbackZielZaehler.set(zielAltIdx, (fallbackZielZaehler.get(zielAltIdx) ?? 0) + 1);
         }
       }
+    }
+
+    // N-zu-1-Kollisionen erkennen: bilden mehrere neue Teilgruppen derselben Basis per Lehrkraft-Fallback
+    // (oder starkem Bloom-Signal) auf dieselbe Alt-Teilgruppe ab, ist die Zuordnung nicht eindeutig.
+    for (const [altIdx, anzahl] of fallbackZielZaehler) {
+      if (anzahl > 1 || (starkZielZaehler.get(altIdx) ?? 0) > 0) {
+        if (!unklareBasen.includes(basis)) unklareBasen.push(basis);
+      }
+    }
+    for (const anzahl of starkZielZaehler.values()) {
+      if (anzahl > 1 && !unklareBasen.includes(basis)) unklareBasen.push(basis);
     }
 
     // Gieriges Maximum-Weight-Matching:

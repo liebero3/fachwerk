@@ -64,29 +64,9 @@ export async function sendeJson<T>(
   return { data: null, fehler: { type: "err", text } };
 }
 
+export { formatiereDatumDe } from "@fachwerk/portal-paket/client";
+
 export const vollerName = (p: { name: string; vorname: string }) => (p.vorname ? `${p.name}, ${p.vorname}` : p.name);
-
-const ISO_DATUM_AM_ANFANG = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/;
-
-/**
- * Formatiert ein ISO-Datum („2026-08-01“) oder einen ISO-Zeitstempel („2026-12-17T…“)
- * deutsch als „TT.MM.JJJJ“. Leere Werte liefern „–“, unlesbare Angaben bleiben unverändert.
- */
-export function formatiereDatumDe(iso: string | null | undefined): string {
-  if (iso == null) return "–";
-  const text = iso.trim();
-  if (!text) return "–";
-  const treffer = ISO_DATUM_AM_ANFANG.exec(text);
-  if (!treffer) return iso;
-  const [, jahrStr, monatStr, tagStr] = treffer;
-  const jahr = Number(jahrStr);
-  const monat = Number(monatStr);
-  const tag = Number(tagStr);
-  if (monat < 1 || monat > 12 || tag < 1 || tag > 31) return iso;
-  const d = new Date(Date.UTC(jahr, monat - 1, tag));
-  if (d.getUTCFullYear() !== jahr || d.getUTCMonth() !== monat - 1 || d.getUTCDate() !== tag) return iso;
-  return `${tagStr}.${monatStr}.${jahrStr}`;
-}
 
 export function PersonenOptionen({ personen }: { personen: DemoPerson[] }) {
   return personen.map((p) => (

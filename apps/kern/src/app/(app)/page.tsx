@@ -9,7 +9,7 @@ import {
   lokalesDatumDe,
 } from "@fachwerk/fach";
 import { formatHours } from "@fachwerk/schema/client";
-import { Kontexthinweis } from "@/components/AppShell";
+import { KontextHinweis } from "@/components/ui-formular";
 import { ersetzeIsoDatenDe, formatiereDatumDe, mitKomma } from "@/lib/anzeige";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
@@ -227,7 +227,7 @@ export default async function LagebildPage({
 
   return (
     <section className="space-y-4">
-      <Kontexthinweis text={ctx.kontextHinweis} />
+      <KontextHinweis text={ctx.kontextHinweis} />
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">Lagebild</h1>
         <p className="mt-1 text-sm text-slate-600">

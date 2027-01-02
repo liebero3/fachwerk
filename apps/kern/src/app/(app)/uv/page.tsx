@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { berechneUvWorkspace, hatRueckgaengigeUvAktion, ladePlanAbzugAusDb, lokalesDatumDe } from "@fachwerk/fach";
-import { Kontexthinweis } from "@/components/AppShell";
+import { KontextHinweis } from "@/components/ui-formular";
 import { getKernConnection } from "@/lib/db";
 import { loesePlanKontext } from "@/lib/plan-context";
 import { requireSchulleitung } from "@/lib/session";
@@ -65,7 +65,7 @@ export default async function UvPage({
 
   return (
     <section className="space-y-4">
-      <Kontexthinweis text={ctx.kontextHinweis} />
+      <KontextHinweis text={ctx.kontextHinweis} />
       <UvWorkspaceClient
         key={ctx.varianteId ?? ctx.planId}
         ws={ws}

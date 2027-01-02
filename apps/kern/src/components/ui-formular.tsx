@@ -223,12 +223,14 @@ export function LeerZeile({ spalten, children }: { spalten: number; children: Re
 }
 
 /** Hinweiszeile zum Planstand oberhalb einer Seite; ohne Text erscheint nichts. */
-export function KontextHinweis({ text, className = "" }: { text: ReactNode; className?: string }) {
+export function KontextHinweis({ text, className }: { text: ReactNode; className?: string }) {
   if (!text) return null;
   return (
     <div
       role="status"
-      className={`${className}rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950`}
+      className={[className?.trim(), "rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950"]
+        .filter(Boolean)
+        .join(" ")}
     >
       {text}
     </div>

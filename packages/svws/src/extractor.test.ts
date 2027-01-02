@@ -898,6 +898,55 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       expect(runMissingSaltVal.status).not.toBe(0);
       expect(runMissingSaltVal.stderr).toContain("erfordert einen Wert");
 
+      // 9b) --salt darf keine bekannten CLI-Flags als Salt-Wert verschlucken
+      const outSwallow = path.join(tmpDir, "sollte-nicht-existieren.json");
+      for (const flagArgs of [
+        ["extract", sqlitePath, "--salt", `-o=${outSwallow}`],
+        ["extract", sqlitePath, "--salt", `--out=${outSwallow}`],
+        ["extract", sqlitePath, "--salt", `--salt-file=${saltFilePath}`],
+        ["extract", sqlitePath, "--salt", "--abschnitt=1"],
+        ["extract", sqlitePath, "--salt", "--help"],
+        ["extract", sqlitePath, "--salt", "-h"],
+      ]) {
+        const res = runCli(flagArgs);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toContain("erfordert einen Wert");
+        expect(res.stderr).not.toContain(outSwallow);
+        expect(res.stderr).not.toContain(saltFilePath);
+        expect(fs.existsSync(outSwallow)).toBe(false);
+      }
+
+      // 9c) Keine Klartext-Salt-Leaks bei verwechseltem --salt-file oder vertipptem Flag (-salt<GEHEIM>, --slat<GEHEIM>)
+      const geheimeEingabe = "GEHEIMER_SALT_2026_KEIN_LEAK";
+      for (const leakArgs of [
+        ["extract", sqlitePath, "--salt-file", geheimeEingabe],
+        ["extract", sqlitePath, `-salt${geheimeEingabe}`],
+        ["extract", sqlitePath, `--slat${geheimeEingabe}`],
+      ]) {
+        const res = runCli(leakArgs);
+        expect(res.status).not.toBe(0);
+        expect(res.stdout).not.toContain(geheimeEingabe);
+        expect(res.stderr).not.toContain(geheimeEingabe);
+      }
+
+      // 9d) Salt-Datei: Größenlimit (> 4 KiB) und Binär-/Nullbyte-Schutz (z. B. versehentliche .sqlite-Datei)
+      const hugeSaltFile = path.join(tmpDir, "huge-salt.txt");
+      const hugeMarker = "HUGE_SALT_MARKER_XYZ_2026";
+      fs.writeFileSync(hugeSaltFile, `${hugeMarker}${"x".repeat(5000)}`, "utf-8");
+      const runHugeSaltFile = runCli(["extract", sqlitePath, "--salt-file", hugeSaltFile]);
+      expect(runHugeSaltFile.status).not.toBe(0);
+      expect(runHugeSaltFile.stderr).toContain("zu groß");
+      expect(runHugeSaltFile.stderr).not.toContain(hugeSaltFile);
+      expect(runHugeSaltFile.stderr).not.toContain(hugeMarker);
+
+      const binSaltFile = path.join(tmpDir, "bin-salt.dat");
+      fs.writeFileSync(binSaltFile, Buffer.from("SQLite format 3\0geheimer-inhalt-bin-2026"));
+      const runBinSaltFile = runCli(["extract", sqlitePath, "--salt-file", binSaltFile]);
+      expect(runBinSaltFile.status).not.toBe(0);
+      expect(runBinSaltFile.stderr).toContain("Nullbytes");
+      expect(runBinSaltFile.stderr).not.toContain(binSaltFile);
+      expect(runBinSaltFile.stderr).not.toContain("geheimer-inhalt-bin-2026");
+
       const emptySaltFile = path.join(tmpDir, "empty-salt.txt");
       fs.writeFileSync(emptySaltFile, "   \n", "utf-8");
       const runEmptySaltFile = runCli(["extract", sqlitePath, "--salt-file", emptySaltFile], {
@@ -905,6 +954,7 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       });
       expect(runEmptySaltFile.status).not.toBe(0);
       expect(runEmptySaltFile.stderr).toContain("Salt-Datei ist leer");
+      expect(runEmptySaltFile.stderr).not.toContain(emptySaltFile);
       expect(runEmptySaltFile.stdout).not.toContain(saltA);
       expect(runEmptySaltFile.stderr).not.toContain(saltA);
 
@@ -920,10 +970,20 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       const runDirSaltFile = runCli(["extract", sqlitePath, "--salt-file", tmpDir]);
       expect(runDirSaltFile.status).not.toBe(0);
       expect(runDirSaltFile.stderr).toContain("keine reguläre Datei");
+      expect(runDirSaltFile.stderr).not.toContain(tmpDir);
 
       const runEmptySaltFileArg = runCli(["extract", sqlitePath, "--salt-file="]);
       expect(runEmptySaltFileArg.status).not.toBe(0);
       expect(runEmptySaltFileArg.stderr).toContain("erfordert einen Dateipfad");
+
+      // 9e) Diagnosemodus zählt bei Teilgruppen keine irreführende TEILGRUPPEN_BF_OHNE_SALT-Warnung mit
+      const paketOhneSalt = await extrahiereAusDateiNode(sqlitePath, { erzeugtAm: "2026-10-15T10:00:00.000Z" });
+      expect(paketOhneSalt.warnungen.some((w) => w.code === "TEILGRUPPEN_BF_OHNE_SALT")).toBe(true);
+      const diagnoseBericht = await diagnoseAusDateiNode(sqlitePath, { erzeugtAm: "2026-10-15T10:00:00.000Z" });
+      const erwarteteZurKenntnis = paketOhneSalt.warnungen.filter(
+        (w) => w.kategorie === "zur_kenntnis" && w.code !== "TEILGRUPPEN_BF_OHNE_SALT",
+      ).length;
+      expect(diagnoseBericht.warnungen_anzahl.zur_kenntnis).toBe(erwarteteZurKenntnis);
 
       // 10. usage()-Dokumentation ohne widersprüchliche Priorität 1/2
       const runUsage = runCli([]);

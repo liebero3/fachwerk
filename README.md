@@ -101,7 +101,7 @@ Fachwerk besteht als `npm`-Workspaces-Monorepo aus drei getrennten Bausteinen (`
 | Vollständiges Konzept (Kurzfassung, Hauptentwurf, Datenmodell-SVG, UI/UX-Konzept, SVWS-Spezifikation, Umsetzungsplan, 8 Rechts-/Systemrecherchen) | Einen Probelauf mit echten Daten einer Schule |
 | **Alle geplanten Ausbaustufen 0 bis 4 umgesetzt (EUPL-1.2, reine Testdaten):** 7 Workspaces (`packages/{schema,portal-paket,fach,svws}`, `apps/{kern,portal,extraktor}`), Non-Root-Container (`Dockerfile`, `Dockerfile.portal`, `compose.yaml`) | Eine schulische Klärung von Datenschutz und Mitbestimmung (`ROADMAP.md`, Block D1/D2) |
 | Synthetischer Musterschul-Datensatz (`musterschule/`: 78 Lehrkräfte + 6 nichtlehrende Beschäftigte, 20 Fächer, 105 Aufgaben, alle 22 Tabellen) | Gemessene Aufwandszahlen aus dem realen Schulbetrieb (alle Zeiten im Konzept sind geschätzt) |
-| Automatisierte Qualitätssicherung: Typprüfung (7/7), 256 Vitest-Unit-/Integrationstests (28 Testdateien), Standalone-Builds, 269 Live-E2E- & Sicherheitsprüfungen (`npm run test:e2e`) sowie unabhängige Sicherheitsreviews aller Stufen | Praxisprüfung von Untis `GPU002.txt` (Extra 2b) an einer realen Untis-Installation und späteres Review zu komfortableren SVWS-Rückwegen |
+| Automatisierte Qualitätssicherung: Typprüfung (7/7), 264 Vitest-Unit-/Integrationstests (28 Testdateien), Standalone-Builds, 269 Live-E2E- & Sicherheitsprüfungen (`npm run test:e2e`) sowie unabhängige Sicherheitsreviews aller Stufen | Praxisprüfung von Untis `GPU002.txt` (Extra 2b) an einer realen Untis-Installation und späteres Review zu komfortableren SVWS-Rückwegen |
 
 ---
 
@@ -123,7 +123,7 @@ Voraussetzung: **Node.js 22+** (oder Docker/Docker Compose für den Container-Be
 # 1. Abhängigkeiten installieren
 npm install
 
-# 2. Typprüfung, Unit-/Integrationstests (246 Tests) & Produktionsbuilds (Extraktor + Kern + Portal)
+# 2. Typprüfung, Unit-/Integrationstests & Produktionsbuilds (Extraktor + Kern + Portal)
 npm run typecheck
 npm test
 npm run build

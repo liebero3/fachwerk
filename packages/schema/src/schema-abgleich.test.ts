@@ -1,18 +1,26 @@
 import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import { is } from "drizzle-orm";
-import { getTableConfig, SQLiteTable } from "drizzle-orm/sqlite-core";
+import { getTableConfig, SQLiteSyncDialect, SQLiteTable } from "drizzle-orm/sqlite-core";
 import { describe, expect, it } from "vitest";
 import { CURRENT_SCHEMA_VERSION, openFachwerkDb } from "./index.ts";
 import * as schema from "./schema.ts";
 
 /** Tabellen, die nur die Migrationsverwaltung nutzt und die deshalb nicht im Drizzle-Schema stehen. */
 const OHNE_DRIZZLE = new Set(["schema_migrations"]);
+const sqliteDialect = new SQLiteSyncDialect();
 
 type Tabellenbild = { spalten: string[]; schluessel: string[]; indizes: string[]; verweise: string[] };
 
-const indexBild = (eindeutig: boolean, teilweise: boolean, spalten: string[], name: string | null) =>
-  `${name ?? "(UNIQUE)"} ${eindeutig ? "eindeutig" : "einfach"}${teilweise ? " teilweise" : ""} (${spalten.join(", ")})`;
+const normSql = (text: string) => text.replace(/\s+/g, " ").trim();
+
+const indexBild = (
+  eindeutig: boolean,
+  spalten: string[],
+  name: string | null,
+  whereSql: string | null = null,
+) =>
+  `${name ?? "(UNIQUE)"} ${eindeutig ? "eindeutig" : "einfach"}${whereSql ? ` WHERE ${normSql(whereSql)}` : ""} (${spalten.join(", ")})`;
 
 function bildAusDatenbank(sqlite: Database.Database): Map<string, Tabellenbild> {
   const tabellen = sqlite
@@ -53,7 +61,17 @@ function bildAusDatenbank(sqlite: Database.Database): Map<string, Tabellenbild> 
               .filter((i) => i.origin !== "pk")
               .map((i) => {
                 const spalten = (sqlite.pragma(`index_info("${i.name}")`) as Array<{ name: string }>).map((s) => s.name);
-                return indexBild(i.unique === 1, i.partial === 1, spalten, i.origin === "u" ? null : i.name);
+                let whereSql: string | null = null;
+                if (i.partial === 1) {
+                  const rawSql =
+                    (sqlite
+                      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?`)
+                      .pluck()
+                      .get(i.name) as string | null) ?? "";
+                  const m = /\bWHERE\s+([\s\S]+)$/i.exec(rawSql);
+                  whereSql = m ? m[1]! : "(unbekannt)";
+                }
+                return indexBild(i.unique === 1, spalten, i.origin === "u" ? null : i.name, whereSql);
               })
               .sort(),
             verweise: verweise.map((v) => `${v.from} -> ${v.table}.${v.to} ${v.on_delete.toLowerCase()}`).sort(),
@@ -87,12 +105,12 @@ function bildAusDrizzle(): Map<string, Tabellenbild> {
         ...k.indexes.map((i) =>
           indexBild(
             i.config.unique,
-            i.config.where !== undefined,
             i.config.columns.map((c) => ("name" in c ? String(c.name) : "(Ausdruck)")),
             i.config.name,
+            i.config.where ? sqliteDialect.sqlToQuery(i.config.where).sql : null,
           ),
         ),
-        ...k.columns.filter((c) => c.isUnique).map((c) => indexBild(true, false, [c.name], null)),
+        ...k.columns.filter((c) => c.isUnique).map((c) => indexBild(true, [c.name], null)),
       ].sort(),
       verweise: k.foreignKeys
         .map((f) => {
@@ -122,6 +140,10 @@ describe("Übereinstimmung von Migrationen und Drizzle-Schema", () => {
     ["zusätzliche Spalte", `ALTER TABLE "fach" ADD COLUMN "neu" TEXT`],
     ["fehlender Index", `DROP INDEX "ix_lerngruppe_vorgaenger"`],
     ["zusätzlicher Index", `CREATE INDEX "ix_neu" ON "fach" ("kuerzel")`],
+    [
+      "anderes WHERE-Prädikat im partiellen Index",
+      `DROP INDEX "ux_svws_berichtigung_null_plan_schluessel"; CREATE UNIQUE INDEX "ux_svws_berichtigung_null_plan_schluessel" ON "svws_berichtigung" ("schluessel") WHERE "plan_id" IS NOT NULL`,
+    ],
     ["anderer Vorgabewert", `ALTER TABLE "fach" DROP COLUMN "aktiv"; ALTER TABLE "fach" ADD COLUMN "aktiv" INTEGER NOT NULL DEFAULT 0`],
     ["anderer Fremdschlüssel", `ALTER TABLE "wunsch" DROP COLUMN "fach_id"; ALTER TABLE "wunsch" ADD COLUMN "fach_id" TEXT`],
   ])("erkennt eine Abweichung: %s", (_name, ddl) => {

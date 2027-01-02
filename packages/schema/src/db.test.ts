@@ -441,12 +441,37 @@ describe("@fachwerk/schema", () => {
       reopened.sqlite.close();
     }
 
-    // Read-only Verbindung darf in runMigrations nicht scheitern
+    // Read-only-Guard in ensureCurrentViews wirksam prüfen: DB steht auf CURRENT_SCHEMA_VERSION,
+    // trägt aber gezielt eine abweichende View-Definition -> darf auf readonly/query_only nicht an SQLITE_READONLY scheitern
+    const prepRo = openFachwerkDb(dbPath);
+    try {
+      prepRo.sqlite.exec(
+        `DROP VIEW IF EXISTS "v_einsatz_unterricht"; CREATE VIEW "v_einsatz_unterricht" AS SELECT 1 AS veraltet;`,
+      );
+      expect(getSchemaVersion(prepRo.sqlite)).toBe(CURRENT_SCHEMA_VERSION);
+    } finally {
+      prepRo.sqlite.close();
+    }
+
     const ro = new Database(dbPath, { readonly: true });
     try {
       expect(runMigrations(ro)).toBe(CURRENT_SCHEMA_VERSION);
+      const roSql = (
+        ro.prepare(`SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'v_einsatz_unterricht'`).get() as {
+          sql: string;
+        }
+      ).sql;
+      expect(roSql).toContain("SELECT 1 AS veraltet");
     } finally {
       ro.close();
+    }
+
+    const queryOnlyDb = new Database(dbPath);
+    try {
+      queryOnlyDb.pragma("query_only = ON");
+      expect(runMigrations(queryOnlyDb)).toBe(CURRENT_SCHEMA_VERSION);
+    } finally {
+      queryOnlyDb.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

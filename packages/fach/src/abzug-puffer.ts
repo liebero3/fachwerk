@@ -3,6 +3,7 @@ import type { PlanAbzug } from "./types.ts";
 
 type SqliteVerbindung = object & {
   inTransaction: boolean;
+  exec: (sql: string) => unknown;
   prepare: (sql: string) => { get: () => unknown };
 };
 
@@ -42,13 +43,30 @@ function friereEin(abzug: PlanAbzug): PlanAbzug {
 export function holeAbzugGepuffert(db: FachwerkDb, lese: (db: FachwerkDb) => PlanAbzug): PlanAbzug {
   const sqlite = (db as FachwerkDb & { $client?: SqliteVerbindung }).$client;
   if (!sqlite || sqlite.inTransaction) return lese(db);
-  // Stand vor dem Lesen bestimmen: Schreibt währenddessen ein anderer Prozess, passt der Eintrag nicht mehr.
   const schluessel = leseStand(sqlite);
   let eintrag = puffer.get(sqlite);
   if (eintrag?.schluessel !== schluessel) {
     puffer.delete(sqlite);
-    eintrag = { schluessel, abzug: friereEin(lese(db)) };
-    puffer.set(sqlite, eintrag);
+    // Explizite Lesetransaktion (BEGIN DEFERRED), damit Versionsschlüssel und alle ~30 Tabellenabfragen
+    // gegen nebenläufige Commits anderer Verbindungen auf demselben SQLite-Snapshot laufen (kein Torn Read).
+    sqlite.exec("BEGIN DEFERRED");
+    try {
+      sqlite.prepare(`SELECT 1 FROM sqlite_master LIMIT 1`).get();
+      const snapshotSchluessel = leseStand(sqlite);
+      const abzug = friereEin(lese(db));
+      sqlite.exec("COMMIT");
+      eintrag = { schluessel: snapshotSchluessel, abzug };
+      puffer.set(sqlite, eintrag);
+    } catch (err) {
+      if (sqlite.inTransaction) {
+        try {
+          sqlite.exec("ROLLBACK");
+        } catch {
+          // Ursprünglichen Fehler bewahren
+        }
+      }
+      throw err;
+    }
   }
   return { ...eintrag.abzug };
 }

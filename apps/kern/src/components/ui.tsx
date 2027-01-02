@@ -22,7 +22,7 @@ export interface Statusmeldung {
 }
 
 /** Erfolgs-/Fehlermeldung nach einer Aktion. */
-export function Meldung({ msg, className = "" }: { msg: Statusmeldung | null; className?: string }) {
+export function Meldung({ msg, className }: { msg: Statusmeldung | null; className?: string }) {
   if (!msg) return null;
   const farbe =
     msg.type === "err"
@@ -31,7 +31,7 @@ export function Meldung({ msg, className = "" }: { msg: Statusmeldung | null; cl
   return (
     <div
       role={msg.type === "err" ? "alert" : "status"}
-      className={`${className}rounded-lg border px-4 py-3 text-sm ${farbe}`}
+      className={[className?.trim(), "rounded-lg border px-4 py-3 text-sm", farbe].filter(Boolean).join(" ")}
     >
       {msg.text}
     </div>
