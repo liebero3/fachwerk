@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { schule_einstellung } from "@fachwerk/schema";
+import { bewerteSicherungsAufbewahrung, erstelleD1D2Statusbericht } from "@fachwerk/fach";
 import { listBenutzerKonten } from "@/lib/auth";
 import { getKernConnection, listeSicherungen } from "@/lib/db";
 import { isTwoFactorRequired, requireSekretariatOderSchulleitung } from "@/lib/session";
@@ -53,10 +54,16 @@ export default async function SystemPage({
   const twoFactorRequired = isTwoFactorRequired();
   const twoFactorPending = twoFactorRequired && !twoFactorEnabled;
 
-  // Keine Backups oder Schuleinstellungen für Sekretariat oder vor 2FA-Abschluss ausliefern!
+  // Keine Backups, Datenschutzberichte oder Schuleinstellungen für Sekretariat oder vor 2FA-Abschluss ausliefern!
   const leitungFrei = istSchulleitung && !twoFactorPending;
+  const conn = leitungFrei ? getKernConnection() : null;
   const backups = leitungFrei ? listeSicherungen() : [];
-  const einstRow = leitungFrei ? getKernConnection().db.select().from(schule_einstellung).limit(1).all()[0] : undefined;
+  const aufbewahrung = leitungFrei ? bewerteSicherungsAufbewahrung(backups) : null;
+  const datenschutz =
+    leitungFrei && conn
+      ? erstelleD1D2Statusbericht(conn, { sicherungen: backups, twoFactorRequired })
+      : null;
+  const einstRow = conn ? conn.db.select().from(schule_einstellung).limit(1).all()[0] : undefined;
   const benutzerKonten = leitungFrei ? listBenutzerKonten() : [];
 
   return (
@@ -69,7 +76,8 @@ export default async function SystemPage({
           {istSchulleitung ? (
             <>
               Sicherungspunkte sind geprüfte Kopien der Datenbank auf diesem Server. Eine zweite, verschlüsselte Kopie
-              gehört an einen anderen Ort. Außerdem hier: Schuleinstellungen, Benutzerkonten und die{" "}
+              gehört an einen anderen Ort. Außerdem hier: Aufbewahrung &amp; Löschkonzept, D1/D2-Statusbericht,
+              Schuleinstellungen, Benutzerkonten und die{" "}
               {twoFactorRequired ? "verpflichtende" : "im Testmodus freiwillige"} Zwei-Faktor-Anmeldung.
             </>
           ) : (
@@ -101,7 +109,8 @@ export default async function SystemPage({
       )}
 
       <SystemPanel
-        initialBackups={backups}
+        initialAufbewahrung={aufbewahrung}
+        initialDatenschutz={datenschutz}
         twoFactorEnabled={twoFactorEnabled}
         backupsDisabled={twoFactorPending}
         showSchulleitungCards={leitungFrei}

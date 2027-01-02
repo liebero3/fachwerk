@@ -14,3 +14,4 @@ export * from "./stufe3-gvp.ts";
 export * from "./stufe3-sekretariat.ts";
 export * from "./stufe3-kollegium.ts";
 export * from "./stufe4-portal.ts";
+export * from "./betrieb-d1d2.ts";
