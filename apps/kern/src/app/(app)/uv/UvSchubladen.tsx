@@ -14,18 +14,9 @@ import { mitKomma } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { Auswahl, Knopf, Marke, Schublade, stundenAlsCh, useUv, useUvAktion } from "./uv-bausteine";
+import { erlaubterUvZeitraum, uvStartwerte, uvZeitraumSchnellwahl } from "./uv-zeitraum";
 
-/** Vorbelegte Entscheidungsfelder: wirksame Zuteilung, sonst der Zeitraum, in dem die Lerngruppe gilt. */
-function startwerte(ws: UvWorkspaceDaten, lg: UvLerngruppeZeile) {
-  const nurHj2 = lg.gilt_in === "nur 2. HJ" && ws.partner && ws.partner.halbjahr.endsWith("-2");
-  const nurHj1 = lg.gilt_in === "nur 1. HJ" && ws.plan.halbjahr.endsWith("-1");
-  return {
-    personId: lg.wirksam?.person_id ?? "",
-    giltAb: lg.wirksam?.gilt_ab ?? (nurHj2 && ws.partner ? ws.partner.gilt_ab : ws.paar_ab),
-    giltBis: lg.wirksam?.gilt_bis ?? (nurHj1 ? ws.plan.gilt_bis : ws.paar_bis),
-    bemerkung: lg.entscheidung?.bemerkung ?? "",
-  };
-}
+const startwerte = uvStartwerte;
 
 function VorschauPerson({
   titel,
@@ -202,9 +193,8 @@ export function LerngruppenSchublade({
       .slice(0, 60);
   }, [ws.lerngruppen, lg, tauschSuche]);
 
-  const startJahr = ws.schuljahr.slice(0, 4);
-  const novDatum = `${startJahr}-11-01`;
-  const febDatum = `${Number(startJahr) + 1}-02-01`;
+  const erlaubtZeitraum = erlaubterUvZeitraum(ws, lg);
+  const zeitraumOptionen = uvZeitraumSchnellwahl(ws, lg);
   const darfBearbeiten = kannSchreiben && !lg.fach_gesperrt;
   const gewaehlt = ws.lehrkraefte.find((lk) => lk.person_id === selectedPersonId);
 
@@ -567,20 +557,14 @@ export function LerngruppenSchublade({
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <span className="font-semibold text-slate-700">Zeitraum / Wechsel „ab Datum“:</span>
             <div className="flex flex-wrap gap-1">
-              {(
-                [
-                  ["Ganzjahr", ws.paar_ab],
-                  ["Ab 1. Feb.", febDatum],
-                  ["Ab 1. Nov.", novDatum],
-                ] as const
-              ).map(([text, ab]) => (
+              {zeitraumOptionen.map(({ label, ab, bis }) => (
                 <button
-                  key={text}
+                  key={label}
                   type="button"
-                  onClick={() => setWahl({ ...wahl, giltAb: ab, giltBis: ws.paar_bis })}
+                  onClick={() => setWahl({ ...wahl, giltAb: ab, giltBis: bis })}
                   className="rounded border border-slate-300 px-1.5 py-0.5 text-[11px] hover:bg-slate-50"
                 >
-                  {text}
+                  {label}
                 </button>
               ))}
             </div>
@@ -596,6 +580,8 @@ export function LerngruppenSchublade({
                 <span className="text-[11px] text-slate-500">{text}</span>
                 <input
                   type="date"
+                  min={erlaubtZeitraum.ab}
+                  max={erlaubtZeitraum.bis}
                   value={wahl[feld]}
                   onChange={(e) => setWahl({ ...wahl, [feld]: e.target.value })}
                   className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 font-mono text-xs"

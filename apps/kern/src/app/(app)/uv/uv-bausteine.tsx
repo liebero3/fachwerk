@@ -46,7 +46,13 @@ export function useAktion(melde: Melde) {
       try {
         const r = await sendeJson<T>(url, body, { fallback: opts.fehler });
         if (!r.ok) {
-          meldeFehler(r.error);
+          const rawError = (r.data as { error?: unknown }).error;
+          const serverText = typeof rawError === "string" ? rawError : "";
+          const text =
+            r.status === 409 && !serverText
+              ? "Der Planstand wurde zwischenzeitlich geändert (Versionskonflikt). Bitte die Seite neu laden und die Aktion wiederholen."
+              : r.error;
+          meldeFehler(text);
           return null;
         }
         if (opts.erfolg) {

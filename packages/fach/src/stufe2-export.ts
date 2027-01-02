@@ -21,6 +21,7 @@ import {
   holeJahrespaarLerngruppen,
   istKlassenverbandKursart,
 } from "./stufe2-uv.ts";
+import { lokalesDatumAusZeitstempelDe, lokalesDatumDe } from "./stufe3-helfer.ts";
 import { anhaengen, felder, legeVorabBackupAn, personName } from "./uv-helfer.ts";
 import { Fachfehler, kanonischerJahrgang } from "./validierung.ts";
 import type { EinsatzRec, LerngruppeRec, PlanAbzug, QualifikationsRang, ZuteilungRec } from "./types.ts";
@@ -90,7 +91,8 @@ export function erstelleUvSnapshot(
   erstelltAm: string,
   zuteilungenOverride?: ZuteilungRec[],
 ): UvFassungSnapshot {
-  const ws = berechneUvWorkspace(abzug, planId, erstelltAm.slice(0, 10), { zuteilungenOverride });
+  const erstelltDatum = lokalesDatumAusZeitstempelDe(erstelltAm);
+  const ws = berechneUvWorkspace(abzug, planId, erstelltDatum, { zuteilungenOverride });
   if (!ws) throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
 
   const personById = new Map(abzug.personen.map((p) => [p.person_id, p]));
@@ -426,7 +428,7 @@ export function berechneFachschaftsVorlageDaten(
     abgang_hinweis: string | null;
   }>;
 } {
-  const ws = berechneUvWorkspace(abzug, planId, new Date().toISOString().slice(0, 10));
+  const ws = berechneUvWorkspace(abzug, planId, lokalesDatumDe());
   if (!ws) throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
   const f = abzug.faecher.find((x) => x.fach_id === fachId);
   if (!f) throw new Fachfehler(`Fach nicht gefunden: ${fachId}`, 404);
@@ -531,8 +533,9 @@ export function berechneWeg1Uebergabeliste(
     conn?: FachwerkConnection | FachwerkDb;
   },
 ): UebergabelisteDaten {
-  const jetzt = new Date().toISOString();
-  const ws = berechneUvWorkspace(abzug, planId, jetzt.slice(0, 10), {
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const ws = berechneUvWorkspace(abzug, planId, lokalesDatumDe(now), {
     zuteilungenOverride: optionen?.zuteilungenOverride,
   });
   if (!ws) throw new Fachfehler(`Planstand nicht gefunden: ${planId}`, 404);
@@ -1312,10 +1315,15 @@ export function uebernehmePlanungZuGueltig(
       )
       .run(planId);
 
-    // P2-18 & R9: Offene Delta-Varianten, die auf diesem nun gültigen Planstand aufbauen, sauber entfernen
-    const alteVarianten = conn.sqlite
-      .prepare(`SELECT plan_id FROM planstand WHERE art = 'Variante' AND basis_plan_id = ?`)
-      .all(planId) as Array<{ plan_id: string }>;
+    // P2-18 & R9: Offene Delta-Varianten dieses Planstands UND seines gekoppelten Partner-Halbjahrs sauber entfernen
+    // (Varianten erfordern ein vollständig offenes Planungs-Jahrespaar, sodass keine verwaisten Partner-Varianten bleiben).
+    const variantenBasisIds = paar.partner ? [planId, paar.partner.plan_id] : [planId];
+    const alteVarianten = variantenBasisIds.flatMap(
+      (bid) =>
+        conn.sqlite
+          .prepare(`SELECT plan_id FROM planstand WHERE art = 'Variante' AND basis_plan_id = ?`)
+          .all(bid) as Array<{ plan_id: string }>,
+    );
     for (const v of alteVarianten) {
       const vaIds = conn.sqlite
         .prepare(`SELECT aenderung_id FROM variante_aenderung WHERE variante_plan_id = ?`)
@@ -1333,16 +1341,33 @@ export function uebernehmePlanungZuGueltig(
       conn.sqlite.prepare(`DELETE FROM planstand WHERE plan_id = ?`).run(v.plan_id);
     }
 
+    // Bestands-Fachrahmen vom übergehenden Plan auf den verbleibenden Planungs-Partner mitnehmen,
+    // falls Altbestände nur im 1. HJ hinterlegt waren (INSERT OR IGNORE bewahrt Partner-Werte).
+    let uebernommenePartnerFachrahmen = 0;
+    if (partner) {
+      const frRes = conn.sqlite
+        .prepare(
+          `INSERT OR IGNORE INTO fachrahmen
+           (person_id, plan_id, fach_id, stufe, stunden_soll_ch, toleranz_ch, erfasst_quelle, stand)
+           SELECT person_id, ?, fach_id, stufe, stunden_soll_ch, toleranz_ch, erfasst_quelle, stand
+           FROM fachrahmen
+           WHERE plan_id = ?`,
+        )
+        .run(partner.plan_id, planId);
+      uebernommenePartnerFachrahmen = frRes.changes;
+    }
+
     // 3. Planstand auf 'gültig' umstellen, Partner-Version ggf. erhöhen (N11) & temporäre Klärungsnotizen bereinigen (P1-19)
+    const paketStand = lokalesDatumAusZeitstempelDe(paket.erzeugt_am);
     conn.db
       .update(planstand)
-      .set({ art: "gültig", stand: paket.erzeugt_am.slice(0, 10) })
+      .set({ art: "gültig", stand: paketStand })
       .where(eq(planstand.plan_id, planId))
       .run();
-    if (partner && umgehaengtePartnerLerngruppen > 0) {
+    if (partner && (umgehaengtePartnerLerngruppen > 0 || uebernommenePartnerFachrahmen > 0)) {
       conn.sqlite
         .prepare(`UPDATE planstand SET version = version + 1, stand = ? WHERE plan_id = ?`)
-        .run(paket.erzeugt_am.slice(0, 10), partner.plan_id);
+        .run(paketStand, partner.plan_id);
     }
     conn.db.delete(uv_konflikt_status).where(eq(uv_konflikt_status.plan_id, planId)).run();
 

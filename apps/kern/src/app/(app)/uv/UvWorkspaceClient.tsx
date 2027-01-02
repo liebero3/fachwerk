@@ -269,6 +269,7 @@ export function UvWorkspaceClient({
   };
 
   const findePerson = (id?: string) => ws.lehrkraefte.find((p) => p.person_id === id) ?? null;
+  const varianteMoeglich = kannSchreiben && (!ws.partner || ws.partner.art === "Planung");
   const activeLg = ws.lerngruppen.find((l) => l.lerngruppe_id === schublade.lgId) ?? null;
   const activePerson = findePerson(schublade.personId);
   const rueckwegPerson = findePerson(schublade.rueckwegId);
@@ -322,12 +323,21 @@ export function UvWorkspaceClient({
               >
                 Sicherungspunkt…
               </Knopf>
-              <Knopf
-                onClick={() => klappe("variante")}
-                className="rounded border border-purple-300 bg-purple-50 px-2.5 py-1.5 font-medium text-purple-950 hover:bg-purple-100"
-              >
-                Ab hier als Variante testen
-              </Knopf>
+              {varianteMoeglich ? (
+                <Knopf
+                  onClick={() => klappe("variante")}
+                  className="rounded border border-purple-300 bg-purple-50 px-2.5 py-1.5 font-medium text-purple-950 hover:bg-purple-100"
+                >
+                  Ab hier als Variante testen
+                </Knopf>
+              ) : (
+                <span
+                  title={`Partner-Planstand ${ws.partner?.halbjahr ?? ""} hat bereits Status „${ws.partner?.art ?? ""}“ – Varianten erfordern ein vollständig offenes Planungs-Jahrespaar.`}
+                  className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-500"
+                >
+                  Varianten nur bei offenem Jahrespaar
+                </span>
+              )}
             </>
           )}
           <Link
@@ -369,7 +379,7 @@ export function UvWorkspaceClient({
         <Kurzformular
           key={art}
           art={art}
-          offen={offen[art]}
+          offen={offen[art] && (art !== "variante" || varianteMoeglich)}
           halbjahr={ws.plan.halbjahr}
           busy={busyGlobal}
           onSenden={async (eingabe) => {

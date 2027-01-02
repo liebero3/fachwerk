@@ -1,4 +1,4 @@
-import { ladePlanAbzugAusDb } from "@fachwerk/fach";
+import { ermittleJahrespaar, holeJahrespaarLerngruppen, ladePlanAbzugAusDb } from "@fachwerk/fach";
 import { leseRoute } from "@/lib/api-route";
 import { loesePlanKontext } from "@/lib/plan-context";
 
@@ -80,11 +80,9 @@ export const GET = leseRoute({}, ({ conn, query }) => {
   }
 
   if (ctx.plan && treffer.length < 22) {
-    for (const lg of abzug.lerngruppen) {
-      const imPaar =
-        lg.plan_id === ctx.plan.plan_id ||
-        (ctx.plan.partner_plan_id !== null && lg.plan_id === ctx.plan.partner_plan_id);
-      if (!imPaar) continue;
+    const paar = ermittleJahrespaar(abzug, ctx.plan.plan_id);
+    const lgs = paar ? holeJahrespaarLerngruppen(abzug, paar) : [];
+    for (const lg of lgs) {
       const aufg = aufgById.get(lg.aufgabe_id);
       const full = `${lg.bezeichnung} ${lg.jahrgang} ${lg.kursart} ${aufg?.bezeichnung ?? ""}`.toLowerCase();
       if (!full.includes(q)) continue;

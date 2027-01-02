@@ -14,10 +14,11 @@ export interface Schreibkontext {
 
 /** Führt eine Schreibaktion in BEGIN IMMEDIATE aus; Zeitpunkt, Stand und Protokoll gelten für die ganze Transaktion. */
 export function schreibe<T>(conn: FachwerkConnection, benutzer: string, aktion: (k: Schreibkontext) => T): T {
-  const jetzt = new Date().toISOString();
+  const now = new Date();
+  const jetzt = now.toISOString();
   const kontext: Schreibkontext = {
     jetzt,
-    stand: lokalesDatumDe(),
+    stand: lokalesDatumDe(now),
     protokoll: (tabelle, datensatz_id, name, alt, neu) => {
       protokolliere(conn, { zeitpunkt: jetzt, benutzer_kennung: benutzer, tabelle, datensatz_id, aktion: name, alt, neu });
     },

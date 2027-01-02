@@ -538,9 +538,7 @@ CREATE TABLE IF NOT EXISTS "two_factor" (
 DROP VIEW IF EXISTS "v_einsatz_unterricht";
 `;
 
-const VIEW_V2_SQL = `
-DROP VIEW IF EXISTS "v_einsatz_unterricht";
-CREATE VIEW "v_einsatz_unterricht" AS
+const VIEW_V2_CREATE_SQL = `CREATE VIEW "v_einsatz_unterricht" AS
 WITH plan_lgs AS (
   SELECT
     p.plan_id AS ziel_plan_id,
@@ -549,9 +547,13 @@ WITH plan_lgs AS (
     l.lerngruppe_id,
     l.aufgabe_id
   FROM planstand p
+  LEFT JOIN planstand p_partner
+    ON p.partner_plan_id IS NOT NULL
+   AND p_partner.plan_id = p.partner_plan_id
+   AND p_partner.art <> 'Variante'
   JOIN lerngruppe l
     ON l.plan_id = p.plan_id
-    OR (p.partner_plan_id IS NOT NULL AND l.plan_id = p.partner_plan_id)
+    OR (p.art = 'Planung' AND p_partner.art = 'Planung' AND l.plan_id = p_partner.plan_id)
   WHERE p.art <> 'Variante'
     AND (
       (p.halbjahr LIKE '%-1' AND l.gilt_in IN ('beide', 'nur 1. HJ'))
@@ -617,7 +619,11 @@ JOIN max_prio m
   ON m.ziel_plan_id = r.ziel_plan_id
  AND m.lerngruppe_id = r.lerngruppe_id
  AND m.best_prio = r.prio
-GROUP BY r.person_id, r.aufgabe_id, r.ziel_plan_id;
+GROUP BY r.person_id, r.aufgabe_id, r.ziel_plan_id`;
+
+const VIEW_V2_SQL = `
+DROP VIEW IF EXISTS "v_einsatz_unterricht";
+${VIEW_V2_CREATE_SQL};
 `;
 
 export interface SchemaMigration {
@@ -1023,6 +1029,25 @@ export function getSchemaVersion(sqlite: Database.Database): number {
   return Number(sqlite.pragma("user_version", { simple: true }) ?? 0);
 }
 
+/**
+ * Hält Views idempotent auf aktuellem Stand: Views sind datenfrei und werden deshalb
+ * ohne Schema-Versionskonflikt erneuert, sobald ihre Definition in sqlite_master abweicht.
+ */
+function ensureCurrentViews(sqlite: Database.Database): void {
+  if (sqlite.readonly || Number(sqlite.pragma("query_only", { simple: true }) ?? 0) !== 0) {
+    return;
+  }
+  const existing = sqlite
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'v_einsatz_unterricht'`)
+    .get() as { sql: string | null } | undefined;
+  if ((existing?.sql ?? "").trim() === VIEW_V2_CREATE_SQL.trim()) {
+    return;
+  }
+  withImmediateTransaction(sqlite, () => {
+    sqlite.exec(VIEW_V2_SQL);
+  });
+}
+
 /** Führt ausstehende, versionierte SQL-Migrationen atomar & race-frei (BEGIN IMMEDIATE) aus. */
 export function runMigrations(sqlite: Database.Database, options?: RunMigrationsOptions): number {
   const migrations = options?.migrations ?? SCHEMA_MIGRATIONS;
@@ -1038,6 +1063,9 @@ export function runMigrations(sqlite: Database.Database, options?: RunMigrations
     );
   }
   if (current === targetVersion) {
+    if (!options?.migrations || current >= 2) {
+      ensureCurrentViews(sqlite);
+    }
     return current;
   }
   withImmediateTransaction(sqlite, () => {
@@ -1082,6 +1110,9 @@ export function runMigrations(sqlite: Database.Database, options?: RunMigrations
     }
     current = live;
   });
+  if (!options?.migrations || current >= 2) {
+    ensureCurrentViews(sqlite);
+  }
   return current;
 }
 

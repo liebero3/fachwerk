@@ -2974,12 +2974,12 @@ export function aktualisierePlanAnrechnungstoepfe(
     leitungszeit_ch: toCentihours(params.leitungszeit_std),
   };
 
-  return schreibe(conn, params.benutzer_kennung, ({ jetzt, protokoll }) => {
+  return schreibe(conn, params.benutzer_kennung, ({ stand, protokoll }) => {
     const plan = ladeBearbeitbarenPlan(conn, params.plan_id, "Anrechnungstöpfe ändern");
 
     conn.db
       .update(planstand)
-      .set({ ...toepfe, stand: jetzt.slice(0, 10) })
+      .set({ ...toepfe, stand })
       .where(eq(planstand.plan_id, params.plan_id))
       .run();
     const alt = waehle(plan, ["anrechnungskontingent_ch", "leitungszeit_ch"]);
@@ -3339,8 +3339,9 @@ export function erstelleGvpFassung(
   };
   pruefeVersionFrei(" Bitte eine neue Versionsnummer vergeben.");
 
-  const jetzt = new Date().toISOString();
-  const stand = lokalesDatumDe();
+  const now = new Date();
+  const jetzt = now.toISOString();
+  const stand = lokalesDatumDe(now);
   const snapshot = baueGvpFassungAbzug(abzug, params.plan_id, version, stand);
 
   let backupName: string | null = null;

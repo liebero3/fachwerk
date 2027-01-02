@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
+import { lokalesDatumAusZeitstempelDe } from "@fachwerk/portal-paket/client";
 import type { SekretariatWorkspaceDaten } from "@fachwerk/fach";
 import { Rueckmeldung } from "@/components/Rueckmeldung";
 import {
@@ -454,11 +455,14 @@ export function SekretariatClient({
                       <div>{b.text_inhalt}</div>
                       {b.erledigt_von && (
                         <div className="text-[11px] text-slate-500">
-                          Erledigt von {b.erledigt_von} ({b.erledigt_am?.slice(0, 10)})
+                          Erledigt von {b.erledigt_von} (
+                          {b.erledigt_am ? lokalesDatumAusZeitstempelDe(b.erledigt_am) : ""})
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2 font-mono text-slate-500">{b.erstellt_am.slice(0, 10)}</td>
+                    <td className="px-3 py-2 font-mono text-slate-500">
+                      {lokalesDatumAusZeitstempelDe(b.erstellt_am)}
+                    </td>
                     <td className="no-print px-3 py-2 text-right">
                       <Knopf
                         mass="px-2 py-1 text-[11px] font-medium"

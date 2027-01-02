@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatHours } from "@fachwerk/schema/client";
 import type { UvLehrkraftZeile } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
@@ -44,6 +44,28 @@ export function Schritt2Vorbelegung() {
     std: "12",
     tol: "1",
   });
+  const propVersion = ws.plan.version ?? 1;
+  const planVersionRef = useRef({ planId: ws.plan.plan_id, version: propVersion });
+  useEffect(() => {
+    if (planVersionRef.current.planId !== ws.plan.plan_id) {
+      planVersionRef.current = { planId: ws.plan.plan_id, version: propVersion };
+    } else if (propVersion > planVersionRef.current.version) {
+      planVersionRef.current.version = propVersion;
+    }
+  }, [ws.plan.plan_id, propVersion]);
+
+  function aktuellePlanVersion(): number {
+    if (planVersionRef.current.planId !== ws.plan.plan_id) {
+      planVersionRef.current = { planId: ws.plan.plan_id, version: propVersion };
+    }
+    return Math.max(planVersionRef.current.version, propVersion);
+  }
+
+  function merkePlanVersion(version: number | undefined) {
+    if (typeof version === "number" && planVersionRef.current.planId === ws.plan.plan_id) {
+      planVersionRef.current.version = version;
+    }
+  }
 
   const fachLgs = useMemo(
     () => ws.lerngruppen.filter((l) => l.fach_id === fachId),
@@ -102,7 +124,7 @@ export function Schritt2Vorbelegung() {
   async function handleSaveFachrahmen(e: React.FormEvent) {
     e.preventDefault();
     if (!fr.personId || !fachId) return;
-    await sendeUv(
+    const daten = await sendeUv<{ version?: number }>(
       "fachrahmen_speichern",
       {
         person_id: fr.personId,
@@ -110,9 +132,28 @@ export function Schritt2Vorbelegung() {
         stufe: fr.stufe,
         stunden_soll_ch: stundenAlsCh(fr.std),
         toleranz_ch: stundenAlsCh(fr.tol),
+        erwartete_version: aktuellePlanVersion(),
       },
       { fehler: "Fachrahmen konnte nicht gespeichert werden.", erfolg: "Optionaler Fachrahmen gespeichert." },
     );
+    merkePlanVersion(daten?.version);
+  }
+
+  async function handleRemoveFachrahmen(personId: string, stufe: string) {
+    const daten = await sendeUv<{ version?: number }>(
+      "fachrahmen_entfernen",
+      {
+        person_id: personId,
+        fach_id: fachId,
+        stufe,
+        erwartete_version: aktuellePlanVersion(),
+      },
+      {
+        fehler: "Fachrahmen konnte nicht entfernt werden.",
+        erfolg: "Fachrahmen-Eintrag entfernt.",
+      },
+    );
+    merkePlanVersion(daten?.version);
   }
 
   const fachRahmenGefiltert = ws.fachrahmen.filter((fr) => fr.fach_id === fachId);
@@ -304,16 +345,7 @@ export function Schritt2Vorbelegung() {
                     <td className="px-2.5 py-1.5 text-right">
                       <Knopf
                         disabled={busy}
-                        onClick={() =>
-                          sendeUv(
-                            "fachrahmen_entfernen",
-                            { person_id: z.person_id, fach_id: fachId, stufe: z.stufe },
-                            {
-                              fehler: "Fachrahmen konnte nicht entfernt werden.",
-                              erfolg: "Fachrahmen-Eintrag entfernt.",
-                            },
-                          )
-                        }
+                        onClick={() => void handleRemoveFachrahmen(z.person_id, z.stufe)}
                         className="text-red-700 hover:underline disabled:opacity-40"
                       >
                         Entfernen
