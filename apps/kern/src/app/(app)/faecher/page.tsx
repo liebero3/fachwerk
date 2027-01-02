@@ -78,7 +78,7 @@ export default async function FaecherPage({
             href={`/varianten?plan=${encodeURIComponent(ctx.plan.plan_id)}${ctx.varianteId ? `&variante=${encodeURIComponent(ctx.varianteId)}` : ""}`}
             className="rounded border border-purple-300 bg-purple-50 px-3 py-1.5 text-xs font-medium text-purple-900 hover:bg-purple-100"
           >
-            Delta-Varianten vergleichen / anlegen →
+            Varianten vergleichen / anlegen →
           </Link>
         )}
       </div>

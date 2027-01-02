@@ -252,7 +252,7 @@ async function main() {
         ["/uv?plan=2027/28-1&schritt=5&sicht=konflikte", "Offene Punkte"],
         ["/uv?plan=2027/28-1&schritt=5&sicht=tafel", "Tastaturbedienung"],
         ["/uv?plan=2027/28-1&schritt=5&sicht=lehrkraefte", "Freie Stunden zuerst"],
-        ["/uv?plan=2027/28-1&schritt=6", "Weg 1: Übergabeliste"],
+        ["/uv?plan=2027/28-1&schritt=6", "4. Übergabeliste für SVWS"],
         ["/uv/druck?typ=vorlage&plan=2027/28-1&fach=F_CH", "Fachschaftsvorlage:"],
         ["/uv/druck?typ=einsatzmitteilung&plan=2027/28-1", "Einsatzmitteilungen"],
         ["/uv/druck?typ=klassenuebersicht&plan=2027/28-1", "Klassenübersichten"],
@@ -1069,7 +1069,7 @@ async function main() {
       const sekSysHtml = await r2faSekSystem.text();
       assert(
         r2faSekSystem.status === 200 &&
-          !sekSysHtml.includes("SQLite-Sicherungspunkte") &&
+          !sekSysHtml.includes("Sicherungspunkte der Datenbank") &&
           !sekSysHtml.includes("Benutzerkonten (Schulleitung"),
         "2FA-Pflicht: /system zeigt Sekretariat keine Backups & keine Kontoverwaltung",
       );

@@ -17,7 +17,7 @@ export function fromCentihours(ch: Centihours): number {
 export function formatHours(ch: Centihours, withSign = false): string {
   const val = fromCentihours(ch);
   const sign = withSign && val > 0 ? "+" : "";
-  return `${sign}${val.toFixed(val % 1 === 0 ? 1 : 2).replace(/0$/, "").replace(".", ",")}`;
+  return `${sign}${String(val).replace(".", ",")}`;
 }
 
 export function newId(prefix?: string): string {

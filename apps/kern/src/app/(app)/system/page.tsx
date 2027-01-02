@@ -34,7 +34,7 @@ const BEREICHE = [
     titel: "Lehrkräfte-Portal & OIDC-Austausch",
     text:
       "Verschlüsselter Paketaustausch (JWE+JWS), 1-Klick-Abgleich, OIDC-Einmal-Kopplungscodes und " +
-      "Rücklauf-Übernahme (Stufe 4).",
+      "Rücklauf-Übernahme.",
     farben: "border-blue-200 bg-blue-50/40 p-4 hover:border-blue-300 hover:bg-blue-50",
     titelFarbe: "text-blue-950",
   },
@@ -63,19 +63,17 @@ export default async function SystemPage({
     <section className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">
-          {istSchulleitung ? "System, Sicherung & 2FA (TOTP)" : "Zwei-Faktor-Anmeldung (TOTP)"}
+          {istSchulleitung ? "System, Sicherung & Zwei-Faktor-Anmeldung" : "Zwei-Faktor-Anmeldung"}
         </h1>
         <p className="mt-1 text-sm text-slate-600">
           {istSchulleitung ? (
             <>
-              Konsistente SQLite-Sicherungspunkte via <code>VACUUM INTO</code> (mit Integritäts- und
-              Fremdschlüsselprüfung, Dateirecht <code>0600</code>; externe Ablage verschlüsselt z. B. per{" "}
-              <code>age</code>/<code>restic</code>), Schuleinstellungen sowie{" "}
-              {twoFactorRequired ? "verpflichtende" : "optionale (Testmodus)"} Zwei-Faktor-Anmeldung (TOTP) im
-              Verwaltungsnetz.
+              Sicherungspunkte sind geprüfte Kopien der Datenbank auf diesem Server. Eine zweite, verschlüsselte Kopie
+              gehört an einen anderen Ort. Außerdem hier: Schuleinstellungen, Benutzerkonten und die{" "}
+              {twoFactorRequired ? "verpflichtende" : "im Testmodus freiwillige"} Zwei-Faktor-Anmeldung.
             </>
           ) : (
-            "Einrichtung der Zwei-Faktor-Anmeldung (TOTP) für das Sekretariatskonto."
+            "Einrichtung der Zwei-Faktor-Anmeldung für das Sekretariatskonto."
           )}
         </p>
       </div>
@@ -85,9 +83,9 @@ export default async function SystemPage({
           role="alert"
           className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
         >
-          <strong>Zwei-Faktor-Anmeldung erforderlich{sp.setup2fa === "1" ? ":" : ""}</strong> Solange TOTP für
-          dieses Konto nicht aktiviert ist, sind alle Fachbereiche gesperrt. Bitte schließen Sie die
-          TOTP-Aktivierung unten ab.
+          <strong>Zwei-Faktor-Anmeldung erforderlich{sp.setup2fa === "1" ? ":" : ""}</strong> Solange sie für
+          dieses Konto nicht eingerichtet ist, sind alle Fachbereiche gesperrt. Bitte schließen Sie die Einrichtung
+          unten ab.
         </div>
       )}
 

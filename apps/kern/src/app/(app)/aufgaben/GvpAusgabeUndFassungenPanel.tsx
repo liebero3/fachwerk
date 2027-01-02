@@ -1,10 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import type { AufgabenGvpWorkspaceDaten } from "@fachwerk/fach";
-import { Auswahl, KleineMeldung, Knopf, Marke, TextFeld } from "@/components/ui-formular";
-import { useAktion, useFormular } from "@/lib/formular";
+import { Auswahl, Knopf, Marke, TextFeld } from "@/components/ui-formular";
+import { mitKomma } from "@/lib/anzeige";
+import { useFormular, type useAktion } from "@/lib/formular";
+import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 
 type Profil = "struktur" | "kollegium" | "vollfassung";
 
@@ -69,20 +71,31 @@ export function GvpAusgabeUndFassungenPanel({
   readOnly,
   onSelectAufgabe,
   onReload,
+  onNachweisOffen,
+  busy,
+  sende,
 }: {
   ws: AufgabenGvpWorkspaceDaten;
   readOnly: boolean;
   onSelectAufgabe: (aufgabeId: string) => void;
   onReload: () => Promise<void>;
-}) {
+  onNachweisOffen?: (offen: boolean) => void;
+} & Pick<ReturnType<typeof useAktion>, "busy" | "sende">) {
   const neu = useFormular({ versionsnummer: `${ws.plan.halbjahr}-v${ws.fassungen.length + 1}`, bemerkung: "" });
   const [selectedFassungId, setSelectedFassungId] = useState("");
   const [anrKollegiumOverride, setAnrKollegiumOverride] = useState(ws.gvp_anrechnung_kollegium);
-  const { busy, msg, sende } = useAktion();
 
   // Nachweis-Editor für bestehende Fassung (BASS 21-02 Nr. 5/7)
   const [editFassungId, setEditFassungId] = useState<string | null>(null);
   const nw = useFormular({ geprueft_am: "", benehmen_am: "", genehmigung_am: "", aktenzeichen: "", bemerkung: "" });
+  const [nwStart, setNwStart] = useState(nw.werte);
+  const aktiveFassung = editFassungId ? ws.fassungen.find((f) => f.fassung_id === editFassungId) ?? null : null;
+  const nachweisOffen = Boolean(!readOnly && aktiveFassung && JSON.stringify(nw.werte) !== JSON.stringify(nwStart));
+  useUngespeichert(nachweisOffen);
+  useEffect(() => {
+    onNachweisOffen?.(nachweisOffen);
+    return () => onNachweisOffen?.(false);
+  }, [nachweisOffen, onNachweisOffen]);
 
   function handleFassungErstellen(e: React.FormEvent) {
     e.preventDefault();
@@ -94,7 +107,7 @@ export function GvpAusgabeUndFassungenPanel({
         fallback: "GVP-Fassung konnte nicht gespeichert werden.",
         erfolg: (json) =>
           `GVP-Fassung „${json.versionsnummer}“ unveränderlich festgehalten${
-            json.backupName ? ` (Vorab-Backup: ${json.backupName})` : ""
+            json.backupName ? ` (Sicherung vorab: ${json.backupName})` : ""
           }.`,
         danach: () => {
           neu.setze({ bemerkung: "" });
@@ -105,14 +118,18 @@ export function GvpAusgabeUndFassungenPanel({
   }
 
   function startEditNachweise(f: AufgabenGvpWorkspaceDaten["fassungen"][number]) {
-    setEditFassungId(f.fassung_id);
-    nw.setze({
+    if (editFassungId === f.fassung_id) return;
+    if (editFassungId && !darfVerwerfen(nachweisOffen)) return;
+    const werte = {
       geprueft_am: f.geprueft_am ?? "",
       benehmen_am: f.benehmen_am ?? "",
       genehmigung_am: f.genehmigung_am ?? "",
       aktenzeichen: f.aktenzeichen ?? "",
       bemerkung: f.bemerkung ?? "",
-    });
+    };
+    setNwStart(werte);
+    nw.setze(werte);
+    setEditFassungId(f.fassung_id);
   }
 
   async function handleSaveNachweise(e: React.FormEvent) {
@@ -144,8 +161,6 @@ export function GvpAusgabeUndFassungenPanel({
 
   return (
     <div className="space-y-6">
-      <KleineMeldung msg={msg} mass="rounded border px-3 py-2 text-xs" />
-
       {/* 1. Vorab-Prüfliste (Hinweis, keine Sperre) */}
       <div className="rounded-lg border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-semibold text-slate-900">
@@ -168,7 +183,7 @@ export function GvpAusgabeUndFassungenPanel({
                     {h.schwere === "warnung" ? "Prüfen" : "Hinweis"}
                   </Marke>
                   <strong className="text-slate-900">{h.titel}</strong>
-                  <div className="mt-0.5 text-slate-600">{h.detail}</div>
+                  <div className="mt-0.5 text-slate-600">{mitKomma(h.detail)}</div>
                 </div>
                 {h.aufgabe_id && (
                   <Knopf mass="px-2 py-1 text-xs font-medium" onClick={() => onSelectAufgabe(h.aufgabe_id!)}>
@@ -186,7 +201,7 @@ export function GvpAusgabeUndFassungenPanel({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              2. Drei synchrone GVP-Ausgaben (mit Verwechslungsschutz)
+              2. Drei GVP-Ausgaben
             </h2>
             <p className="text-xs text-slate-600">
               Alle drei Ausgaben entstehen aus demselben Datenbestand. Jede Seite trägt Ausgabe-Name, Fassung und Stand in der Fußzeile.
@@ -238,7 +253,7 @@ export function GvpAusgabeUndFassungenPanel({
                 <Link href={ausgabeHref("/aufgaben/gvp-druck", profil)} className={`rounded ${farben.druck}`}>
                   Druckansicht öffnen
                 </Link>
-                <a href={ausgabeHref("/api/aufgaben/gvp", profil, "csv")} className={`rounded border ${farben.csv}`}>
+                <a href={ausgabeHref("/api/aufgaben/gvp", profil, "csv")} download className={`rounded border ${farben.csv}`}>
                   CSV
                 </a>
               </div>
@@ -284,7 +299,7 @@ export function GvpAusgabeUndFassungenPanel({
               type="submit"
               disabled={busy}
             >
-              {busy ? "Speichert…" : "Fassung festhalten (inkl. Backup)"}
+              {busy ? "Speichert…" : "Fassung festhalten (mit Sicherung)"}
             </Knopf>
           </form>
         )}
@@ -318,7 +333,7 @@ export function GvpAusgabeUndFassungenPanel({
                   {f.aktenzeichen && <span>Az.: <strong>{f.aktenzeichen}</strong></span>}
                 </div>
 
-                {editFassungId === f.fassung_id && (
+                {!readOnly && editFassungId === f.fassung_id && (
                   <form onSubmit={handleSaveNachweise} className="mt-2 grid gap-2 rounded bg-slate-50 p-3 sm:grid-cols-3">
                     <TextFeld label="Geprüft am" type="date" {...nw.feld("geprueft_am")} {...NACHWEIS_STIL} />
                     <TextFeld label="Benehmen am" type="date" {...nw.feld("benehmen_am")} {...NACHWEIS_STIL} />
@@ -339,7 +354,9 @@ export function GvpAusgabeUndFassungenPanel({
                         Nachweise speichern
                       </Knopf>
                       <Knopf
-                        onClick={() => setEditFassungId(null)}
+                        onClick={() => {
+                          if (darfVerwerfen(nachweisOffen)) setEditFassungId(null);
+                        }}
                         className="rounded border border-slate-300 bg-white px-3 py-1 text-xs"
                       >
                         Abbrechen
@@ -360,7 +377,7 @@ export function GvpAusgabeUndFassungenPanel({
                             [{d.art === "neu" ? "NEU" : d.art === "entfallen" ? "ENTFALLEN" : "GEÄNDERT"}]{" "}
                             {d.bezeichnung}:
                           </span>{" "}
-                          {d.details.join(" · ")}
+                          {mitKomma(d.details.join(" · "))}
                         </li>
                       ))}
                     </ul>

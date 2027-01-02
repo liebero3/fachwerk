@@ -82,6 +82,7 @@ export default async function StundentafelPage({
         </div>
       ) : (
         <StundentafelAssistent
+          key={ctx.plan.plan_id}
           planId={ctx.plan.plan_id}
           planArt={ctx.plan.art}
           gueltigAbDefault={gueltigAbDefault}

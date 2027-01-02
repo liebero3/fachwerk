@@ -37,7 +37,7 @@ function jahreslaufHinweis(planHalbjahr?: string): { phase: string; hinweis: str
     return {
       phase: "Schuljahresbeginn – Ist-Abgleich & stille Kontrolle",
       hinweis:
-        "Aktuelles SVWS-Importpaket einlesen, Summenprobe prüfen und Personenblätter (Kl. 1) zur stillen Kontrolle drucken.",
+        "Aktuelles SVWS-Importpaket einlesen, Summenprobe prüfen und Personenblätter zur stillen Kontrolle drucken.",
     };
   }
   return {
@@ -47,9 +47,8 @@ function jahreslaufHinweis(planHalbjahr?: string): { phase: string; hinweis: str
   };
 }
 
-const UEBERSCHRIFT = "text-sm font-semibold uppercase tracking-wide text-slate-500";
-/** Flächen- und Schriftklassen eines zweitrangigen Knopfes. */
-const NEUTRAL = ["border border-slate-300 bg-white", "text-slate-700 hover:bg-slate-50"] as const;
+const UEBERSCHRIFT = "text-base font-semibold text-slate-900";
+const KASTEN = "rounded-lg border border-slate-200 bg-white p-4";
 const BESTANDSWERT = "font-mono font-semibold text-slate-900";
 
 const DRINGLICHKEIT_FARBE = {
@@ -92,13 +91,23 @@ function Bestandszeile({
   );
 }
 
-function Blockkopf({ titel, href, link }: { titel: string; href: string; link: string }) {
+/** Zahl der Einträge, die ohne Aufklappen sichtbar sind. */
+const SOFORT_SICHTBAR = 6;
+
+/** Liste, deren erste Einträge sichtbar sind; der Rest lässt sich aufklappen. */
+function Liste({ children }: { children: ReactNode[] }) {
+  const rest = children.slice(SOFORT_SICHTBAR);
   return (
-    <div className="flex items-center justify-between gap-2">
-      <h2 className={UEBERSCHRIFT}>{titel}</h2>
-      <Link href={href} className="text-xs font-medium text-blue-700 hover:underline">
-        {link}
-      </Link>
+    <div className="mt-2">
+      <ul className="divide-y divide-slate-100">{children.slice(0, SOFORT_SICHTBAR)}</ul>
+      {rest.length > 0 && (
+        <details className="border-t border-slate-100 pt-2">
+          <summary className="cursor-pointer text-xs font-medium text-blue-800 hover:underline">
+            {rest.length} weitere anzeigen
+          </summary>
+          <ul className="divide-y divide-slate-100">{rest}</ul>
+        </details>
+      )}
     </div>
   );
 }
@@ -192,6 +201,10 @@ export default async function LagebildPage({
     : null;
   const uvEntschieden = uvWs?.faecher.filter((f) => f.status === "entschieden").length ?? 0;
   const uvEingelesen = uvWs?.faecher.filter((f) => f.status === "eingelesen").length ?? 0;
+  const uvVarianteParam =
+    ctx.planId === uvPlan?.plan_id && ctx.varianteId
+      ? `&variante=${encodeURIComponent(ctx.varianteId)}`
+      : "";
 
   const planQs = new URLSearchParams();
   if (ctx.planId) planQs.set("plan", ctx.planId);
@@ -210,69 +223,216 @@ export default async function LagebildPage({
   const auffaelligeFaecher = lagebild.fachampel.filter((f) => f.ampel !== "ok");
 
   return (
-    <section className="space-y-6">
+    <section className="space-y-4">
       <Kontexthinweis text={ctx.kontextHinweis} />
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-900">Lagebild</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            {ctx.plan ? (
-              <>
-                Planstand <strong>{ctx.plan.halbjahr}</strong> ({ctx.plan.art})
-                {ctx.variante ? (
-                  <>
-                    {" "}
-                    · aktive Variante <strong>„{ctx.variante.bezeichnung}“</strong>
-                  </>
-                ) : null}
-                {" · "}Stand {heute}
-              </>
-            ) : (
-              "Noch kein Planstand vorhanden – die Einrichtungs-Checkliste führt durch die ersten Schritte."
-            )}
-          </p>
-        </div>
-        {ctx.plan && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            {(
-              [
-                ["/uv", "Unterrichtsverteilung", "bg-blue-800", "text-white hover:bg-blue-900"],
-                ["/system/stundentafel", "Stundentafel ableiten", ...NEUTRAL],
-                ["/faecher", "Fächer & Vorschau", ...NEUTRAL],
-                ["/aufgaben", "Aufgaben & GVP", ...NEUTRAL],
-                ["/kollegium", "Kollegium öffnen", "bg-slate-900", "text-white hover:bg-slate-800"],
-              ] as const
-            ).map(([pfad, text, flaeche, schrift]) => (
-              <Link
-                key={pfad}
-                href={`${pfad}${suffix}`}
-                className={`rounded ${flaeche} px-3 py-1.5 font-medium ${schrift}`}
-              >
-                {text}
-              </Link>
-            ))}
-          </div>
-        )}
+      <div>
+        <h1 className="text-2xl font-semibold text-slate-900">Lagebild</h1>
+        <p className="mt-1 text-sm text-slate-600">
+          {ctx.plan ? (
+            <>
+              Planstand <strong>{ctx.plan.halbjahr}</strong> ({ctx.plan.art})
+              {ctx.variante ? (
+                <>
+                  {" "}
+                  · aktive Variante <strong>„{ctx.variante.bezeichnung}“</strong>
+                </>
+              ) : null}
+              {" · "}Stand {heute}
+            </>
+          ) : (
+            "Noch kein Planstand vorhanden – die Einrichtungs-Checkliste führt durch die ersten Schritte."
+          )}
+        </p>
       </div>
 
-      {/* Block 1: Jahreslauf, begonnene Vorgänge & Erststart-Checkliste */}
-      <div className="grid gap-4 lg:grid-cols-3">
-        <div className="rounded-lg border border-slate-200 bg-white p-4 lg:col-span-2">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-                1. Jahreslauf & begonnene Vorgänge
-              </h2>
-              <p className="mt-1 text-base font-semibold text-slate-900">{lauf.phase}</p>
-              <p className="mt-1 text-sm text-slate-600">{lauf.hinweis}</p>
+      {/* Erststart: Solange die Einrichtung läuft, steht sie oben */}
+      {zeigeChecklisteOffen && (
+        <div className={KASTEN}>
+          <h2 className={UEBERSCHRIFT}>Einrichtung</h2>
+          <ol className="mt-2 space-y-2">
+            {lagebild.checkliste.map((s) => {
+              const farbe = CHECKLISTEN_FARBE[s.erledigt ? "erledigt" : s.spaetere_stufe ? "spaeter" : "offen"];
+              return (
+              <li
+                key={s.nummer}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-sm ${farbe.rahmen}`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <span
+                    className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${farbe.nummer}`}
+                  >
+                    {s.erledigt ? "✓" : s.nummer}
+                  </span>
+                  <div>
+                    <div className="font-medium text-slate-900">{s.titel}</div>
+                    <div className="text-xs text-slate-600">{s.beschreibung}</div>
+                  </div>
+                </div>
+                {!s.spaetere_stufe && (
+                  <Link
+                    href={s.href}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                  >
+                    {s.aktion_label}
+                  </Link>
+                )}
+              </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
+
+      {/* Laufende Arbeit: Stand der Unterrichtsverteilung */}
+      {uvWs && uvPlan && (
+        <div className="rounded-lg border border-blue-200 bg-blue-50/50 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Unterrichtsverteilung {uvPlan.halbjahr}
+            </h2>
+            <div className="text-sm text-slate-900">
+              <strong>
+                {uvEingelesen + uvEntschieden} von {uvWs.faecher.length}
+              </strong>{" "}
+              Fächern eingelesen ({uvEntschieden} entschieden) ·{" "}
+              <span className={uvWs.konflikt_zaehler.blocker_offen > 0 ? "font-semibold text-red-800" : "text-emerald-800"}>
+                🔴 {uvWs.konflikt_zaehler.blocker_offen} Blocker
+              </span>{" "}
+              ·{" "}
+              <span className={uvWs.konflikt_zaehler.entscheiden_offen > 0 ? "font-semibold text-amber-900" : "text-slate-600"}>
+                🟠 {uvWs.konflikt_zaehler.entscheiden_offen} zu entscheiden
+              </span>{" "}
+              · 🟡 {uvWs.konflikt_zaehler.hinweis_offen} Hinweise
             </div>
           </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Link
+              href={`/uv?plan=${encodeURIComponent(uvPlan.plan_id)}${uvVarianteParam}&schritt=4`}
+              className="rounded border border-blue-300 bg-white px-3 py-1.5 font-medium text-blue-950 hover:bg-blue-50"
+            >
+              Rückläufe erfassen
+            </Link>
+            <Link
+              href={`/uv?plan=${encodeURIComponent(uvPlan.plan_id)}${uvVarianteParam}&schritt=5`}
+              className="rounded bg-blue-800 px-3 py-1.5 font-semibold text-white hover:bg-blue-900"
+            >
+              Abgleich öffnen →
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {/* Was als Nächstes ansteht: Fristen und auffällige Fächer und Aufgaben */}
+      {ctx.plan && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className={KASTEN}>
+            <h2 className={UEBERSCHRIFT}>Entscheidungen & Fristen ({lagebild.fristen.length})</h2>
+            {lagebild.fristen.length === 0 ? (
+              <p className="mt-3 text-sm text-slate-600">
+                Keine anstehenden Befristungen, angekündigten Abgänge, Halbjahreswechsel oder ablaufenden
+                Nachweise im Betrachtungsfenster.
+              </p>
+            ) : (
+              <Liste>
+                {lagebild.fristen.map((f) => (
+                  <Eintrag
+                    key={f.id}
+                    href={f.href}
+                    ausrichtung="items-start"
+                    marke={KATEGORIE_TEXT[f.kategorie]}
+                    farbe={DRINGLICHKEIT_FARBE[f.dringlichkeit]}
+                    titel={f.titel}
+                    rechts={f.datum}
+                  >
+                    {f.detail}
+                  </Eintrag>
+                ))}
+              </Liste>
+            )}
+          </div>
+
+          <div className={KASTEN}>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className={UEBERSCHRIFT}>
+                Fächer & Aufgaben ({auffaelligeFaecher.length} {auffaelligeFaecher.length === 1 ? "Fach" : "Fächer"}{" "}
+                auffällig)
+              </h2>
+              <Link href={`/faecher${suffix}`} className="text-xs font-medium text-blue-800 hover:underline">
+                Alle Fächer →
+              </Link>
+            </div>
+            {gvpWs && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
+                <GvpMarke
+                  href={linkMit("/aufgaben", "filter", "unbesetzt")}
+                  text="Aufgaben unbesetzt"
+                  anzahl={gvpWs.zaehler.unbesetzt}
+                  auffaellig="bg-red-100 text-red-900 hover:bg-red-200"
+                />
+                <Link
+                  href={linkMit("/aufgaben", "filter", "allein")}
+                  className="rounded bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
+                >
+                  Allein besetzt: {gvpWs.zaehler.allein_besetzt}
+                </Link>
+                <GvpMarke
+                  href={linkMit("/aufgaben", "filter", "ohne_vertretung")}
+                  text="Ohne Vertretung"
+                  anzahl={gvpWs.zaehler.ohne_vertretung}
+                />
+                <GvpMarke
+                  href={linkMit("/aufgaben", "filter", "ohne_zweite_qual")}
+                  text="Ohne 2. qualifizierte Person"
+                  anzahl={gvpWs.zaehler.ohne_zweite_qualifizierte_person}
+                />
+                {gvpWs.zaehler.schulprogramm_ungedeckt > 0 && (
+                  <Link
+                    href={linkMit("/aufgaben", "tab", "schulprogramm")}
+                    className="rounded bg-red-100 px-2 py-1 font-medium text-red-900 hover:bg-red-200"
+                  >
+                    Schulprogramm ungedeckt: {gvpWs.zaehler.schulprogramm_ungedeckt}
+                  </Link>
+                )}
+              </div>
+            )}
+            {auffaelligeFaecher.length === 0 ? (
+              <p className="mt-3 text-sm text-emerald-800">
+                Alle Unterrichtsfächer im Planstand {ctx.plan.halbjahr} sind ohne unbesetzte oder fachfremde
+                Stunden versorgt.
+              </p>
+            ) : (
+              <Liste>
+                {auffaelligeFaecher.map((z) => (
+                  <Eintrag
+                    key={z.aufgabe_id}
+                    href={linkMit("/faecher", "fach", z.fach_id)}
+                    ausrichtung="items-center"
+                    marke={`${AMPEL[z.ampel].zeichen} ${AMPEL[z.ampel].wort}`}
+                    farbe={AMPEL[z.ampel].farbe}
+                    titel={`${z.fach_bezeichnung} (${z.stufe})`}
+                    rechts={`Potenzial ${formatHours(z.fachpotenzial_ch)} Std.`}
+                  >
+                    Ist {formatHours(z.ist_ch)} / Soll {formatHours(z.soll_ch)} Std.
+                    {z.unbesetzt_ch > 0 && ` · unbesetzt ${formatHours(z.unbesetzt_ch)} Std.`}
+                    {z.fachfremd_ch > 0 && ` · fachfremd ${formatHours(z.fachfremd_ch)} Std.`}
+                    {z.unterrichtspraxis_ch > 0 && ` · Unterrichtspraxis ${formatHours(z.unterrichtspraxis_ch)} Std.`}
+                  </Eintrag>
+                ))}
+              </Liste>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Einordnung: Jahreslauf und Bestand */}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className={`${KASTEN} lg:col-span-2`}>
+          <h2 className={UEBERSCHRIFT}>Jahreslauf: {lauf.phase}</h2>
+          <p className="mt-1 text-sm text-slate-600">{lauf.hinweis}</p>
 
           {lagebild.offene_vorgaenge.length > 0 && (
             <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Begonnene Vorgänge & aktive Varianten
-              </h3>
+              <h3 className="text-xs font-semibold text-slate-700">Begonnene Vorgänge & aktive Varianten</h3>
               <ul className="space-y-2">
                 {lagebild.offene_vorgaenge.map((v) => (
                   <li
@@ -295,48 +455,10 @@ export default async function LagebildPage({
             </div>
           )}
 
-          {/* Erststart-Checkliste: offen solange Schritte fehlen, sonst dezent aufklappbar */}
-          {zeigeChecklisteOffen ? (
-            <div className="mt-4 border-t border-slate-100 pt-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Einrichtungs-Checkliste
-              </h3>
-              <ol className="mt-2 space-y-2">
-                {lagebild.checkliste.map((s) => {
-                  const farbe = CHECKLISTEN_FARBE[s.erledigt ? "erledigt" : s.spaetere_stufe ? "spaeter" : "offen"];
-                  return (
-                  <li
-                    key={s.nummer}
-                    className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-sm ${farbe.rahmen}`}
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <span
-                        className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${farbe.nummer}`}
-                      >
-                        {s.erledigt ? "✓" : s.nummer}
-                      </span>
-                      <div>
-                        <div className="font-medium text-slate-900">{s.titel}</div>
-                        <div className="text-xs text-slate-600">{s.beschreibung}</div>
-                      </div>
-                    </div>
-                    {!s.spaetere_stufe && (
-                      <Link
-                        href={s.href}
-                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50"
-                      >
-                        {s.aktion_label}
-                      </Link>
-                    )}
-                  </li>
-                  );
-                })}
-              </ol>
-            </div>
-          ) : (
+          {!zeigeChecklisteOffen && (
             <details className="mt-4 border-t border-slate-100 pt-3 text-xs text-slate-600">
               <summary className="cursor-pointer font-medium text-slate-700 hover:text-slate-900">
-                Einrichtungs-Checkliste vollständig (Stufe 1 bereit) – anzeigen
+                Einrichtung abgeschlossen – Checkliste anzeigen
               </summary>
               <ul className="mt-2 space-y-1 pl-4">
                 {lagebild.checkliste.map((s) => (
@@ -349,13 +471,10 @@ export default async function LagebildPage({
           )}
         </div>
 
-        {/* Kompakter Handlungs-Überblick zum Planstand */}
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-            Bestand im Planstand
-          </h2>
-          {ctx.plan ? (
-            <dl className="mt-3 divide-y divide-slate-100 text-sm">
+        {ctx.plan && (
+          <div className={KASTEN}>
+            <h2 className={UEBERSCHRIFT}>Bestand im Planstand</h2>
+            <dl className="mt-1 divide-y divide-slate-100 text-sm">
               <Bestandszeile titel="Lehrkräfte / nichtlehrend">
                 {kennzahlen.lehrkraefte_aktiv} / {kennzahlen.nichtlehrend_aktiv}
                 {kennzahlen.platzhalter_aktiv > 0 && (
@@ -364,10 +483,10 @@ export default async function LagebildPage({
                   </span>
                 )}
               </Bestandszeile>
-              <Bestandszeile titel="Unterrichtssoll vs. Ist">
+              <Bestandszeile titel="Unterricht Ist / Soll">
                 {formatHours(kennzahlen.unterricht_ist_ch)} / {formatHours(kennzahlen.unterrichtssoll_ch)} Std.
               </Bestandszeile>
-              <Bestandszeile titel="Fachampel (Krit. / Hinw. / OK)" klasse="font-mono text-xs font-semibold">
+              <Bestandszeile titel="Fächer kritisch / Hinweis / versorgt" klasse="font-mono text-xs font-semibold">
                 <span className="text-red-800">{kennzahlen.faecher_kritisch}</span> /{" "}
                 <span className="text-amber-800">{kennzahlen.faecher_hinweis}</span> /{" "}
                 <span className="text-emerald-800">{kennzahlen.faecher_ok}</span>
@@ -385,156 +504,9 @@ export default async function LagebildPage({
                 {kennzahlen.wechsel_im_halbjahr} / {kennzahlen.befristungen_offen}
               </Bestandszeile>
             </dl>
-          ) : (
-            <p className="mt-3 text-sm text-slate-500">
-              Nach dem ersten Import erscheinen hier Kapazität, Fachampel und Fristen.
-            </p>
-          )}
-        </div>
+          </div>
+        )}
       </div>
-
-      {/* Aktiver UV-Fortschritt (UI/UX-Konzept 4.1 Punkt 3) */}
-      {uvWs && uvPlan && (
-        <div className="rounded-lg border border-blue-200 bg-blue-50/50 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="text-xs font-semibold uppercase tracking-wide text-blue-900">
-              Aktiver UV-Fortschritt – Planung {uvPlan.halbjahr}
-            </div>
-            <div className="text-sm text-slate-900">
-              <strong>
-                {uvEingelesen + uvEntschieden} von {uvWs.faecher.length}
-              </strong>{" "}
-              Fächern eingelesen ({uvEntschieden} entschieden) ·{" "}
-              <span className={uvWs.konflikt_zaehler.blocker_offen > 0 ? "font-semibold text-red-800" : "text-emerald-800"}>
-                🔴 {uvWs.konflikt_zaehler.blocker_offen} Blocker
-              </span>{" "}
-              ·{" "}
-              <span className={uvWs.konflikt_zaehler.entscheiden_offen > 0 ? "font-semibold text-amber-900" : "text-slate-600"}>
-                🟠 {uvWs.konflikt_zaehler.entscheiden_offen} zu entscheiden
-              </span>{" "}
-              · 🟡 {uvWs.konflikt_zaehler.hinweis_offen} Hinweise
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Link
-              href={`/uv?plan=${encodeURIComponent(uvPlan.plan_id)}&schritt=4`}
-              className="rounded border border-blue-300 bg-white px-3 py-1.5 font-medium text-blue-950 hover:bg-blue-50"
-            >
-              Rückläufe erfassen
-            </Link>
-            <Link
-              href={`/uv?plan=${encodeURIComponent(uvPlan.plan_id)}&schritt=5`}
-              className="rounded bg-blue-800 px-3 py-1.5 font-semibold text-white hover:bg-blue-900"
-            >
-              Abgleich öffnen →
-            </Link>
-          </div>
-        </div>
-      )}
-
-      {/* Block 2 & 3: Nächste Entscheidungen & Fristen + Fachampel (Ausnahmen zuerst) */}
-      {ctx.plan && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div className="rounded-lg border border-slate-200 bg-white p-4">
-            <Blockkopf
-              titel={`2. Nächste Entscheidungen & Fristen (${lagebild.fristen.length})`}
-              href={`/kollegium${suffix}`}
-              link="Alle im Kollegium →"
-            />
-            {lagebild.fristen.length === 0 ? (
-              <p className="mt-3 text-sm text-slate-500">
-                Keine anstehenden Befristungen, angekündigten Abgänge, Halbjahreswechsel oder ablaufenden
-                Nachweise im Betrachtungsfenster.
-              </p>
-            ) : (
-              <ul className="mt-3 divide-y divide-slate-100">
-                {lagebild.fristen.slice(0, 12).map((f) => (
-                  <Eintrag
-                    key={f.id}
-                    href={f.href}
-                    ausrichtung="items-start"
-                    marke={KATEGORIE_TEXT[f.kategorie]}
-                    farbe={DRINGLICHKEIT_FARBE[f.dringlichkeit]}
-                    titel={f.titel}
-                    rechts={f.datum}
-                  >
-                    {f.detail}
-                  </Eintrag>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
-            <div>
-              <Blockkopf
-                titel={`3. Fachampel & kritische Aufgaben (${auffaelligeFaecher.length} Fächer auffällig)`}
-                href={`/faecher${suffix}`}
-                link="Alle Fächer →"
-              />
-              {gvpWs && (
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
-                  <GvpMarke
-                    href={linkMit("/aufgaben", "filter", "unbesetzt")}
-                    text="Unbesetzt"
-                    anzahl={gvpWs.zaehler.unbesetzt}
-                    auffaellig="bg-red-100 text-red-900 hover:bg-red-200"
-                  />
-                  <Link
-                    href={linkMit("/aufgaben", "filter", "allein")}
-                    className="rounded bg-blue-50 px-2 py-1 font-medium text-blue-900 hover:bg-blue-100"
-                  >
-                    Allein besetzt: {gvpWs.zaehler.allein_besetzt}
-                  </Link>
-                  <GvpMarke
-                    href={linkMit("/aufgaben", "filter", "ohne_vertretung")}
-                    text="Ohne Vertretung"
-                    anzahl={gvpWs.zaehler.ohne_vertretung}
-                  />
-                  <GvpMarke
-                    href={linkMit("/aufgaben", "filter", "ohne_zweite_qual")}
-                    text="Ohne 2. qual. Person"
-                    anzahl={gvpWs.zaehler.ohne_zweite_qualifizierte_person}
-                  />
-                  {gvpWs.zaehler.schulprogramm_ungedeckt > 0 && (
-                    <Link
-                      href={linkMit("/aufgaben", "tab", "schulprogramm")}
-                      className="rounded bg-red-100 px-2 py-1 font-medium text-red-900 hover:bg-red-200"
-                    >
-                      SP ungedeckt: {gvpWs.zaehler.schulprogramm_ungedeckt}
-                    </Link>
-                  )}
-                </div>
-              )}
-            </div>
-            {auffaelligeFaecher.length === 0 ? (
-              <p className="mt-3 text-sm text-emerald-800">
-                Alle Unterrichtsfächer im Planstand {ctx.plan.halbjahr} sind ohne unbesetzte oder fachfremde
-                Stunden versorgt.
-              </p>
-            ) : (
-              <ul className="mt-3 divide-y divide-slate-100">
-                {auffaelligeFaecher.slice(0, 12).map((z) => (
-                  <Eintrag
-                    key={z.aufgabe_id}
-                    href={linkMit("/faecher", "fach", z.fach_id)}
-                    ausrichtung="items-center"
-                    marke={`${AMPEL[z.ampel].zeichen} ${AMPEL[z.ampel].wort}`}
-                    farbe={AMPEL[z.ampel].farbe}
-                    titel={`${z.fach_bezeichnung} (${z.stufe})`}
-                    rechts={`Pot. ${formatHours(z.fachpotenzial_ch)}`}
-                  >
-                    Ist {formatHours(z.ist_ch)} / Soll {formatHours(z.soll_ch)} Std.
-                    {z.unbesetzt_ch > 0 && ` · unbesetzt ${formatHours(z.unbesetzt_ch)} Std.`}
-                    {z.fachfremd_ch > 0 && ` · fachfremd ${formatHours(z.fachfremd_ch)} Std.`}
-                    {z.unterrichtspraxis_ch > 0 && ` · Unterrichtspraxis ${formatHours(z.unterrichtspraxis_ch)} Std.`}
-                  </Eintrag>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
-      )}
     </section>
   );
 }
