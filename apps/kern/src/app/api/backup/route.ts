@@ -13,6 +13,7 @@ import {
 } from "@fachwerk/fach";
 import { ersteMeldung, leseRoute, pruefeSchreibzugriff, schreibRoute } from "@/lib/api-route";
 import { getBackupDir, getKernConnection, listeSicherungen } from "@/lib/db";
+import { fachErrorResponse } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
@@ -53,20 +54,26 @@ export async function POST(req: Request) {
   const zugriff = await pruefeSchreibzugriff(req);
   if (!zugriff.ok) return zugriff.response;
 
-  const conn = getKernConnection();
-  const ts = new Date().toISOString().replace(/[:.]/g, "-");
-  const target = path.join(getBackupDir(), `sicherung-${ts}.sqlite`);
-  const res = createVerifiedBackup(conn.sqlite, target);
-  return NextResponse.json(
-    {
-      ok: true,
-      name: path.basename(res.backupPath),
-      sizeBytes: res.sizeBytes,
-      integrityOk: res.integrityOk,
-      foreignKeyErrors: res.foreignKeyErrors,
-    },
-    NICHT_SPEICHERN,
-  );
+  try {
+    const conn = getKernConnection();
+    const ts = new Date().toISOString().replace(/[:.]/g, "-");
+    const target = path.join(getBackupDir(), `sicherung-${ts}.sqlite`);
+    const res = createVerifiedBackup(conn.sqlite, target);
+    return NextResponse.json(
+      {
+        ok: true,
+        name: path.basename(res.backupPath),
+        sizeBytes: res.sizeBytes,
+        integrityOk: res.integrityOk,
+        foreignKeyErrors: res.foreignKeyErrors,
+      },
+      NICHT_SPEICHERN,
+    );
+  } catch (err) {
+    const res = fachErrorResponse(err, "Sicherungspunkt konnte nicht angelegt werden.");
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  }
 }
 
 export const DELETE = schreibRoute(

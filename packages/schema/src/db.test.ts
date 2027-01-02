@@ -450,4 +450,40 @@ describe("@fachwerk/schema", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("createVerifiedBackup überspringt defekte Symlinks bei der Rotation, statt ENOENT zu werfen und die neue Sicherung zu löschen", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-bak-symlink-"));
+    const dbPath = path.join(tmpDir, "kern.sqlite");
+    const bakDir = path.join(tmpDir, "backups");
+    fs.mkdirSync(bakDir, { recursive: true });
+
+    const conn = openFachwerkDb(dbPath);
+    try {
+      // Defekter Symlink mit passendem Präfix und Endung im Sicherungsordner
+      const brokenLink = path.join(bakDir, "sicherungspunkt-kaputt.sqlite");
+      fs.symlinkSync(path.join(bakDir, "nicht-vorhanden.sqlite"), brokenLink);
+
+      // Zwei ältere reguläre Sicherungen anlegen, dann eine dritte mit maxBackups = 2
+      const bak1 = path.join(bakDir, "sicherungspunkt-01.sqlite");
+      const bak2 = path.join(bakDir, "sicherungspunkt-02.sqlite");
+      const bak3 = path.join(bakDir, "sicherungspunkt-03.sqlite");
+      createVerifiedBackup(conn.sqlite, bak1);
+      const t1 = new Date(Date.now() - 20_000);
+      fs.utimesSync(bak1, t1, t1);
+      createVerifiedBackup(conn.sqlite, bak2);
+      const t2 = new Date(Date.now() - 10_000);
+      fs.utimesSync(bak2, t2, t2);
+
+      const res = createVerifiedBackup(conn.sqlite, bak3, { maxBackups: 2, prefix: "sicherungspunkt-" });
+      expect(res.integrityOk).toBe(true);
+      expect(fs.existsSync(bak3)).toBe(true);
+      expect(fs.existsSync(bak2)).toBe(true);
+      expect(fs.existsSync(bak1)).toBe(false);
+      // Der defekte Symlink wurde übersprungen (weder ENOENT noch angefasst)
+      expect(fs.lstatSync(brokenLink).isSymbolicLink()).toBe(true);
+    } finally {
+      conn.sqlite.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -11,12 +11,12 @@ import type {
 } from "@fachwerk/fach";
 import { PersonenSchublade } from "@/components/PersonenSchublade";
 import { Tabelle } from "@/components/ui";
-import { ZeilenKnopf } from "@/components/ui-formular";
+import { Knopf, Marke, ZeilenKnopf } from "@/components/ui-formular";
 import { formatiereDatumDe } from "@/lib/anzeige";
 import { AMPEL, AMPEL_RANG, nachDringlichkeit } from "./ampel";
 import { AusschreibungPanel } from "./AusschreibungPanel";
 import { MehrjahresVorschauPanel } from "./MehrjahresVorschauPanel";
-import { Knopf, Marke, rechts, Umschalter } from "../uv/uv-bausteine";
+import { rechts, Umschalter } from "../uv/uv-bausteine";
 
 type Reiter = "bilanz" | "vorschau" | "ausschreibung";
 
@@ -323,7 +323,7 @@ export function FaecherWorkspace({
                             </td>
                             <td className={PERSONEN_ZELLE}>
                               {qualifikation(p) || (
-                                <Marke farbe="gelb" form="px-1.5 py-0.5 font-semibold">fachfremd</Marke>
+                                <Marke farbe="gelb" mass="rounded px-1.5 py-0.5">fachfremd</Marke>
                               )}
                             </td>
                             <td className="px-2.5 py-2 text-right font-mono font-semibold text-slate-900">

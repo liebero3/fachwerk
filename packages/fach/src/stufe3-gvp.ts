@@ -24,7 +24,6 @@ import {
 import { ermittleWirksameZuteilungen } from "./abfragen.ts";
 import { protokolliere } from "./protokoll.ts";
 import {
-  addMonthsIso,
   gruppiere,
   ladePerson,
   ladePlan,
@@ -34,7 +33,6 @@ import {
   pruefeDaten,
   pruefeDatum,
   schreibe,
-  waehle,
 } from "./stufe3-intern.ts";
 import {
   berechneAnrechnungsanteilCh,
@@ -46,7 +44,8 @@ import {
   lokalesDatumDe,
   stichtagFuerPlan,
 } from "./stufe3-helfer.ts";
-import { addDaysIso, Fachfehler } from "./validierung.ts";
+import { felder } from "./uv-helfer.ts";
+import { addDaysIso, addMonthsIso, Fachfehler } from "./validierung.ts";
 import type {
   AufgabeRec,
   BesetzungsvorgangRec,
@@ -935,13 +934,13 @@ export function berechneAufgabenGvpWorkspace(
       const wirksam = (einsaetzeByAufgabe.get(curId) ?? []).filter((e) => istEinsatzImPlanAktiv(e, plan, heuteIso));
       if (wirksam.length > 0) {
         const kuerzel = new Set(wirksam.map((e) => personById.get(e.person_id)?.kuerzel).filter(Boolean));
-        return { ...waehle(parent, ["aufgabe_id", "bezeichnung"]), traeger_text: [...kuerzel].join(", ") };
+        return { ...felder(parent, "aufgabe_id", "bezeichnung"), traeger_text: [...kuerzel].join(", ") };
       }
       curId = parent.uebergeordnete_aufgabe_id ?? null;
     }
     const direct = aufg.uebergeordnete_aufgabe_id ? aufgabeById.get(aufg.uebergeordnete_aufgabe_id) : undefined;
     return direct
-      ? { ...waehle(direct, ["aufgabe_id", "bezeichnung"]), traeger_text: "N. N. (ebenfalls unbesetzt)" }
+      ? { ...felder(direct, "aufgabe_id", "bezeichnung"), traeger_text: "N. N. (ebenfalls unbesetzt)" }
       : null;
   };
 
@@ -974,9 +973,9 @@ export function berechneAufgabenGvpWorkspace(
           kuerzel: p?.kuerzel ?? e.person_id,
           name: p?.name ?? e.person_id,
           vorname: p?.vorname ?? "",
-          ...waehle(e, ["rolle", "detail", "anrechnungsstunden_ch"]),
+          ...felder(e, "rolle", "detail", "anrechnungsstunden_ch"),
           anrechnung_anteil_ch: berechneAnrechnungsanteilCh(e, plan),
-          ...waehle(e, ["anrechnung_aus", "beginnt_am", "endet_am"]),
+          ...felder(e, "anrechnung_aus", "beginnt_am", "endet_am"),
           wirksam_am_stichtag: istEinsatzImPlanAktiv(e, plan, heuteIso),
           abgang_voraussichtlich: p?.abgang_voraussichtlich ?? null,
           abgang_sicherheit: p?.abgang_sicherheit ?? null,
@@ -1023,7 +1022,7 @@ export function berechneAufgabenGvpWorkspace(
       .filter((p) => !uniquePersonIds.has(p.person_id))
       .sort(nachText((p) => p.kuerzel))
       .map((p) => ({
-        ...waehle(p, PERSON_KURZ),
+        ...felder(p, ...PERSON_KURZ),
         ruecksprache_bis: rueckspracheByPerson.get(p.person_id) ?? null,
       }));
 
@@ -1043,7 +1042,7 @@ export function berechneAufgabenGvpWorkspace(
               person_id: w.person_id,
               kuerzel: p?.kuerzel ?? w.person_id,
               name: p?.name ?? w.person_id,
-              ...waehle(w, ["richtung", "sichtbar_fuer"]),
+              ...felder(w, "richtung", "sichtbar_fuer"),
             };
           })
       : [];
@@ -1094,7 +1093,7 @@ export function berechneAufgabenGvpWorkspace(
     const parent = a.uebergeordnete_aufgabe_id ? aufgabeById.get(a.uebergeordnete_aufgabe_id) : undefined;
 
     knotenAlle.push({
-      ...waehle(a, ["aufgabe_id", "bezeichnung", "art", "funktionsart", "gvp_bereich", "gvp_sortierung"]),
+      ...felder(a, "aufgabe_id", "bezeichnung", "art", "funktionsart", "gvp_bereich", "gvp_sortierung"),
       aufgabenbeschreibung: a.aufgabenbeschreibung ?? null,
       uebergeordnete_aufgabe_id: a.uebergeordnete_aufgabe_id ?? null,
       uebergeordnete_bezeichnung: parent?.bezeichnung ?? null,
@@ -1175,9 +1174,9 @@ export function berechneAufgabenGvpWorkspace(
       const leitungen = klEinsaetze
         .filter((e) => e.detail === klasse)
         .map((e) => ({
-          ...waehle(e, ["einsatz_id", "person_id", "kuerzel", "name", "rolle", "anrechnungsstunden_ch"]),
+          ...felder(e, "einsatz_id", "person_id", "kuerzel", "name", "rolle", "anrechnungsstunden_ch"),
           unterrichtet_klasse: persInKlasse.has(e.person_id),
-          ...waehle(e, ["beginnt_am", "endet_am"]),
+          ...felder(e, "beginnt_am", "endet_am"),
         }));
       const hatLeitung = leitungen.some((l) => !istVertretungsrolle(l.rolle));
       const hatStellv = leitungen.some((l) => istVertretungsrolle(l.rolle));
@@ -1213,7 +1212,7 @@ export function berechneAufgabenGvpWorkspace(
   const topfPosition = (k: GvpAufgabeKnoten, topf: string | null): TopfPosition => {
     const bucket = topfBuckets.get(normTopf(topf))!;
     const entry = bucket.get(k.aufgabe_id) ?? {
-      ...waehle(k, ["aufgabe_id", "bezeichnung", "gvp_bereich"]),
+      ...felder(k, "aufgabe_id", "bezeichnung", "gvp_bereich"),
       vorgesehen_ch: 0,
       vergeben_ch: 0,
       traeger_kuerzel: new Set<string>(),
@@ -1273,10 +1272,10 @@ export function berechneAufgabenGvpWorkspace(
               ? "teilweise"
               : "gedeckt";
       return {
-        ...waehle(z, ["ziel_id", "bezeichnung", "beschlossen_am", "gueltig_bis"]),
+        ...felder(z, "ziel_id", "bezeichnung", "beschlossen_am", "gueltig_bis"),
         status,
         aufgaben: verknuepft.map((k) => ({
-          ...waehle(k, DECKUNG_FELDER),
+          ...felder(k, ...DECKUNG_FELDER),
           traeger_kuerzel: k.traeger.filter((t) => t.wirksam_am_stichtag).map((t) => t.kuerzel),
         })),
         summe_anrechnung_vorgesehen_ch: verknuepft.reduce((s, k) => s + k.anrechnung_vorgesehen_ch, 0),
@@ -1377,7 +1376,7 @@ export function berechneAufgabenGvpWorkspace(
     return {
       eintrag,
       status,
-      treffer_aufgaben: treffer.map((t) => waehle(t, ["aufgabe_id", "bezeichnung", "ist_personen"])),
+      treffer_aufgaben: treffer.map((t) => felder(t, "aufgabe_id", "bezeichnung", "ist_personen")),
     };
   });
 
@@ -1526,9 +1525,9 @@ export function berechneAufgabenGvpWorkspace(
         }
       }
       return {
-        ...waehle(f, ["fassung_id", "plan_id", "versionsnummer", "stand"]),
+        ...felder(f, "fassung_id", "plan_id", "versionsnummer", "stand"),
         erstellt_am: f.erstellt_am ?? null,
-        ...waehle(f, NACHWEIS_FELDER),
+        ...felder(f, ...NACHWEIS_FELDER),
         diff_zur_vorfassung: diff,
       };
     })
@@ -1541,7 +1540,7 @@ export function berechneAufgabenGvpWorkspace(
 
   return {
     plan: {
-      ...waehle(plan, WORKSPACE_PLAN_FELDER),
+      ...felder(plan, ...WORKSPACE_PLAN_FELDER),
       partner_gilt_ab: partnerPlanObj && partnerPlanObj.gilt_ab > plan.gilt_bis ? partnerPlanObj.gilt_ab : null,
     },
     schreibgeschuetzt: plan.art === "abgeschlossen" || plan.art === "Variante",
@@ -1562,11 +1561,11 @@ export function berechneAufgabenGvpWorkspace(
     bereiche,
     inaktive_aufgaben: inaktiveKnoten,
     alle_aufgaben_optionen: aktiveKnoten
-      .map((k) => waehle(k, ["aufgabe_id", "bezeichnung", "gvp_bereich"]))
+      .map((k) => felder(k, "aufgabe_id", "bezeichnung", "gvp_bereich"))
       .sort(nachText((k) => k.bezeichnung)),
     personen_optionen: abzug.personen
       .map((p) => ({
-        ...waehle(p, [...PERSON_KURZ, "ist_platzhalter"]),
+        ...felder(p, ...PERSON_KURZ, "ist_platzhalter"),
         ruecksprache_bis: rueckspracheByPerson.get(p.person_id) ?? null,
       }))
       .sort((a, b) => a.kuerzel.localeCompare(b.kuerzel, "de")),
@@ -1605,7 +1604,7 @@ export function berechneGvpFassungsDiff(
   const diffs: GvpFassungDiffEintrag[] = [];
   type Eintrag = GvpFassungAbzug["aufgaben"][number];
   const melde = (a: Eintrag, art: GvpFassungDiffEintrag["art"], details: string[]) =>
-    diffs.push({ ...waehle(a, ["aufgabe_id", "bezeichnung", "gvp_bereich"]), art, details });
+    diffs.push({ ...felder(a, "aufgabe_id", "bezeichnung", "gvp_bereich"), art, details });
   const traegerText = (a: Eintrag) =>
     a.traeger
       .map((t) => `${t.kuerzel} (${t.rolle}${t.detail ? `/${t.detail}` : ""})`)
@@ -1671,14 +1670,14 @@ export function baueGvpFassungAbzug(
     uebungsdaten_aktiv: Boolean(einstellung?.uebungsdaten_aktiv),
     stand: standIso,
     versionsnummer,
-    toepfe: waehle(ws.plan, ["anrechnungskontingent_ch", "leitungszeit_ch"]),
+    toepfe: felder(ws.plan, "anrechnungskontingent_ch", "leitungszeit_ch"),
     aufgaben: ws.bereiche
       .flatMap((b) => b.aufgaben)
       .map((k) => ({
-        ...waehle(k, FASSUNG_AUFGABE_FELDER),
+        ...felder(k, ...FASSUNG_AUFGABE_FELDER),
         nn_rueckfall_text: k.nn_rueckfall ? `${k.nn_rueckfall.bezeichnung} (${k.nn_rueckfall.traeger_text})` : null,
-        besetzungsvorgang: k.besetzungsvorgang ? waehle(k.besetzungsvorgang, FASSUNG_VORGANG_FELDER) : null,
-        traeger: k.traeger.map((t) => waehle(t, FASSUNG_TRAEGER_FELDER)),
+        besetzungsvorgang: k.besetzungsvorgang ? felder(k.besetzungsvorgang, ...FASSUNG_VORGANG_FELDER) : null,
+        traeger: k.traeger.map((t) => felder(t, ...FASSUNG_TRAEGER_FELDER)),
       })),
   };
 }
@@ -1784,7 +1783,7 @@ export function erzeugeGvpAusgabeDaten(
     snapshot = geladen;
     // P1-6: In Ausgabe 1 („struktur“) keine Freitextfelder aus Nachweisen ausgeben
     nachweise = {
-      ...waehle(f, NACHWEIS_FELDER),
+      ...felder(f, ...NACHWEIS_FELDER),
       ...(profil === "struktur" ? { aktenzeichen: null, bemerkung: null } : {}),
     };
   } else {
@@ -1881,10 +1880,10 @@ export function erzeugeGvpAusgabeDaten(
           if (profil === "kollegium") {
             // P1-5 / N-4: Wirksame Zuständigkeiten mit zeitanteiliger Anrechnung (bei Teilzeitraum Zeitraum sichtbar)
             return {
-              ...waehle(a, AUSGABE_FELDER),
+              ...felder(a, ...AUSGABE_FELDER),
               besetzungsstatus,
               zustaendige: wirksameTraeger.map((t) => ({
-                ...waehle(t, AUSGABE_TRAEGER_FELDER),
+                ...felder(t, ...AUSGABE_TRAEGER_FELDER),
                 ...(t.beginnt_am ? { beginnt_am: t.beginnt_am } : {}),
                 ...(anrechnungAngezeigt
                   ? { anrechnungsstunden_ch: t.anrechnung_anteil_ch ?? t.anrechnungsstunden_ch }
@@ -1909,12 +1908,12 @@ export function erzeugeGvpAusgabeDaten(
             : null;
 
           return {
-            ...waehle(a, AUSGABE_FELDER),
+            ...felder(a, ...AUSGABE_FELDER),
             besetzungsstatus,
             zustaendige: a.traeger.map((t) => ({
-              ...waehle(t, AUSGABE_TRAEGER_FELDER),
+              ...felder(t, ...AUSGABE_TRAEGER_FELDER),
               anrechnungsstunden_ch: t.anrechnung_anteil_ch ?? t.anrechnungsstunden_ch,
-              ...waehle(t, ["anrechnung_aus", "beginnt_am", "endet_am", "befristet_bis"]),
+              ...felder(t, "anrechnung_aus", "beginnt_am", "endet_am", "befristet_bis"),
               wirksam_am_stichtag: t.wirksam_am_stichtag !== false,
             })),
             fundstelle: a.fundstelle,
@@ -1942,7 +1941,7 @@ export function erzeugeGvpAusgabeDaten(
       }
     }
     toepfeZusammenfassung = {
-      ...waehle(snapshot.toepfe, ["anrechnungskontingent_ch", "leitungszeit_ch"]),
+      ...felder(snapshot.toepfe, "anrechnungskontingent_ch", "leitungszeit_ch"),
       vergeben_schule_ch: schule,
       vergeben_leitungszeit_ch: leitung,
       vergeben_zweckgebunden_ch: zweck,
@@ -1956,7 +1955,7 @@ export function erzeugeGvpAusgabeDaten(
     fusszeile,
     vertraulich_hinweis: vertraulichHinweis,
     wasserzeichen,
-    ...waehle(snapshot, ["schulname", "halbjahr", "versionsnummer", "stand"]),
+    ...felder(snapshot, "schulname", "halbjahr", "versionsnummer", "stand"),
     anrechnung_angezeigt: anrechnungAngezeigt,
     nachweise,
     bereiche,
@@ -2282,7 +2281,7 @@ export function speichereAufgabe(
 
     let aufgabeId = input.aufgabe_id?.trim() || "";
     let nextVersion = 1;
-    const felder = {
+    const aufgabeWerte = {
       bezeichnung,
       art,
       funktionsart,
@@ -2328,7 +2327,7 @@ export function speichereAufgabe(
       conn.db
         .update(aufgabe)
         .set({
-          ...felder,
+          ...aufgabeWerte,
           gvp_sortierung: input.gvp_sortierung,
           besetzung_durch: besetzungDurch,
           version: nextVersion,
@@ -2340,7 +2339,7 @@ export function speichereAufgabe(
         "aufgabe",
         aufgabeId,
         alt.aktiv && !input.aktiv ? "aufgabe_deaktiviert" : "aufgabe_aktualisiert",
-        waehle(alt, ["bezeichnung", "gvp_bereich", "aktiv", "version"]),
+        felder(alt, "bezeichnung", "gvp_bereich", "aktiv", "version"),
         { bezeichnung, gvp_bereich: gvpBereich, aktiv: input.aktiv, version: nextVersion },
       );
     } else {
@@ -2359,7 +2358,7 @@ export function speichereAufgabe(
       conn.db
         .insert(aufgabe)
         .values({
-          ...felder,
+          ...aufgabeWerte,
           aufgabe_id: aufgabeId,
           gvp_sortierung: sortierung,
           fach_id: null,
@@ -2382,7 +2381,7 @@ export function speichereAufgabe(
     // Bedarf im gewählten Planstand anlegen/aktualisieren
     const bedarfZeile = and(eq(bedarf.aufgabe_id, aufgabeId), eq(bedarf.plan_id, input.plan_id));
     const bedarfFelder = {
-      ...waehle(input, ["soll_personen", "soll_vertretung"]),
+      ...felder(input, "soll_personen", "soll_vertretung"),
       anrechnung_vorgesehen_ch: anrCh,
       anrechnung_aus: zielAnrechnungAus,
       herkunft,
@@ -2462,7 +2461,7 @@ export function setzeAufgabeAktiv(
       "aufgabe",
       params.aufgabe_id,
       params.aktiv ? "aufgabe_reaktiviert" : "aufgabe_deaktiviert",
-      waehle(alt, ["aktiv", "version"]),
+      felder(alt, "aktiv", "version"),
       { aktiv: params.aktiv, version: nextVersion },
     );
 
@@ -2548,7 +2547,7 @@ export function speichereAufgabeEinsatz(
     // P2-13: Person vorab prüfen (404 statt 500 Foreign-Key-Fehler)
     ladePerson(conn, params.person_id);
 
-    const felder = {
+    const einsatzWerte = {
       person_id: params.person_id,
       rolle,
       detail,
@@ -2566,7 +2565,7 @@ export function speichereAufgabeEinsatz(
     };
     // P2-13: Eindeutigkeit (ux_einsatz_fachlich) auch bei Update vorab prüfen (409 statt 500)
     const pruefeEindeutig = (eigeneId: string | null) => {
-      const dup = findeEinsatz(conn, { ...waehle(params, ["person_id", "aufgabe_id", "plan_id"]), rolle, detail });
+      const dup = findeEinsatz(conn, { ...felder(params, "person_id", "aufgabe_id", "plan_id"), rolle, detail });
       if (!dup || dup.einsatz_id === eigeneId) return;
       throw new Fachfehler(
         "Diese Person trägt die Aufgabe in derselben Rolle und mit demselben Detail bereits in diesem Planstand.",
@@ -2592,13 +2591,13 @@ export function speichereAufgabeEinsatz(
       pruefeSvwsSperre(ladeGvpAufgabe(conn, alt.aufgabe_id));
       pruefeEindeutig(eid);
 
-      conn.db.update(einsatz).set(felder).where(eq(einsatz.einsatz_id, eid)).run();
+      conn.db.update(einsatz).set(einsatzWerte).where(eq(einsatz.einsatz_id, eid)).run();
       protokoll(
         "einsatz",
         eid,
         "einsatz_aktualisiert",
-        waehle(alt, ["person_id", "rolle", "anrechnungsstunden_ch"]),
-        waehle(felder, ["person_id", "rolle", "anrechnungsstunden_ch"]),
+        felder(alt, "person_id", "rolle", "anrechnungsstunden_ch"),
+        felder(einsatzWerte, "person_id", "rolle", "anrechnungsstunden_ch"),
       );
       return { einsatz_id: eid };
     }
@@ -2615,7 +2614,7 @@ export function speichereAufgabeEinsatz(
       .insert(einsatz)
       .values({
         ...EINSATZ_VORGABEN,
-        ...felder,
+        ...einsatzWerte,
         einsatz_id: newEid,
         aufgabe_id: params.aufgabe_id,
         plan_id: params.plan_id,
@@ -2624,7 +2623,7 @@ export function speichereAufgabeEinsatz(
       .run();
     protokoll("einsatz", newEid, "einsatz_erstellt", null, {
       aufgabe_id: params.aufgabe_id,
-      ...waehle(felder, ["person_id", "rolle", "detail", "anrechnungsstunden_ch"]),
+      ...felder(einsatzWerte, "person_id", "rolle", "detail", "anrechnungsstunden_ch"),
     });
 
     return { einsatz_id: newEid };
@@ -2648,7 +2647,7 @@ export function entferneAufgabeEinsatz(
     }
 
     conn.db.delete(einsatz).where(eq(einsatz.einsatz_id, params.einsatz_id)).run();
-    const altWerte = waehle(alt, ["aufgabe_id", "person_id", "rolle", "anrechnungsstunden_ch"]);
+    const altWerte = felder(alt, "aufgabe_id", "person_id", "rolle", "anrechnungsstunden_ch");
     protokoll("einsatz", params.einsatz_id, "einsatz_entfernt", altWerte, null);
     return { ok: true };
   });
@@ -2751,7 +2750,7 @@ export function wechselAufgabeEinsatzAbDatum(
     }
 
     // P1-4: Eindeutigkeit auf ux_einsatz_fachlich vorab prüfen -> 409 statt 500
-    const schluessel = waehle(alt, ["aufgabe_id", "rolle", "detail"]);
+    const schluessel = felder(alt, "aufgabe_id", "rolle", "detail");
     if (findeEinsatz(conn, { ...schluessel, person_id: params.nachfolge_person_id, plan_id: zielPlanId })) {
       throw new Fachfehler(
         "Die Nachfolgeperson trägt diese Aufgabe in derselben Rolle und mit demselben Detail bereits in diesem Halbjahr.",
@@ -2774,7 +2773,7 @@ export function wechselAufgabeEinsatzAbDatum(
       .values({
         ...EINSATZ_VORGABEN,
         ...schluessel,
-        ...waehle(alt, ["anrechnungsstunden_ch", "anrechnung_aus", "endet_am"]),
+        ...felder(alt, "anrechnungsstunden_ch", "anrechnung_aus", "endet_am"),
         einsatz_id: neuerId,
         person_id: params.nachfolge_person_id,
         plan_id: zielPlanId,
@@ -2982,7 +2981,7 @@ export function aktualisierePlanAnrechnungstoepfe(
       .set({ ...toepfe, stand })
       .where(eq(planstand.plan_id, params.plan_id))
       .run();
-    const alt = waehle(plan, ["anrechnungskontingent_ch", "leitungszeit_ch"]);
+    const alt = felder(plan, "anrechnungskontingent_ch", "leitungszeit_ch");
     protokoll("planstand", params.plan_id, "anrechnungstoepfe_aktualisiert", alt, toepfe);
     return { ok: true };
   });
@@ -3011,7 +3010,7 @@ export function erstelleAufgabeAusPruefliste(
   const res = speichereAufgabe(conn, {
     plan_id: params.plan_id,
     benutzer_kennung: params.benutzer_kennung,
-    ...waehle(eintrag, ["bezeichnung", "art", "funktionsart", "gvp_bereich", "fundstelle", "besetzung_durch"]),
+    ...felder(eintrag, "bezeichnung", "art", "funktionsart", "gvp_bereich", "fundstelle", "besetzung_durch"),
     gvp_sortierung: null,
     aufgabenbeschreibung: eintrag.qualifikation_entlastung_frist,
     uebergeordnete_aufgabe_id: null,
@@ -3430,7 +3429,7 @@ export function aktualisiereGvpFassungNachweise(
     if (!alt) throw nichtGefunden("GVP-Fassung", params.fassung_id);
 
     conn.db.update(gvp_fassung).set(neu).where(eq(gvp_fassung.fassung_id, params.fassung_id)).run();
-    const altWerte = waehle(alt, NACHWEIS_FELDER);
+    const altWerte = felder(alt, ...NACHWEIS_FELDER);
     protokoll("gvp_fassung", params.fassung_id, "gvp_fassung_nachweise_aktualisiert", altWerte, neu);
     return { ok: true };
   });

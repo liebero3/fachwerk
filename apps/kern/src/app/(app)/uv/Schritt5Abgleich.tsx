@@ -9,9 +9,10 @@ import type {
 } from "@fachwerk/fach";
 
 import { Tabelle } from "@/components/ui";
+import { Auswahl, Knopf, Marke } from "@/components/ui-formular";
 import { ersetzeIsoDatenDe, mitKomma } from "@/lib/anzeige";
 import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
-import { Auswahl, Knopf, lehrkraefteNachKuerzel, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
+import { lehrkraefteNachKuerzel, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 import { GRUPPE_SEITENGROESSE, gruppiereUvKonflikte } from "./uv-gruppierung";
 
 /** Bearbeitungsstand eines offenen Punktes, solange die Eingabezeile geöffnet ist. */
@@ -265,12 +266,12 @@ export function Schritt5Abgleich({
                 </span>
               )}
               {k.status === "in_klaerung" && (
-                <Marke farbe="blau" form="px-1.5 py-0.5 text-[10px] font-semibold">
+                <Marke farbe="blau" mass="rounded px-1.5 py-0.5 text-[10px]">
                   In Klärung
                 </Marke>
               )}
               {k.status === "geklaert_bleibt_so" && (
-                <Marke farbe="gruen" form="px-1.5 py-0.5 text-[10px] font-semibold">
+                <Marke farbe="gruen" mass="rounded px-1.5 py-0.5 text-[10px]">
                   ✓ Geklärt, bleibt so
                 </Marke>
               )}
@@ -327,9 +328,9 @@ export function Schritt5Abgleich({
         {isEditing && editKonflikt && (
           <div className="flex flex-wrap items-center gap-2 rounded border border-slate-200 bg-slate-50 p-2">
             <Auswahl
-              label="Status des Punktes"
-              wert={editKonflikt.status}
-              onWert={(status) => setEditKonflikt({ ...editKonflikt, status })}
+              aria-label="Status des Punktes"
+              value={editKonflikt.status}
+              onChange={(e) => setEditKonflikt({ ...editKonflikt, status: e.target.value as KonfliktBearbeitungsStatus })}
               optionen={[
                 ["offen", "Offen"],
                 ["in_klaerung", "In Klärung"],
@@ -433,9 +434,9 @@ export function Schritt5Abgleich({
               />
 
               <Auswahl
-                label="Statusfilter offene Punkte"
-                wert={kStatusFilter}
-                onWert={(neu) => aendereKonfliktFilter(kStufeFilter, neu)}
+                aria-label="Statusfilter offene Punkte"
+                value={kStatusFilter}
+                onChange={(e) => aendereKonfliktFilter(kStufeFilter, e.target.value as StatusFilter)}
                 optionen={[
                   ["offen_und_klaerung", "Offen & in Klärung"],
                   ["offen", "Nur offen"],
@@ -501,12 +502,12 @@ export function Schritt5Abgleich({
                           {g.zaehler.offen} offen
                         </span>
                         {g.zaehler.in_klaerung > 0 && (
-                          <Marke farbe="blau" form="px-2 py-0.5 font-medium">
+                          <Marke farbe="blau" mass="rounded px-2 py-0.5" gewicht="font-medium">
                             {g.zaehler.in_klaerung} in Klärung
                           </Marke>
                         )}
                         {g.zaehler.geklaert > 0 && (
-                          <Marke farbe="gruen" form="px-2 py-0.5 font-medium">
+                          <Marke farbe="gruen" mass="rounded px-2 py-0.5" gewicht="font-medium">
                             {g.zaehler.geklaert} geklärt
                           </Marke>
                         )}
@@ -700,37 +701,41 @@ export function Schritt5Abgleich({
         <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <Auswahl
-              label="Jahrgang filtern"
-              wert={kursFilter.jahrgang}
-              onWert={(jahrgang) => setzeKursFilter({ jahrgang })}
+              aria-label="Jahrgang filtern"
+              value={kursFilter.jahrgang}
+              onChange={(e) => setzeKursFilter({ jahrgang: e.target.value })}
               leer="Alle Jahrgänge"
-              optionen={kursJahrgaenge.map((jg) => [jg, `Jg. ${jg}`])}
+              optionen={kursJahrgaenge.map((jg) => [jg, `Jg. ${jg}`] as const)}
+              className="rounded border border-slate-300 bg-white px-2 py-1"
             />
             <Auswahl
-              label="Fach filtern"
-              wert={kursFilter.fach}
-              onWert={(fach) => setzeKursFilter({ fach })}
+              aria-label="Fach filtern"
+              value={kursFilter.fach}
+              onChange={(e) => setzeKursFilter({ fach: e.target.value })}
               leer="Alle Fächer"
-              optionen={ws.faecher.map((f) => [f.fach_id, `${f.kuerzel} – ${f.bezeichnung}`])}
+              optionen={ws.faecher.map((f) => [f.fach_id, `${f.kuerzel} – ${f.bezeichnung}`] as const)}
+              className="rounded border border-slate-300 bg-white px-2 py-1"
             />
             <Auswahl
-              label="Status filtern"
-              wert={kursFilter.status}
-              onWert={(status) => setzeKursFilter({ status })}
+              aria-label="Status filtern"
+              value={kursFilter.status}
+              onChange={(e) => setzeKursFilter({ status: e.target.value as KursStatus })}
               optionen={[
                 ["alle", `Alle Status (${ws.kurse.length})`],
                 ["unbesetzt", "Unbesetzt"],
                 ["konflikt", "Mit offenem Punkt"],
                 ["besetzt", "Besetzt"],
               ]}
+              className="rounded border border-slate-300 bg-white px-2 py-1"
             />
             {kursSchienen.length > 0 && (
               <Auswahl
-                label="Schiene filtern"
-                wert={kursFilter.schiene}
-                onWert={(schiene) => setzeKursFilter({ schiene })}
+                aria-label="Schiene filtern"
+                value={kursFilter.schiene}
+                onChange={(e) => setzeKursFilter({ schiene: e.target.value })}
                 leer="Alle Schienen"
-                optionen={kursSchienen.map((s) => [s, `Schiene ${s}`])}
+                optionen={kursSchienen.map((s) => [s, `Schiene ${s}`] as const)}
+                className="rounded border border-slate-300 bg-white px-2 py-1"
               />
             )}
             <span className="ml-auto text-slate-500">{gefilterteKurse.length} Kurse angezeigt</span>
@@ -832,14 +837,14 @@ export function Schritt5Abgleich({
               className="min-w-0 max-w-full rounded border border-slate-300 px-2.5 py-1 text-xs"
             />
             <Auswahl
-              label="Nach Fach filtern"
-              wert={lkFachFilter}
-              onWert={setLkFachFilter}
+              aria-label="Nach Fach filtern"
+              value={lkFachFilter}
+              onChange={(e) => setLkFachFilter(e.target.value)}
               leer="Alle Fächer"
-              optionen={ws.faecher.map((f) => [
-                f.fach_id,
-                `Qualifiziert / eingesetzt in ${f.kuerzel} (${f.bezeichnung})`,
-              ])}
+              optionen={ws.faecher.map(
+                (f) => [f.fach_id, `Qualifiziert / eingesetzt in ${f.kuerzel} (${f.bezeichnung})`] as const,
+              )}
+              className="rounded border border-slate-300 bg-white px-2 py-1"
             />
             <Umschalter
               wert={lkSort}
@@ -881,7 +886,7 @@ export function Schritt5Abgleich({
                         <span className="font-mono font-semibold text-slate-900">{lk.kuerzel}</span>{" "}
                         <span className="text-slate-700">{lk.name}</span>
                         {lk.ist_platzhalter && (
-                          <Marke farbe="lila" abstand="ml-1 " form="px-1 text-[10px]">N.N.</Marke>
+                          <Marke farbe="lila" mass="ml-1 rounded px-1 text-[10px]" gewicht="">N.N.</Marke>
                         )}
                       </Knopf>
                     </td>
@@ -903,10 +908,12 @@ export function Schritt5Abgleich({
                     </td>
                     <td className="px-2.5 py-2">
                       <div className="flex flex-wrap gap-1 text-[10px]">
-                        {lk.teilzeit && <Marke farbe="blau">TZ</Marke>}
-                        {lk.korrekturgruppen > 0 && <Marke farbe="grau">{lk.korrekturgruppen} Korr.</Marke>}
+                        {lk.teilzeit && <Marke farbe="blau" mass="rounded px-1.5 py-0.5" gewicht="">TZ</Marke>}
+                        {lk.korrekturgruppen > 0 && (
+                          <Marke farbe="grau" mass="rounded px-1.5 py-0.5" gewicht="">{lk.korrekturgruppen} Korr.</Marke>
+                        )}
                         {lk.ruecksprache_hinweis && (
-                          <Marke farbe="dunkel" form="px-1.5 py-0.5 font-medium">Rücksprache</Marke>
+                          <Marke farbe="dunkelgrau" mass="rounded px-1.5 py-0.5" gewicht="font-medium">Rücksprache</Marke>
                         )}
                       </div>
                     </td>

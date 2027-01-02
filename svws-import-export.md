@@ -182,7 +182,7 @@ Da das Zurückspielen per SQLite verboten ist und der SVWS keinen Datei-Import f
 | `datumVon` / `datumBis` | aus `lerngruppe.gilt_in` und Halbjahresgrenzen | Format **`JJJJMMTT`** (für Epochenunterricht 1. HJ oder 2. HJ). |
 | `text` / `beschreibung` | `lerngruppe.kursart` / `lerngruppe.schiene` | Optional zur Orientierung in Untis. |
 
-*Offene Praxisprüfung (vor Umsetzung):* An einer realen Untis-Installation prüfen, welche Spalten Pflicht sind und wie Kopplungen/Oberstufenkurse (`GPU015`/`GPU019`) zusammenspielen.
+*Offene Praxisprüfung (vor produktivem Einsatz mit Untis):* Der Export `GPU002.txt` (Stufe 2b) ist in Fachwerk umgesetzt; vor dem produktiven Einsatz ist an einer realen Untis-Installation zu prüfen, welche Spalten Pflicht sind und wie Kopplungen/Oberstufenkurse (`GPU015`/`GPU019`) zusammenspielen.
 
 ### Weg 3 – Perspektivische Schreibwege (für späteres Review)
 

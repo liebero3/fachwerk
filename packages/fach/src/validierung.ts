@@ -41,6 +41,14 @@ export function addDaysIso(isoDate: string, days: number): string {
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
+/** Addiert ganze Monate zu einem ISO-Datum (UTC); ein nicht lesbares Datum bleibt unverändert. */
+export function addMonthsIso(isoDate: string, months: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString().slice(0, 10);
+}
+
 /** Prüft streng auf ein gültiges Schuljahr im Format JJJJ/JJ mit JJ = (JJJJ + 1) mod 100. */
 export function istGueltigesSchuljahr(value: string): boolean {
   const m = /^(\d{4})\/(\d{2})$/.exec(value.trim());

@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UntisGpu002Warnung, UntisGpu002WarnungTyp, UntisGpu002Zeile } from "@fachwerk/fach";
 import { Fehlermeldung, Tabelle } from "@/components/ui";
+import { Knopf, Marke } from "@/components/ui-formular";
+import { ersetzeIsoDatenDe } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
-import { Knopf, Marke, rechts, useUv } from "./uv-bausteine";
+import { rechts, useUv } from "./uv-bausteine";
 
 interface UntisVorschauAntwort {
   planId: string;
@@ -145,7 +147,7 @@ export function UntisExportKarte() {
             Enthält ausschließlich Unterrichtsdaten der Klasse 1.
           </p>
         </div>
-        <Marke farbe="gelb" form="px-2 py-0.5 text-[11px] font-semibold">
+        <Marke farbe="gelb" mass="rounded px-2 py-0.5 text-[11px]">
           Nur Stundenplanung
         </Marke>
       </div>
@@ -283,9 +285,9 @@ export function UntisExportKarte() {
                       >
                         <div>
                           <strong className="text-slate-900">{w.bezeichnung}</strong>:{" "}
-                          <span className="text-slate-700">{w.hinweis}</span>
+                          <span className="text-slate-700">{ersetzeIsoDatenDe(w.hinweis)}</span>
                         </div>
-                        <Marke farbe={WARNUNG_META[w.typ].farbe} form="px-1.5 py-0.5 text-[10px] font-semibold">
+                        <Marke farbe={WARNUNG_META[w.typ].farbe} mass="rounded px-1.5 py-0.5 text-[10px]">
                           {WARNUNG_META[w.typ].label}
                         </Marke>
                       </li>
@@ -356,8 +358,8 @@ export function UntisExportKarte() {
                               {z.doppelbesetzung && (
                                 <Marke
                                   farbe="blau"
-                                  abstand="ml-1.5 "
-                                  form="px-1 py-0.5 text-[10px] font-sans font-medium"
+                                  mass="ml-1.5 rounded px-1 py-0.5 text-[10px] font-sans"
+                                  gewicht="font-medium"
                                 >
                                   Doppel
                                 </Marke>

@@ -2315,7 +2315,7 @@ export function erstellePlatzhalterPerson(
     fach_ids: string[];
     benutzer_kennung: string;
   },
-): { person_id: string } {
+): { person_id: string; version: number } {
   // N6: Unicode NFC-Normalisierung für eindeutige Platzhalter-Kürzel
   const krz = params.kuerzel.normalize("NFC").trim().toUpperCase();
   const bez = params.bezeichnung.normalize("NFC").trim();
@@ -2414,7 +2414,7 @@ export function erstellePlatzhalterPerson(
       }
     }
 
-    erhoehePaarVersion(conn, paar, stand);
+    const version = erhoehePaarVersion(conn, paar, stand);
     protokolliere(conn, {
       zeitpunkt: jetzt,
       benutzer_kennung: params.benutzer_kennung,
@@ -2424,15 +2424,15 @@ export function erstellePlatzhalterPerson(
       neu: { kuerzel: krz, bezeichnung: bez, fach_ids: params.fach_ids },
     });
 
-    return { person_id: pid };
+    return { person_id: pid, version };
   });
 }
 
 export function loeschePlatzhalterPerson(
   conn: FachwerkConnection,
   params: { plan_id: string; person_id: string; benutzer_kennung: string },
-): void {
-  inPlanung(conn, params.plan_id, ({ abzug, paar, jetzt, stand }) => {
+): { version: number } {
+  return inPlanung(conn, params.plan_id, ({ abzug, paar, jetzt, stand }) => {
     const p = abzug.personen.find((x) => x.person_id === params.person_id);
     if (!p || !p.ist_platzhalter) {
       throw new Fachfehler("Nur angelegte Platzhalter-Lehrkräfte können gelöscht werden.", 400);
@@ -2445,7 +2445,7 @@ export function loeschePlatzhalterPerson(
       );
     }
     conn.db.delete(person).where(eq(person.person_id, params.person_id)).run();
-    erhoehePaarVersion(conn, paar, stand);
+    const version = erhoehePaarVersion(conn, paar, stand);
     protokolliere(conn, {
       zeitpunkt: jetzt,
       benutzer_kennung: params.benutzer_kennung,
@@ -2454,6 +2454,7 @@ export function loeschePlatzhalterPerson(
       aktion: "platzhalter_geloescht",
       alt: { kuerzel: p.kuerzel, name: p.name },
     });
+    return { version };
   });
 }
 
@@ -2467,7 +2468,7 @@ export function setzeVorbelegung(
     bemerkung?: string | null;
     benutzer_kennung: string;
   },
-): { ok: true } {
+): { ok: true; version: number } {
   return inPlanung(conn, params.plan_id, (ctx) => {
     const { abzug, paar, jetzt, stand } = ctx;
     const lg = holeBearbeitbareLerngruppe(ctx, params.lerngruppe_id);
@@ -2484,7 +2485,7 @@ export function setzeVorbelegung(
     }
     const nachherZeilen = ladeEbene(conn, lg.lerngruppe_id, HAUPT_VORBELEGUNG);
 
-    erhoehePaarVersion(conn, paar, stand);
+    const version = erhoehePaarVersion(conn, paar, stand);
     protokolliere(conn, {
       zeitpunkt: jetzt,
       benutzer_kennung: params.benutzer_kennung,
@@ -2502,7 +2503,7 @@ export function setzeVorbelegung(
       },
     });
 
-    return { ok: true };
+    return { ok: true, version };
   });
 }
 
@@ -2514,7 +2515,7 @@ export function sammelVorbelegungAusVorgaenger(
     lerngruppe_ids: string[];
     benutzer_kennung: string;
   },
-): { vorbelegt: number; uebersprungen: number; hinweise: string[] } {
+): { vorbelegt: number; uebersprungen: number; hinweise: string[]; version: number } {
   return inPlanung(conn, params.plan_id, (ctx) => {
     const { abzug, paar, jetzt, stand } = ctx;
     const paarLgMap = new Map(holeJahrespaarLerngruppen(abzug, paar).map((l) => [l.lerngruppe_id, l]));
@@ -2568,8 +2569,9 @@ export function sammelVorbelegungAusVorgaenger(
       vorbelegt += 1;
     }
 
+    let version = paar.plan.version ?? 1;
     if (vorbelegt > 0) {
-      erhoehePaarVersion(conn, paar, stand);
+      version = erhoehePaarVersion(conn, paar, stand);
       protokolliere(conn, {
         zeitpunkt: jetzt,
         benutzer_kennung: params.benutzer_kennung,
@@ -2587,7 +2589,7 @@ export function sammelVorbelegungAusVorgaenger(
       });
     }
 
-    return { vorbelegt, uebersprungen, hinweise };
+    return { vorbelegt, uebersprungen, hinweise, version };
   });
 }
 
@@ -2725,8 +2727,8 @@ export function setzeFachschaftsstatus(
     quelle_formular?: string | null;
     benutzer_kennung: string;
   },
-): void {
-  inPlanung(conn, params.plan_id, (ctx) => {
+): { version: number } {
+  return inPlanung(conn, params.plan_id, (ctx) => {
     const { abzug, paar, jetzt, stand } = ctx;
     if (!abzug.faecher.some((f) => f.fach_id === params.fach_id)) {
       throw new Fachfehler(`Fach nicht gefunden: ${params.fach_id}`, 404);
@@ -2736,8 +2738,9 @@ export function setzeFachschaftsstatus(
     )?.status;
     schreibeFachschaftsstatus(ctx, params.fach_id, params.status, params.quelle_formular);
     // P1-3: Wechsel auf/von „entschieden“ erhöht die Planstand-Version (so greift auch R1 bei offenen Varianten)
+    let version = paar.plan.version ?? 1;
     if (params.status === "entschieden" || altStatus === "entschieden") {
-      erhoehePaarVersion(conn, paar, stand);
+      version = erhoehePaarVersion(conn, paar, stand);
     }
     protokolliere(conn, {
       zeitpunkt: jetzt,
@@ -2748,6 +2751,7 @@ export function setzeFachschaftsstatus(
       alt: altStatus ? { status: altStatus } : null,
       neu: { status: params.status, quelle_formular: params.quelle_formular ?? null },
     });
+    return { version };
   });
 }
 
@@ -2792,6 +2796,7 @@ export function uebernehmeFachschaftsVorschlaege(
   unveraendert: number;
   abweichung_von_vorbelegung: number;
   geschuetzte_entscheidungen: number;
+  version: number;
 } {
   return inPlanung(conn, params.plan_id, (ctx) => {
     const { abzug, paar, jetzt, stand } = ctx;
@@ -2900,8 +2905,9 @@ export function uebernehmeFachschaftsVorschlaege(
     // R1: Status „eingelesen“ nur auf Pläne im Status „Planung“ schreiben!
     schreibeFachschaftsstatus(ctx, params.fach_id, "eingelesen", params.quelle_formular);
 
+    let version = paar.plan.version ?? 1;
     if (zaehler.neu_oder_geaendert > 0) {
-      erhoehePaarVersion(conn, paar, stand);
+      version = erhoehePaarVersion(conn, paar, stand);
       protokolliere(conn, {
         zeitpunkt: jetzt,
         benutzer_kennung: params.benutzer_kennung,
@@ -2912,7 +2918,7 @@ export function uebernehmeFachschaftsVorschlaege(
       });
     }
 
-    return zaehler;
+    return { ...zaehler, version };
   });
 }
 
@@ -3035,7 +3041,7 @@ export function speichereUvEntscheidung(
 
     const nachherScopeZeilen = ladeEbene(conn, lg.lerngruppe_id, undoScope);
 
-    erhoehePaarVersion(conn, paar, stand);
+    const version = erhoehePaarVersion(conn, paar, stand);
     const logId = protokolliere(conn, {
       zeitpunkt: jetzt,
       benutzer_kennung: params.benutzer_kennung,
@@ -3056,7 +3062,7 @@ export function speichereUvEntscheidung(
       },
     });
 
-    return { ok: true, undo_log_id: logId };
+    return { ok: true, undo_log_id: logId, version };
   });
 }
 
@@ -3070,7 +3076,7 @@ export function tauscheLerngruppenZuteilung(
     bemerkung?: string | null;
     benutzer_kennung: string;
   },
-): { ok: true; undo_log_id: string } {
+): { ok: true; undo_log_id: string; version: number } {
   if (params.lerngruppe_a_id === params.lerngruppe_b_id) {
     throw new Fachfehler("Für einen 1:1-Tausch müssen zwei unterschiedliche Lerngruppen gewählt werden.", 400);
   }
@@ -3150,7 +3156,7 @@ export function tauscheLerngruppenZuteilung(
 
     const nachherAlle = [lgA, lgB].flatMap((lg) => ladeEbene(conn, lg.lerngruppe_id, HAUPT_ENTSCHEIDUNG));
 
-    erhoehePaarVersion(conn, paar, stand);
+    const version = erhoehePaarVersion(conn, paar, stand);
     const logId = protokolliere(conn, {
       zeitpunkt: jetzt,
       benutzer_kennung: params.benutzer_kennung,
@@ -3168,7 +3174,7 @@ export function tauscheLerngruppenZuteilung(
       },
     });
 
-    return { ok: true, undo_log_id: logId };
+    return { ok: true, undo_log_id: logId, version };
   });
 }
 
@@ -3249,7 +3255,7 @@ export function hatRueckgaengigeUvAktion(conn: FachwerkConnection, planId: strin
 export function macheLetzteUvAktionRueckgaengig(
   conn: FachwerkConnection,
   params: { plan_id: string; benutzer_kennung: string },
-): { rueckgaengig_log_id: string; aktion: string; wiederhergestellte_lerngruppen: number } {
+): { rueckgaengig_log_id: string; aktion: string; wiederhergestellte_lerngruppen: number; version: number } {
   // R6: Ergebnis-Union innerhalb der Transaktion, damit das Markieren verwaister/konfliktbehafteter
   // Top-Einträge dauerhaft committet wird (kein Rollback in eine endlose 409-Sackgasse!)
   const ergebnis = inPlanung(conn, params.plan_id, (ctx) => {
@@ -3331,7 +3337,7 @@ export function macheLetzteUvAktionRueckgaengig(
 
     schreibeMeta(gewaehlt, { rueckgaengig_gemacht: true, rueckgaengig_am: jetzt });
 
-    erhoehePaarVersion(conn, paar, stand);
+    const version = erhoehePaarVersion(conn, paar, stand);
     protokolliere(conn, {
       zeitpunkt: jetzt,
       benutzer_kennung: params.benutzer_kennung,
@@ -3347,6 +3353,7 @@ export function macheLetzteUvAktionRueckgaengig(
         rueckgaengig_log_id: gewaehlt.log_id,
         aktion: gewaehlt.aktion,
         wiederhergestellte_lerngruppen: lgIds.length,
+        version,
       },
     };
   });

@@ -5,10 +5,11 @@ import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { ExcelRuecklaufPruefung, UvLerngruppeZeile, UvWorkspaceDaten } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
+import { Knopf, Marke } from "@/components/ui-formular";
 import { FACHSTATUS, formatiereDatumDe, lerngruppeMitJahrgang } from "@/lib/anzeige";
 import { KEINE_VERBINDUNG } from "@/lib/api-client";
 import { darfVerwerfen } from "@/lib/ungespeichert";
-import { Fachleiste, Knopf, lehrkraefteNachKuerzel, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
+import { Fachleiste, lehrkraefteNachKuerzel, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 
 const STATUS_FARBE: Record<string, string> = {
   vorlage_ausgegeben: "bg-blue-100 text-blue-900",
@@ -350,7 +351,7 @@ export function Schritt4Ruecklaeufe() {
                     <td className="px-2.5 py-1.5 font-mono text-slate-500">{lg.vorgaenger_kuerzel ?? "–"}</td>
                     <td className="px-2.5 py-1.5 font-mono">
                       {lg.vorbelegung ? (
-                        <Marke farbe="gelb" form="px-1.5 py-0.5 font-semibold">
+                        <Marke farbe="gelb" mass="rounded px-1.5 py-0.5">
                           📌 {lg.vorbelegung.person_kuerzel}
                         </Marke>
                       ) : (
@@ -392,7 +393,7 @@ export function Schritt4Ruecklaeufe() {
                     </td>
                     <td className="px-2.5 py-1.5 font-mono">
                       {lg.entscheidung ? (
-                        <Marke farbe="gruen" form="px-1.5 py-0.5 font-semibold">
+                        <Marke farbe="gruen" mass="rounded px-1.5 py-0.5">
                           {lg.entscheidung.person_kuerzel} (geschützt)
                         </Marke>
                       ) : (

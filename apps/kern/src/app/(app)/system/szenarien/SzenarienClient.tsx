@@ -252,60 +252,64 @@ export function SzenarienClient({ bundles }: { bundles: SzenarioBundle[] }) {
         </div>
 
         <div className="grid gap-4 lg:grid-cols-2">
-          <div>
+          <div className="min-w-0">
             <h3 className={TABELLENTITEL}>Eingangsprognose (Jahrgang 5)</h3>
-            <Tabelle {...TABELLE} kopf={["Schuljahr", "Züge", "SuS", "Grundlage"]}>
-              {eingangsprognosen.map((row, idx) => (
-                <tr key={row.schuljahr}>
-                  <td className="px-2 py-1 font-mono">{row.schuljahr}</td>
-                  <ZahlZelle
-                    min={1}
-                    max={15}
-                    value={row.zuege}
-                    breite="w-16"
-                    onZahl={(zuege) => aendereEingang(idx, { zuege, schuelerzahl: zuege * 27 })}
-                  />
-                  <ZahlZelle
-                    min={10}
-                    max={500}
-                    value={row.schuelerzahl}
-                    onZahl={(schuelerzahl) => aendereEingang(idx, { schuelerzahl })}
-                  />
-                  <td className="px-2 py-1">
-                    <input
-                      type="text"
-                      value={row.grundlage}
-                      onChange={(e) => aendereEingang(idx, { grundlage: e.target.value })}
-                      className="w-full rounded border border-slate-300 px-1.5 py-0.5"
+            <div className="overflow-x-auto">
+              <Tabelle {...TABELLE} kopf={["Schuljahr", "Züge", "SuS", "Grundlage"]}>
+                {eingangsprognosen.map((row, idx) => (
+                  <tr key={row.schuljahr}>
+                    <td className="px-2 py-1 font-mono">{row.schuljahr}</td>
+                    <ZahlZelle
+                      min={1}
+                      max={15}
+                      value={row.zuege}
+                      breite="w-16"
+                      onZahl={(zuege) => aendereEingang(idx, { zuege, schuelerzahl: zuege * 27 })}
                     />
-                  </td>
-                </tr>
-              ))}
-            </Tabelle>
+                    <ZahlZelle
+                      min={10}
+                      max={500}
+                      value={row.schuelerzahl}
+                      onZahl={(schuelerzahl) => aendereEingang(idx, { schuelerzahl })}
+                    />
+                    <td className="px-2 py-1">
+                      <input
+                        type="text"
+                        value={row.grundlage}
+                        onChange={(e) => aendereEingang(idx, { grundlage: e.target.value })}
+                        className="w-full min-w-28 rounded border border-slate-300 px-1.5 py-0.5"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </Tabelle>
+            </div>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <h3 className={TABELLENTITEL}>Übergangsannahmen (inkl. additivem externen Zuzug)</h3>
-            <Tabelle {...TABELLE} kopf={["Ziel-Jg.", "Verbleib-Faktor", "Zuzug extern (+SuS)"]}>
-              {uebergangsannahmen.map((row, idx) => (
-                <tr key={row.ziel_jahrgang}>
-                  <td className="px-2 py-1 font-mono font-semibold">{row.ziel_jahrgang}</td>
-                  <ZahlZelle
-                    step="0.01"
-                    min={0.3}
-                    max={1.5}
-                    value={row.verbleib_faktor}
-                    onZahl={(verbleib_faktor) => aendereUebergang(idx, { verbleib_faktor })}
-                  />
-                  <ZahlZelle
-                    min={0}
-                    max={200}
-                    value={row.zuzug_extern}
-                    onZahl={(zuzug_extern) => aendereUebergang(idx, { zuzug_extern })}
-                  />
-                </tr>
-              ))}
-            </Tabelle>
+            <div className="overflow-x-auto">
+              <Tabelle {...TABELLE} kopf={["Ziel-Jg.", "Verbleib-Faktor", "Zuzug extern (+SuS)"]}>
+                {uebergangsannahmen.map((row, idx) => (
+                  <tr key={row.ziel_jahrgang}>
+                    <td className="px-2 py-1 font-mono font-semibold">{row.ziel_jahrgang}</td>
+                    <ZahlZelle
+                      step="0.01"
+                      min={0.3}
+                      max={1.5}
+                      value={row.verbleib_faktor}
+                      onZahl={(verbleib_faktor) => aendereUebergang(idx, { verbleib_faktor })}
+                    />
+                    <ZahlZelle
+                      min={0}
+                      max={200}
+                      value={row.zuzug_extern}
+                      onZahl={(zuzug_extern) => aendereUebergang(idx, { zuzug_extern })}
+                    />
+                  </tr>
+                ))}
+              </Tabelle>
+            </div>
           </div>
         </div>
 

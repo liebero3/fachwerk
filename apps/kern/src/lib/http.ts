@@ -90,6 +90,17 @@ export async function leseStrom(
   return out;
 }
 
+function formatiereLimit(maxBytes: number): string {
+  if (maxBytes >= 1024 * 1024) {
+    const mib = maxBytes / (1024 * 1024);
+    return Number.isInteger(mib) ? `${mib} MiB` : `${mib.toFixed(1).replace(".", ",")} MiB`;
+  }
+  if (maxBytes >= 1024) {
+    return `${Math.round(maxBytes / 1024)} KiB`;
+  }
+  return `${maxBytes} B`;
+}
+
 /** Liest einen Request-Body gestreamt mit harter Obergrenze gegen DoS/OOM. */
 export async function readLimitedBody(
   req: Request,
@@ -99,6 +110,5 @@ export async function readLimitedBody(
   const zuGross = Number.isFinite(laenge) && laenge > maxBytes;
   const bytes = zuGross ? null : req.body ? await leseStrom(req.body, maxBytes) : new Uint8Array(0);
   if (bytes) return { ok: true, bytes };
-  const limit = Math.round(maxBytes / (1024 * 1024));
-  return { ok: false, response: fehlerAntwort(`Anfrage überschreitet das Limit von ${limit} MiB.`, 413) };
+  return { ok: false, response: fehlerAntwort(`Anfrage überschreitet das Limit von ${formatiereLimit(maxBytes)}.`, 413) };
 }

@@ -109,11 +109,11 @@ export function PersonenSchublade({
         className="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl outline-none"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
+          <div className="min-w-0">
             {blatt ? (
               <>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-base font-bold text-slate-900">
                     {blatt.person.kuerzel}
                   </span>
@@ -131,7 +131,7 @@ export function PersonenSchublade({
               <span className="text-sm font-semibold text-slate-700">Personenblatt</span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {blatt?.person.personalgruppe === "Lehrkraft" && !blatt.person.ist_platzhalter && (
               <Link
                 href={`/varianten/ausfall?plan=${encodeURIComponent(planId)}&person=${encodeURIComponent(personId)}`}

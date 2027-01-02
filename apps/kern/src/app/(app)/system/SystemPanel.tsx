@@ -321,7 +321,7 @@ export function SystemPanel({
 
   return (
     <div className="grid gap-6 md:grid-cols-2">
-      <div className="rounded-lg border border-slate-200 bg-white p-5">
+      <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-5">
         <h2 className="text-base font-semibold text-slate-900">Zwei-Faktor-Anmeldung</h2>
         <p className="mt-1 text-xs text-slate-600">
           Status:{" "}
@@ -360,14 +360,14 @@ export function SystemPanel({
               Tragen Sie diesen geheimen Schlüssel in Ihre Authenticator-App ein. Er wird an keinen fremden Dienst
               übertragen.
             </p>
-            <pre className="overflow-x-auto rounded bg-slate-100 p-2 font-mono text-[11px]">{totpUri}</pre>
+            <pre className="max-w-full overflow-x-auto rounded bg-slate-100 p-2 font-mono text-[11px]">{totpUri}</pre>
             {backupCodes.length > 0 && (
               <div>
                 <p className="font-semibold text-slate-700">Notfall-Codes sicher ablegen:</p>
-                <p className="mt-1 font-mono text-[11px] text-slate-600">{backupCodes.join(" · ")}</p>
+                <p className="mt-1 break-words font-mono text-[11px] text-slate-600">{backupCodes.join(" · ")}</p>
               </div>
             )}
-            <form onSubmit={handleVerifyTotp} className="flex items-center gap-2">
+            <form onSubmit={handleVerifyTotp} className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 inputMode="numeric"
@@ -392,7 +392,7 @@ export function SystemPanel({
       </div>
 
       {showSchulleitungCards && datenschutz && (
-        <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-5">
+        <div className="flex min-w-0 flex-col justify-between rounded-lg border border-slate-200 bg-white p-5">
           <div>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <h2 className="text-base font-semibold text-slate-900">Datenschutz &amp; Mitbestimmung (D1 / D2)</h2>
@@ -489,7 +489,7 @@ export function SystemPanel({
       )}
 
       {showSchulleitungCards && (
-        <div className="rounded-lg border border-slate-200 bg-white p-5 md:col-span-2">
+        <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-5 md:col-span-2">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900">Sicherungspunkte der Datenbank</h2>
@@ -583,7 +583,7 @@ export function SystemPanel({
       )}
 
       {showSchulleitungCards && (
-        <div className="rounded-lg border border-slate-200 bg-white p-5 md:col-span-2">
+        <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-5 md:col-span-2">
           <h2 className="text-base font-semibold text-slate-900">Schuleinstellungen</h2>
           <p className="mt-1 text-xs text-slate-600">
             Schalter, die den Datenschutz berühren, sind anfangs aus. Vor dem Einschalten Mitbestimmung und Datenschutz klären.
@@ -615,7 +615,7 @@ export function SystemPanel({
       )}
 
       {showSchulleitungCards && (
-        <div className="rounded-lg border border-slate-200 bg-white p-5 md:col-span-2 space-y-4">
+        <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-5 md:col-span-2 space-y-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Benutzerkonten (Schulleitung &amp; Sekretariat)</h2>
             <p className="mt-1 text-xs text-slate-600">

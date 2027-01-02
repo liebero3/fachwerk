@@ -589,10 +589,11 @@ stichtag_meta AS (
   SELECT
     ziel_plan_id,
     lerngruppe_id,
+    doppelbesetzung,
     MAX(aktiv_ab_beginn) AS hat_beginn,
     MIN(gilt_ab) AS fruehestes_ab
   FROM kandidaten
-  GROUP BY ziel_plan_id, lerngruppe_id
+  GROUP BY ziel_plan_id, lerngruppe_id, doppelbesetzung
 ),
 wirksame_zeitscheibe AS (
   SELECT k.*
@@ -600,13 +601,14 @@ wirksame_zeitscheibe AS (
   JOIN stichtag_meta sm
     ON sm.ziel_plan_id = k.ziel_plan_id
    AND sm.lerngruppe_id = k.lerngruppe_id
+   AND sm.doppelbesetzung = k.doppelbesetzung
   WHERE (sm.hat_beginn = 1 AND k.aktiv_ab_beginn = 1)
      OR (sm.hat_beginn = 0 AND k.gilt_ab = sm.fruehestes_ab)
 ),
 max_prio AS (
-  SELECT ziel_plan_id, lerngruppe_id, MAX(prio) AS best_prio
+  SELECT ziel_plan_id, lerngruppe_id, doppelbesetzung, MAX(prio) AS best_prio
   FROM wirksame_zeitscheibe
-  GROUP BY ziel_plan_id, lerngruppe_id
+  GROUP BY ziel_plan_id, lerngruppe_id, doppelbesetzung
 )
 SELECT
   r.person_id,
@@ -618,6 +620,7 @@ FROM wirksame_zeitscheibe r
 JOIN max_prio m
   ON m.ziel_plan_id = r.ziel_plan_id
  AND m.lerngruppe_id = r.lerngruppe_id
+ AND m.doppelbesetzung = r.doppelbesetzung
  AND m.best_prio = r.prio
 GROUP BY r.person_id, r.aufgabe_id, r.ziel_plan_id`;
 
@@ -1191,14 +1194,19 @@ export function createVerifiedBackup(
       }
 
       if (options?.maxBackups && options.maxBackups > 0) {
-        const all = fs
-          .readdirSync(dir)
-          .filter((f) => f.endsWith(".sqlite") && (!options.prefix || f.startsWith(options.prefix)))
-          .map((f) => {
-            const p = path.join(dir, f);
-            return { p, mtime: fs.statSync(p).mtimeMs };
-          })
-          .sort((a, b) => b.mtime - a.mtime);
+        const all: Array<{ p: string; mtime: number }> = [];
+        for (const f of fs.readdirSync(dir)) {
+          if (!f.endsWith(".sqlite") || (options.prefix && !f.startsWith(options.prefix))) continue;
+          const p = path.join(dir, f);
+          try {
+            const lstat = fs.lstatSync(p);
+            if (!lstat.isFile()) continue;
+            all.push({ p, mtime: lstat.mtimeMs });
+          } catch {
+            // Defekte oder zwischenzeitlich entfernte Einträge dürfen die frische Sicherung nicht abbrechen
+          }
+        }
+        all.sort((a, b) => b.mtime - a.mtime);
         for (const stale of all.slice(options.maxBackups)) {
           if (stale.p !== targetPath) {
             try {

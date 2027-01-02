@@ -53,7 +53,7 @@ export function formatiereGroesse(bytes: number): string {
 /** Formatiert einen Zeitpunkt (Date oder ISO-String) in Europe/Berlin; bei leerem Wert `leer` (Standard „–“). */
 export function formatiereZeitpunktBerlin(
   wert: Date | string | null | undefined,
-  optionen?: { mitUhr?: boolean; leer?: string },
+  optionen?: { mitUhr?: boolean; mitSekunden?: boolean; leer?: string },
 ): string {
   const leer = optionen?.leer ?? "–";
   if (wert === null || wert === undefined || wert === "") return leer;
@@ -70,8 +70,10 @@ export function formatiereZeitpunktBerlin(
       day: "2-digit",
       hour: "2-digit",
       minute: "2-digit",
+      ...(optionen?.mitSekunden ? { second: "2-digit" } : {}),
     }).format(date)}${suffix}`;
   } catch {
-    return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    const laenge = optionen?.mitSekunden ? 19 : 16;
+    return `${date.toISOString().slice(0, laenge).replace("T", " ")} UTC`;
   }
 }

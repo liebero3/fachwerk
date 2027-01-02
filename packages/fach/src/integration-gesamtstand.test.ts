@@ -41,6 +41,7 @@ import {
   bereinigeAbgelaufeneSicherungen,
   bewerteSicherungsAufbewahrung,
   entferneFachrahmen,
+  ermittleWirksameZuteilungen,
   erstelleD1D2Statusbericht,
   erstelleDeltaVarianteMitAenderungen,
   erstelleGvpFassung,
@@ -746,6 +747,118 @@ describe("Gesamtstand-Integration (PR #8 bis #17 auf derselben Datenbank)", () =
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("v_einsatz_unterricht trennt Haupt- und Doppelbesetzung je Ebene analog ermittleWirksameZuteilungen", () => {
+    const conn = openFachwerkDb(":memory:");
+    try {
+      const q = { erfasst_quelle: "Test", stand: "2027-08-01" };
+      conn.db
+        .insert(planstand)
+        .values({
+          plan_id: "2027/28-1",
+          halbjahr: "2027/28-1",
+          gilt_ab: "2027-08-01",
+          gilt_bis: "2028-01-31",
+          art: "Planung",
+          partner_plan_id: null,
+          bezeichnung: "Testplan Doppelbesetzung",
+          ...q,
+        })
+        .run();
+      conn.db
+        .insert(fach)
+        .values({ fach_id: "F_DB", kuerzel: "DB", bezeichnung: "Testfach", ...q })
+        .run();
+      conn.db
+        .insert(aufgabe)
+        .values({
+          aufgabe_id: "A_DB",
+          bezeichnung: "Testfach Sek I",
+          art: "Unterricht",
+          fach_id: "F_DB",
+          stufe: "Sek I",
+          ...q,
+        })
+        .run();
+      conn.db
+        .insert(person)
+        .values([
+          { person_id: "P_HAUPT", kuerzel: "HPT", name: "Hauptkraft", vorname: "H", ...q },
+          { person_id: "P_DOPPEL", kuerzel: "DPL", name: "Doppelkraft", vorname: "D", ...q },
+        ])
+        .run();
+      conn.db
+        .insert(lerngruppe)
+        .values({
+          lerngruppe_id: "LG_DB_1",
+          plan_id: "2027/28-1",
+          aufgabe_id: "A_DB",
+          jahrgang: "5",
+          bezeichnung: "5a",
+          kursart: "Klassenverband",
+          wochenstunden_ch: 400,
+          gilt_in: "beide",
+          ...q,
+        })
+        .run();
+      // Hauptbesetzung (doppelbesetzung = false) auf Ebene Vorbelegung, Doppelbesetzung auf höherer Ebene Entscheidung
+      conn.db
+        .insert(zuteilung)
+        .values([
+          {
+            lerngruppe_id: "LG_DB_1",
+            person_id: "P_HAUPT",
+            ebene: "Vorbelegung der Schulleitung",
+            gilt_ab: "2027-08-01",
+            gilt_bis: "2028-01-31",
+            wochenstunden_ch: 400,
+            deputat_stunden_ch: 400,
+            doppelbesetzung: false,
+            ...q,
+          },
+          {
+            lerngruppe_id: "LG_DB_1",
+            person_id: "P_DOPPEL",
+            ebene: "Entscheidung der Schulleitung",
+            gilt_ab: "2027-08-01",
+            gilt_bis: "2028-01-31",
+            wochenstunden_ch: 200,
+            deputat_stunden_ch: 200,
+            doppelbesetzung: true,
+            ...q,
+          },
+        ])
+        .run();
+
+      const viewRows = conn.sqlite
+        .prepare(
+          `SELECT person_id, unterrichtsstunden_ch, doppelbesetzung_ch
+           FROM v_einsatz_unterricht
+           WHERE plan_id = '2027/28-1'
+           ORDER BY person_id`,
+        )
+        .all() as Array<{ person_id: string; unterrichtsstunden_ch: number; doppelbesetzung_ch: number }>;
+
+      expect(viewRows).toEqual([
+        { person_id: "P_DOPPEL", unterrichtsstunden_ch: 0, doppelbesetzung_ch: 200 },
+        { person_id: "P_HAUPT", unterrichtsstunden_ch: 400, doppelbesetzung_ch: 0 },
+      ]);
+
+      // Parität zu ermittleWirksameZuteilungen
+      const wirksam = ermittleWirksameZuteilungen(ladePlanAbzugAusDb(conn.db), "2027/28-1");
+      expect(
+        wirksam
+          .map((w) => ({
+            person_id: w.zuteilung.person_id,
+            unterrichtsstunden_ch: w.zuteilung.doppelbesetzung ? 0 : w.zuteilung.deputat_stunden_ch,
+            doppelbesetzung_ch: w.zuteilung.doppelbesetzung ? w.zuteilung.deputat_stunden_ch : 0,
+          }))
+          .sort((a, b) => a.person_id.localeCompare(b.person_id)),
+      ).toEqual(viewRows);
+    } finally {
+      conn.sqlite.close();
     }
   });
 });

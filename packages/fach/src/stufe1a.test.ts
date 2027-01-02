@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   aenderungsprotokoll,
   bedarf,
+  lerngruppe,
   openFachwerkDb,
   planstand,
   stundentafel,
@@ -19,6 +20,7 @@ import {
   berechnePersonenblatt,
   berechneStundentafelBedarfsVorschau,
   Fachfehler,
+  gekoppelterPlanungsPartner,
   importiereMusterschuleJson,
   ladePlanAbzugAusDb,
   leiteStundentafelAusIstAb,
@@ -227,5 +229,69 @@ describe("@fachwerk/fach – Stufe 1a inkl. Regressionstests (P0-2, P1-5, P2-6, 
     conn.db.update(planstand).set({ art: "gültig" }).where(eq(planstand.plan_id, "2027/28-1")).run();
     const lage = berechneLagebild(ladePlanAbzugAusDb(conn.db), "2026/27-1", "2026-10-01");
     expect(lage.offene_vorgaenge.some((v) => v.id === "2027/28-1-V1")).toBe(false);
+  });
+
+  it("gemischtes Jahrespaar (1. HJ gültig, 2. HJ Planung): Stundentafel-Assistent schlägt nur das Planungs-HJ vor und aktualisiert ausschließlich dieses", () => {
+    const conn = frischeMusterschule();
+    // Gemischtes Jahrespaar wie nach Übergang 1. HJ Planung -> gültig:
+    // 1. HJ 2027/28 ist gültig, 2. HJ 2027/28 bleibt Planung und führt eigene 2.-HJ-Lerngruppen
+    conn.db.update(planstand).set({ art: "gültig" }).where(eq(planstand.plan_id, "2027/28-1")).run();
+    const lgsHj1 = conn.db
+      .select()
+      .from(lerngruppe)
+      .where(eq(lerngruppe.plan_id, "2027/28-1"))
+      .all()
+      .filter((lg) => lg.gilt_in !== "nur 1. HJ");
+    for (const lg of lgsHj1) {
+      conn.db
+        .insert(lerngruppe)
+        .values({
+          ...lg,
+          lerngruppe_id: `HJ2_${lg.lerngruppe_id}`,
+          plan_id: "2027/28-2",
+        })
+        .run();
+    }
+
+    const abzugVorher = ladePlanAbzugAusDb(conn.db);
+    const planHj2 = abzugVorher.planstaende.find((p) => p.plan_id === "2027/28-2")!;
+    // Kein gekoppelter Planungs-Partner im gemischten Paar -> gueltigAbDefault bleibt Beginn des 2. HJ (2028-02-01)
+    expect(gekoppelterPlanungsPartner(abzugVorher.planstaende, planHj2)).toBeNull();
+
+    const vorschlaege = leiteStundentafelAusIstAb(abzugVorher, "2027/28-2");
+    expect(vorschlaege.length).toBeGreaterThan(20);
+    const eintraege = vorschlaege.map((v) => ({
+      aufgabe_id: v.aufgabe_id,
+      jahrgang: v.jahrgang,
+      wochenstunden_ch: v.vorgeschlagen_ch,
+      halbjahre: v.halbjahre,
+    }));
+
+    // Vorschau umfasst ausschließlich das offene Planungs-2. HJ
+    const vorschau = berechneStundentafelBedarfsVorschau(abzugVorher, "2027/28-2", "2028-02-01", eintraege);
+    expect(vorschau.length).toBeGreaterThan(0);
+    expect([...new Set(vorschau.map((z) => z.plan_id))]).toEqual(["2027/28-2"]);
+
+    // Speichern + Bedarf aktualisieren im 2. HJ gelingt trotz gültigem 1. HJ und berührt das 1. HJ nicht
+    const ch7 = eintraege.find((e) => e.aufgabe_id === "A_U_CH_S1" && e.jahrgang === "7")!;
+    const chVorherHj1 = abzugVorher.bedarfe.find((b) => b.plan_id === "2027/28-1" && b.aufgabe_id === "A_U_CH_S1")!.soll_stunden_ch;
+    const chVorherHj2 = abzugVorher.bedarfe.find((b) => b.plan_id === "2027/28-2" && b.aufgabe_id === "A_U_CH_S1")!.soll_stunden_ch;
+
+    const saveRes = speichereStundentafelUndBedarf(conn, {
+      plan_id: "2027/28-2",
+      gueltig_ab: "2028-02-01",
+      benutzer_kennung: "sl@schule.local",
+      bedarf_aktualisieren: true,
+      eintraege: [{ ...ch7, wochenstunden_ch: ch7.wochenstunden_ch + toCentihours(1) }],
+    });
+    expect(saveRes.bedarfe_aktualisiert).toBe(1);
+
+    const abzugNachher = ladePlanAbzugAusDb(conn.db);
+    expect(
+      abzugNachher.bedarfe.find((b) => b.plan_id === "2027/28-1" && b.aufgabe_id === "A_U_CH_S1")!.soll_stunden_ch,
+    ).toBe(chVorherHj1);
+    expect(
+      abzugNachher.bedarfe.find((b) => b.plan_id === "2027/28-2" && b.aufgabe_id === "A_U_CH_S1")!.soll_stunden_ch,
+    ).toBeGreaterThan(chVorherHj2);
   });
 });

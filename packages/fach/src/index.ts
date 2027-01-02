@@ -1,5 +1,6 @@
 export * from "./types.ts";
 export * from "./validierung.ts";
+export { gekoppelterPlanungsPartner } from "./uv-helfer.ts";
 export * from "./abfragen.ts";
 export * from "./import-service.ts";
 export * from "./stufe1a.ts";

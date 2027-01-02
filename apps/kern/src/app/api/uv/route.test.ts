@@ -280,4 +280,79 @@ describe("API-Integration /api/uv, /api/suche & UV-Schublade Zeitraum-Logik", ()
     const sucheFilteredJson = (await sucheFiltered.json()) as { treffer: Array<{ typ: string; titel: string }> };
     expect(sucheFilteredJson.treffer.filter((t) => t.typ === "lerngruppe")).toHaveLength(0);
   });
+
+  it("liefert die aktuelle planstand.version auch nach vorbelegung_setzen und rueckgaengig zurück, damit anschließende Fachrahmen-Änderungen ohne 409 gelingen", async () => {
+    backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-uv-ver-test-"));
+    activeConn = openFachwerkDb(":memory:");
+    importiereMusterschuleJson(activeConn, musterschuleRaw);
+
+    const { GET, POST } = await import("./route");
+    const ctx = { params: Promise.resolve({}) };
+
+    const getRes = await GET(new Request("http://localhost:3000/api/uv?plan=2027/28-1"), ctx);
+    const getJson = (await getRes.json()) as {
+      workspace: { plan: { version: number }; lerngruppen: Array<{ lerngruppe_id: string }> };
+    };
+    const startVersion = getJson.workspace.plan.version;
+    const lgId = getJson.workspace.lerngruppen[0]!.lerngruppe_id;
+
+    // 1. Vorbelegung setzen erhöht planstand.version und liefert sie direkt zurück
+    const vorbRes = await POST(
+      postReq("http://localhost:3000/api/uv", {
+        aktion: "vorbelegung_setzen",
+        plan_id: "2027/28-1",
+        lerngruppe_id: lgId,
+        person_id: "P_001",
+      }),
+      ctx,
+    );
+    expect(vorbRes.status).toBe(200);
+    const vorbJson = (await vorbRes.json()) as { ok: boolean; version: number };
+    expect(vorbJson.version).toBe(startVersion + 1);
+
+    // 2. Rückgängig erhöht planstand.version erneut und liefert sie direkt zurück
+    const undoRes = await POST(
+      postReq("http://localhost:3000/api/uv", {
+        aktion: "rueckgaengig",
+        plan_id: "2027/28-1",
+      }),
+      ctx,
+    );
+    expect(undoRes.status).toBe(200);
+    const undoJson = (await undoRes.json()) as { ok: boolean; version: number };
+    expect(undoJson.version).toBe(startVersion + 2);
+
+    // 3. Fachrahmen-Speichern mit veralteter startVersion -> 409; mit nachgeführter undoJson.version -> 200
+    const staleRes = await POST(
+      postReq("http://localhost:3000/api/uv", {
+        aktion: "fachrahmen_speichern",
+        plan_id: "2027/28-1",
+        person_id: "P_001",
+        fach_id: "F_CH",
+        stufe: "alle",
+        stunden_soll_ch: 1000,
+        toleranz_ch: 100,
+        erwartete_version: startVersion,
+      }),
+      ctx,
+    );
+    expect(staleRes.status).toBe(409);
+
+    const freshRes = await POST(
+      postReq("http://localhost:3000/api/uv", {
+        aktion: "fachrahmen_speichern",
+        plan_id: "2027/28-1",
+        person_id: "P_001",
+        fach_id: "F_CH",
+        stufe: "alle",
+        stunden_soll_ch: 1000,
+        toleranz_ch: 100,
+        erwartete_version: undoJson.version,
+      }),
+      ctx,
+    );
+    expect(freshRes.status).toBe(200);
+    const freshJson = (await freshRes.json()) as { ok: boolean; version: number };
+    expect(freshJson.version).toBe(undoJson.version + 1);
+  });
 });

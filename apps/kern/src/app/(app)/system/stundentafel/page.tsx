@@ -1,6 +1,7 @@
 import Link from "next/link";
 import {
   berechneStundentafelBedarfsVorschau,
+  gekoppelterPlanungsPartner,
   ladePlanAbzugAusDb,
   leiteStundentafelAusIstAb,
 } from "@fachwerk/fach";
@@ -31,9 +32,7 @@ export default async function StundentafelPage({
     );
   }
 
-  const partnerPlan = ctx.plan.partner_plan_id
-    ? abzug.planstaende.find((p) => p.plan_id === ctx.plan!.partner_plan_id)
-    : undefined;
+  const partnerPlan = gekoppelterPlanungsPartner(abzug.planstaende, ctx.plan);
   const gueltigAbDefault =
     partnerPlan && partnerPlan.gilt_ab < ctx.plan.gilt_ab ? partnerPlan.gilt_ab : ctx.plan.gilt_ab;
 

@@ -1,7 +1,7 @@
 # Fachwerk: Umsetzungsplan – Technik, Architektur, Betrieb und Ausbaustufen (B5)
 
 **Status:** Konzeptdokument zu Roadmap-Schritt B5 (geschärft nach Dreier-Diskussion vor Stufe 0), Stand 17. Dezember 2026.  
-**Voraussetzung:** Dieses Dokument beschreibt, *wie* Fachwerk gebaut, betrieben und schrittweise eingeführt wird. Programmiert wird erst nach ausdrücklicher Freigabe für Stufe 0 (Abschnitt 8).
+**Voraussetzung:** Dieses Dokument beschreibt, *wie* Fachwerk gebaut, betrieben und schrittweise eingeführt wird. Die Stufen 0 bis 4 einschließlich Stufe 2b (`GPU002.txt`), Ausfall-Ringtausch und H2-Betrieb/Löschkonzept sind umgesetzt (Stand siehe Abschnitt 8 und `ROADMAP.md`).
 
 Grundlagen sind `gesamtwerkzeug-hauptentwurf.md` (4. Fassung nach Review und Dreier-Diskussion), `ui-ux-konzept.md`, `svws-import-export.md` und der synthetische Testdatensatz in `musterschule/`.
 
@@ -102,14 +102,14 @@ Entscheidung des Auftraggebers (17. Dezember 2026) für den schulnahen Eigenbetr
 
 ```text
 packages/
-  schema/    # Drizzle-Schema, versionierte SQL-Migrationen, Zod-Schemas (Single Source of Truth)
-  fach/      # Reine, deterministische Fachlogik über einem Planabzug (6 Abfragen, Ganzkurs-Korridor, UV-Abgleich, Delta-Varianten)
-  svws/      # SVWS-Extraktor-Kern (Treiber-Interface für node:sqlite & SQLite-WASM), amtliche NRW-ASD-Tabellen (asd.ts), Diagnosemodus
-  export/    # GVP-Profile, UV-Druckblätter, Übergabeliste, Excel-Vorlage/-Rücklauf, optional GPU002.txt
+  schema/       # Drizzle-Schema, versionierte SQL-Migrationen, Zod-Schemas (Single Source of Truth)
+  fach/         # Reine, deterministische Fachlogik über einem Planabzug (6 Abfragen, Ganzkurs-Korridor, UV-Abgleich, Delta-Varianten, GVP, Übergabeliste, Excel-Vorlage/-Rücklauf, GPU002.txt)
+  svws/         # SVWS-Extraktor-Kern (Treiber-Interface für node:sqlite & SQLite-WASM), amtliche NRW-ASD-Tabellen (asd.ts), Diagnosemodus
+  portal-paket/ # Krypto- und Paketverträge (jose JWE+JWS, Ed25519/P-256, scrypt) zwischen Kern und Portal
 apps/
-  kern/      # Next.js-Kernanwendung im Verwaltungsnetz (kein Zugriff auf rohe SVWS-SQLite-Dateien)
-  extraktor/ # Eigenständige CLI (node:sqlite) und separates Offline-HTML/WASM-Bundle (web/) um packages/svws
-  portal/    # Ausgelagerter OIDC-Eingabeteil für Lehrkräfte (ab Stufe 4)
+  kern/         # Next.js-Kernanwendung im Verwaltungsnetz (kein Zugriff auf rohe SVWS-SQLite-Dateien)
+  extraktor/    # Eigenständige CLI (node:sqlite) und separates Offline-HTML/WASM-Bundle (web/) um packages/svws
+  portal/       # Ausgelagerter OIDC-Eingabeteil für Lehrkräfte (ab Stufe 4)
 ```
 
 ---
@@ -251,4 +251,4 @@ Die technischen und fachlichen Grundentscheidungen vor Stufe 0 sind damit getrof
 Unabhängig von Stufe 0 bleiben für den späteren Echtbetrieb auf der Agenda (`ROADMAP.md`, Block D):
 - **D1** (Datenschutz- und Mitbestimmungsklärung für Verwaltungsdaten Klasse 1) parallel zu Stufe 0 sowie Ergänzung der Kollegiumsnamen in der lokalen Sperrliste vor jedem Ablegen echter Personaldaten; **D2** (Selbstauskunft und Vereinbarungen) vor Stufe 4,
 - **späteres Review zum SVWS-Rückweg** (ob neben Übergabeliste + Rückkontroll-Import weitere sichere Schreibwege wie ein bestehender Untis-→-SchILD-Weg, SchILD-NRW-3 `Kurse.dat` oder direkter SVWS-REST-`PATCH`-Zugriff praktisch nutzbar sind),
-- Praxisprüfung von `GPU002.txt` an einer realen Untis-Installation (erst relevant für optionales Extra 2b).
+- Praxisprüfung des umgesetzten Exports `GPU002.txt` (Stufe 2b) an einer realen Untis-Installation.

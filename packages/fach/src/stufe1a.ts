@@ -4,6 +4,7 @@ import {
   jahrgangsgeruest,
   lerngruppe,
   person,
+  planstand,
   stundentafel,
   withImmediateTransaction,
   type Centihours,
@@ -27,6 +28,7 @@ import {
   addiere,
   felder,
   gehoertZumJahrespaar,
+  gekoppelterPlanungsPartner,
   geltendeStundentafeln,
   giltImHalbjahr,
   giltImJahrespaar,
@@ -35,6 +37,7 @@ import {
   stundentafelAnteil,
 } from "./uv-helfer.ts";
 import {
+  addMonthsIso,
   Fachfehler,
   istGueltigesIsoDatum,
   kanonischerJahrgang,
@@ -56,13 +59,6 @@ import type {
   StundentafelVorschlagZeile,
   ZuteilungRec,
 } from "./types.ts";
-
-function addMonthsIso(isoDate: string, months: number): string {
-  const d = new Date(`${isoDate}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return isoDate;
-  d.setUTCMonth(d.getUTCMonth() + months);
-  return d.toISOString().slice(0, 10);
-}
 
 function istSek1Jahrgang(jg: string): boolean {
   const num = Number.parseInt(kanonischerJahrgang(jg), 10);
@@ -246,9 +242,7 @@ export function berechneStundentafelBedarfsVorschau(
 ): StundentafelBedarfsVorschauZeile[] {
   const basis = abzug.planstaende.find((p) => p.plan_id === planId);
   if (!basis) return [];
-  const partner = basis.partner_plan_id
-    ? abzug.planstaende.find((p) => p.plan_id === basis.partner_plan_id)
-    : undefined;
+  const partner = gekoppelterPlanungsPartner(abzug.planstaende, basis);
   const zielPlaene = partner ? [basis, partner] : [basis];
 
   const fachById = new Map(abzug.faecher.map((f) => [f.fach_id, f]));
@@ -333,21 +327,14 @@ export function speichereStundentafelUndBedarf(
       throw new Fachfehler(`Planstand nicht gefunden: ${params.plan_id}`, 404);
     }
 
-    const partnerPlan = zielPlan.partner_plan_id ? ladePlanstand(conn, zielPlan.partner_plan_id) : undefined;
+    const allePlanstaende = conn.db.select().from(planstand).all();
+    const gekoppelterPartner = gekoppelterPlanungsPartner(allePlanstaende, zielPlan);
 
-    if (params.bedarf_aktualisieren) {
-      if (zielPlan.art !== "Planung") {
-        throw new Fachfehler(
-          `Sollbedarfe dürfen nur in Planständen mit Status „Planung“ neu berechnet werden (aktuell: „${zielPlan.art}“). Die Stundentafel lässt sich ohne Bedarfs-Aktualisierung speichern.`,
-          400,
-        );
-      }
-      if (partnerPlan && partnerPlan.art !== "Planung") {
-        throw new Fachfehler(
-          `Partner-Planstand ${partnerPlan.halbjahr} hat Status „${partnerPlan.art}“ und ist nicht bearbeitbar.`,
-          400,
-        );
-      }
+    if (params.bedarf_aktualisieren && zielPlan.art !== "Planung") {
+      throw new Fachfehler(
+        `Sollbedarfe dürfen nur in Planständen mit Status „Planung“ neu berechnet werden (aktuell: „${zielPlan.art}“). Die Stundentafel lässt sich ohne Bedarfs-Aktualisierung speichern.`,
+        400,
+      );
     }
 
     for (const e of params.eintraege) {
@@ -384,13 +371,13 @@ export function speichereStundentafelUndBedarf(
     }
 
     if (params.bedarf_aktualisieren) {
-      const zielPlaene = partnerPlan ? [zielPlan, partnerPlan] : [zielPlan];
+      const zielPlaene = gekoppelterPartner ? [zielPlan, gekoppelterPartner] : [zielPlan];
       const alleSt = conn.db.select().from(stundentafel).all();
       const alleLgs = conn.db.select().from(lerngruppe).all();
       const aufgabenBetroffen = new Set(params.eintraege.map((e) => e.aufgabe_id));
 
       for (const pl of zielPlaene) {
-        const anteile = berechneSollAnteile(pl, zielPlaene, aufgabenBetroffen, alleSt, alleLgs, (planId) =>
+        const anteile = berechneSollAnteile(pl, allePlanstaende, aufgabenBetroffen, alleSt, alleLgs, (planId) =>
           conn.db.select().from(jahrgangsgeruest).where(eq(jahrgangsgeruest.plan_id, planId)).all(),
         );
         for (const { aufgabe_id: aufgabeId, stAnteilCh, restAnteilCh } of anteile) {

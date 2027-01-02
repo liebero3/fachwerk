@@ -52,14 +52,6 @@ export function pruefeDaten(felder: Record<string, string | null>): void {
   for (const [feld, wert] of Object.entries(felder)) if (wert) pruefeDatum(feld, wert);
 }
 
-/** Addiert Monate (UTC); ein nicht lesbares Datum bleibt unverändert. */
-export function addMonthsIso(isoDate: string, months: number): string {
-  const d = new Date(`${isoDate}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return isoDate;
-  d.setUTCMonth(d.getUTCMonth() + months);
-  return d.toISOString().slice(0, 10);
-}
-
 /** Gruppiert unter Erhalt der Reihenfolge; `undefined` als Schlüssel lässt den Eintrag aus. */
 export function gruppiere<T, K>(items: Iterable<T>, schluessel: (item: T) => K | undefined): Map<K, T[]> {
   const res = new Map<K, T[]>();
@@ -70,13 +62,6 @@ export function gruppiere<T, K>(items: Iterable<T>, schluessel: (item: T) => K |
     if (gruppe) gruppe.push(item);
     else res.set(key, [item]);
   }
-  return res;
-}
-
-/** Übernimmt genau die genannten Felder in dieser Reihenfolge (Positivliste, nichts anderes wird weitergereicht). */
-export function waehle<T, const K extends keyof T>(obj: T, felder: readonly K[]): Pick<T, K> {
-  const res = {} as Pick<T, K>;
-  for (const feld of felder) res[feld] = obj[feld];
   return res;
 }
 

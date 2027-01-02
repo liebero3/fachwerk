@@ -1,9 +1,10 @@
 "use client";
 
-import { createContext, useCallback, useContext, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type { UvFachStatusZeile, UvLehrkraftZeile, UvWorkspaceDaten } from "@fachwerk/fach";
 import type { Spalte, Statusmeldung } from "@/components/ui";
+import { Auswahl } from "@/components/ui-formular";
 import { sendeJson } from "@/lib/api-client";
 import { useDialog } from "@/lib/dialog";
 
@@ -22,9 +23,18 @@ export type Melde = (msg: (Statusmeldung & { umkehrbar?: boolean }) | null) => v
 
 export type UvAktionApi = ReturnType<typeof useAktion>;
 
+interface AktionsHooks {
+  /** Meldet jede erfolgreiche Antwort (z. B. um die laufende Planstand-Version zentral nachzuführen). */
+  onAntwort?: (url: string, body: unknown, daten: unknown) => void;
+  /** Meldet einen Konflikt (HTTP 409) samt optionalem Fehlercode, bevor die Ansicht neu geladen wird. */
+  onKonflikt?: (url: string, body: unknown, code: string | undefined) => void;
+}
+
 /** Sperre und Rückmeldung für schreibende API-Aufrufe; `sende` liefert die Antwort oder bei Fehlern `null`. */
-export function useAktion(melde: Melde) {
+export function useAktion(melde: Melde, hooks?: AktionsHooks) {
   const router = useRouter();
+  const hooksRef = useRef(hooks);
+  hooksRef.current = hooks;
   const laufendRef = useRef<Map<string, number>>(new Map());
   const offenRef = useRef(0);
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -52,9 +62,15 @@ export function useAktion(melde: Melde) {
             r.status === 409 && !serverText
               ? "Der Planstand wurde zwischenzeitlich geändert (Versionskonflikt). Bitte die Seite neu laden und die Aktion wiederholen."
               : r.error;
+          if (r.status === 409) {
+            const rawCode = (r.data as { code?: unknown }).code;
+            hooksRef.current?.onKonflikt?.(url, body, typeof rawCode === "string" ? rawCode : undefined);
+            router.refresh();
+          }
           meldeFehler(text);
           return null;
         }
+        hooksRef.current?.onAntwort?.(url, body, r.data);
         if (opts.erfolg) {
           const text = typeof opts.erfolg === "string" ? opts.erfolg : opts.erfolg(r.data);
           const umkehrbar = typeof opts.umkehrbar === "function" ? opts.umkehrbar(r.data) : opts.umkehrbar;
@@ -104,6 +120,8 @@ interface UvKontext {
   ) => void;
   /** Meldet, ob eine geöffnete Schublade ungespeicherte Texteingaben hält (z. B. Kurzbegründung). */
   setzeSchubladeUngespeichert: (offen: boolean) => void;
+  /** Aktuelle laufende Planstand-Version für optimistische Sperren (`erwartete_version`). */
+  aktuellePlanVersion: () => number;
 }
 
 const Kontext = createContext<UvKontext | null>(null);
@@ -128,38 +146,6 @@ export function useUvAktion() {
 
 /** Rechtsbündige Spaltenköpfe für `Tabelle`. */
 export const rechts = (...texte: string[]): Spalte[] => texte.map((text) => [text, "text-right"]);
-
-const MARKENFARBE = {
-  blau: ["bg-blue-100", "text-blue-900"],
-  gruen: ["bg-emerald-100", "text-emerald-900"],
-  gelb: ["bg-amber-100", "text-amber-950"],
-  rot: ["bg-red-100", "text-red-900"],
-  lila: ["bg-purple-100", "text-purple-900"],
-  grau: ["bg-slate-100", "text-slate-700"],
-  matt: ["bg-slate-200", "text-slate-700"],
-  dunkel: ["bg-slate-200", "text-slate-800"],
-};
-
-/** Kleine farbige Kennzeichnung; `form` sind Innenabstand und Schriftschnitt. */
-export function Marke({
-  farbe,
-  form = "px-1.5 py-0.5",
-  abstand = "",
-  children,
-}: {
-  farbe: keyof typeof MARKENFARBE;
-  form?: string;
-  abstand?: string;
-  children: ReactNode;
-}) {
-  const [flaeche, schrift] = MARKENFARBE[farbe];
-  return <span className={`${abstand}rounded ${flaeche} ${form} ${schrift}`}>{children}</span>;
-}
-
-/** Schaltfläche, die kein Formular absendet. */
-export function Knopf(props: ComponentProps<"button">) {
-  return <button type="button" {...props} />;
-}
 
 /** Eingabe in Stunden („25,5“ oder „25.5“) als Hundertstelstunden; NaN bei ungültiger Eingabe. */
 export function stundenAlsCh(eingabe: string): number {
@@ -233,45 +219,6 @@ export function Schublade({
   );
 }
 
-/**
- * Auswahlfeld mit Optionen als `[Wert, Text]`; `leer` ist der Text einer vorangestellten Option ohne Wert.
- * `label` benennt das Feld für Vorleseprogramme, `id` für ein `<label>`.
- */
-export function Auswahl<T extends string>({
-  id,
-  label,
-  leer,
-  wert,
-  onWert,
-  optionen,
-  className = "rounded border border-slate-300 bg-white px-2 py-1",
-}: {
-  id?: string;
-  label?: string;
-  leer?: string;
-  wert: T;
-  onWert: (wert: T) => void;
-  optionen: ReadonlyArray<readonly [T, string]>;
-  className?: string;
-}) {
-  return (
-    <select
-      id={id}
-      aria-label={label}
-      value={wert}
-      onChange={(e) => onWert(e.target.value as T)}
-      className={`min-w-0 max-w-full ${className}`}
-    >
-      {leer && <option value="">{leer}</option>}
-      {optionen.map(([kennung, text]) => (
-        <option key={kennung} value={kennung}>
-          {text}
-        </option>
-      ))}
-    </select>
-  );
-}
-
 /** Knopfleiste, in der genau eine Ansicht aktiv ist; mit `tabs` als Reiterleiste dieses Namens ausgezeichnet. */
 export function Umschalter<T extends string>({
   optionen,
@@ -334,12 +281,12 @@ export function Fachleiste({
         </label>
         <Auswahl
           id={id}
-          wert={fachId}
-          onWert={(neu) => {
-            setFachId(neu);
+          value={fachId}
+          onChange={(e) => {
+            setFachId(e.target.value);
             onWechsel?.();
           }}
-          optionen={ws.faecher.map((f) => [f.fach_id, `${f.kuerzel} – ${f.bezeichnung} (${zusatz(f)})`])}
+          optionen={ws.faecher.map((f) => [f.fach_id, `${f.kuerzel} – ${f.bezeichnung} (${zusatz(f)})`] as const)}
           className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900"
         />
         {hinweis}

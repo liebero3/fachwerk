@@ -15,7 +15,7 @@ import {
   uebernehmeImportPaket,
 } from "@fachwerk/fach";
 import { diagnoseAusDateiNode, extrahiereAusDateiNode } from "./adapters/node-sqlite.ts";
-import { extrahiereAusBytesWasm } from "./adapters/wasm-sqlite.ts";
+import { extrahiereAusBytesWasm, webSha256 } from "./adapters/wasm-sqlite.ts";
 import { mapAnrechnungTopf, stufenAusLehramt } from "./asd.ts";
 import {
   berechneSaltFingerabdruck,
@@ -934,6 +934,32 @@ describe("@fachwerk/svws – Lokaler Extraktor (node:sqlite & SQLite-WASM) + Dur
       expect(runUsage.stderr).toContain("FACHWERK_BF_SALT");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("webSha256 fällt ohne crypto.subtle (Non-Secure-Context) bit-identisch auf Pure-JS sha256Bytes zurück", async () => {
+    const proben = ["", "abc", "Fachwerk-Prüfung äöüß €", "a".repeat(200)];
+    // Normalpfad mit crypto.subtle
+    for (const text of proben) {
+      const erwartet = crypto.createHash("sha256").update(text, "utf-8").digest("hex");
+      expect(await webSha256(text)).toBe(erwartet);
+    }
+    // Non-Secure-Context ohne crypto.subtle
+    const origCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    Object.defineProperty(globalThis, "crypto", {
+      value: { subtle: undefined },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      for (const text of proben) {
+        const erwartet = crypto.createHash("sha256").update(text, "utf-8").digest("hex");
+        expect(await webSha256(text)).toBe(erwartet);
+      }
+    } finally {
+      if (origCryptoDesc) {
+        Object.defineProperty(globalThis, "crypto", origCryptoDesc);
+      }
     }
   });
 });

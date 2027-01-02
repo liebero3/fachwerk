@@ -5,9 +5,9 @@ import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { MehrjahresVorschauDaten } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
-import { ZeilenKnopf } from "@/components/ui-formular";
+import { Auswahl, ZeilenKnopf } from "@/components/ui-formular";
 import { formatiereDatumDe, nameVorname } from "@/lib/anzeige";
-import { Auswahl, rechts } from "../uv/uv-bausteine";
+import { rechts } from "../uv/uv-bausteine";
 
 const ZAHL = "px-3 py-2 text-right font-mono";
 
@@ -88,12 +88,12 @@ export function MehrjahresVorschauPanel({
           <label className="flex items-center gap-2">
             <span className="font-semibold text-slate-700">Prognoseszenario:</span>
             <Auswahl
-              wert={daten.szenario.szenario_id}
-              onWert={onSzenario}
+              value={daten.szenario.szenario_id}
+              onChange={(e) => onSzenario(e.target.value)}
               optionen={(daten.verfuegbare_szenarien.length > 0
                 ? daten.verfuegbare_szenarien
                 : [{ ...daten.szenario, ist_standard: false }]
-              ).map((s) => [s.szenario_id, `${s.bezeichnung}${s.ist_standard ? " (Standard)" : ""}`])}
+              ).map((s) => [s.szenario_id, `${s.bezeichnung}${s.ist_standard ? " (Standard)" : ""}`] as const)}
               className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-900"
             />
           </label>

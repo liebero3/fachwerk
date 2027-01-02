@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { UvWorkspaceDaten } from "@fachwerk/fach";
 import { Rueckmeldung } from "@/components/Rueckmeldung";
+import { Knopf } from "@/components/ui-formular";
 import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
 import { Schritt1Ausgangslage } from "./Schritt1Ausgangslage";
 import { Schritt2Vorbelegung } from "./Schritt2Vorbelegung";
@@ -12,7 +13,7 @@ import { Schritt3Vorlagen, Schritt4Ruecklaeufe } from "./Schritt3Und4Vorlagen";
 import { ABGLEICH_SICHTEN, Schritt5Abgleich } from "./Schritt5Abgleich";
 import { Schritt6AbschlussExport } from "./Schritt6AbschlussExport";
 import { LerngruppenSchublade, UvPersonenSchublade } from "./UvSchubladen";
-import { Knopf, useAktion, UvProvider, type Melde, type UvEntwuerfe } from "./uv-bausteine";
+import { useAktion, UvProvider, type Melde, type UvEntwuerfe } from "./uv-bausteine";
 
 const SCHRITTE = [
   { nr: 1, titel: "Ausgangslage" },
@@ -145,7 +146,26 @@ export function UvWorkspaceClient({
 
   const kannSchreiben = ws.ist_planung && !ws.ist_variante;
   const planId = ws.plan.plan_id;
+  const propVersion = ws.plan.version ?? 1;
   const hatRueckgaengig = ws.hat_rueckgaengig;
+
+  // Laufende Planstand-Version zentral über alle Schritte/Schubladen halten, damit optimistische Sperren
+  // auch vor Abschluss von router.refresh() oder nach Schrittwechsel aktuell bleiben.
+  const planVersionRef = useRef({ planId, version: propVersion });
+  useEffect(() => {
+    if (planVersionRef.current.planId !== planId) {
+      planVersionRef.current = { planId, version: propVersion };
+    } else if (propVersion > planVersionRef.current.version) {
+      planVersionRef.current.version = propVersion;
+    }
+  }, [planId, propVersion]);
+
+  const aktuellePlanVersion = useCallback((): number => {
+    if (planVersionRef.current.planId !== planId) {
+      planVersionRef.current = { planId, version: propVersion };
+    }
+    return Math.max(planVersionRef.current.version, propVersion);
+  }, [planId, propVersion]);
 
   const [entwuerfe, setEntwuerfe] = useState<UvEntwuerfe>({ raster: {}, kuerzel: {} });
   // Entwürfe für bereits abgeschlossene Fächer (oder im Schreibschutz) gelten nicht mehr als offen
@@ -183,7 +203,27 @@ export function UvWorkspaceClient({
   // Aktionsleiste: Rückmeldung, Sicherungspunkt, Variante anlegen, neues Planungsjahr
   const [msg, setMsg] = useState<Parameters<Melde>[0]>(null);
   const schliesseMeldung = useCallback(() => setMsg(null), []);
-  const aktion = useAktion(setMsg);
+  const aktion = useAktion(setMsg, {
+    onAntwort: (url, body, daten) => {
+      if (url !== "/api/uv") return;
+      const bodyPlanId =
+        body && typeof body === "object" && "plan_id" in body ? (body as { plan_id?: unknown }).plan_id : undefined;
+      if (bodyPlanId !== planVersionRef.current.planId) return;
+      const version =
+        daten && typeof daten === "object" && "version" in daten ? (daten as { version?: unknown }).version : undefined;
+      if (typeof version === "number" && Number.isInteger(version) && version >= 1) {
+        planVersionRef.current.version = Math.max(planVersionRef.current.version, version);
+      }
+    },
+    onKonflikt: (url, body, code) => {
+      if (url !== "/api/uv" || code !== "VERSION_KONFLIKT") return;
+      const bodyPlanId =
+        body && typeof body === "object" && "plan_id" in body ? (body as { plan_id?: unknown }).plan_id : undefined;
+      if (bodyPlanId === planVersionRef.current.planId) {
+        planVersionRef.current = { planId, version: propVersion };
+      }
+    },
+  });
   const { busy: busyGlobal, istBusyJetzt, sende } = aktion;
   const [offen, setOffen] = useState({ sicherung: false, variante: false, jahr: false });
   const klappe = (art: keyof typeof offen) => setOffen((alt) => ({ ...alt, [art]: !alt[art] }));
@@ -287,6 +327,7 @@ export function UvWorkspaceClient({
     entwuerfe: entwuerfeAktiv,
     setzeEntwuerfe,
     setzeSchubladeUngespeichert,
+    aktuellePlanVersion,
   };
 
   return (

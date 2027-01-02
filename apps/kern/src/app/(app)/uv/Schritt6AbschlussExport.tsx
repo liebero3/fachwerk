@@ -5,9 +5,10 @@ import Link from "next/link";
 import { formatHours } from "@fachwerk/schema/client";
 import type { UvFassungAenderung } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
-import { ersetzeIsoDatenDe, FACHSTATUS, formatiereDatumDe, formatiereZeitpunktDe, heuteDe, mitKomma } from "@/lib/anzeige";
+import { Auswahl, Knopf, Marke } from "@/components/ui-formular";
+import { ersetzeIsoDatenDe, FACHSTATUS, formatiereDatumDe, formatiereZeitpunktBerlin, heuteDe, mitKomma } from "@/lib/anzeige";
 import { darfVerwerfen } from "@/lib/ungespeichert";
-import { Auswahl, Knopf, Marke, rechts, useUv, useUvAktion } from "./uv-bausteine";
+import { rechts, useUv, useUvAktion } from "./uv-bausteine";
 import { UntisExportKarte } from "./UntisExportKarte";
 
 const fassungsVorschlag = (nummer: number) => `Fassung ${nummer} (${formatiereDatumDe(heuteDe())})`;
@@ -207,13 +208,12 @@ export function Schritt6AbschlussExport() {
               </label>
               <Auswahl
                 id="fassung-diff-select"
-                wert={selectedFassungId}
-                onWert={(fassungId) => void handleLoadDiff(fassungId)}
+                value={selectedFassungId}
+                onChange={(e) => void handleLoadDiff(e.target.value)}
                 leer="— Fassung wählen —"
-                optionen={ws.fassungen.map((vf) => [
-                  vf.fassung_id,
-                  `${vf.bezeichnung} (${formatiereZeitpunktDe(vf.erstellt_am)})`,
-                ])}
+                optionen={ws.fassungen.map(
+                  (vf) => [vf.fassung_id, `${vf.bezeichnung} (${formatiereZeitpunktBerlin(vf.erstellt_am)})`] as const,
+                )}
                 className="rounded border border-slate-300 bg-white px-2.5 py-1"
               />
               {selectedFassungId && (
@@ -242,7 +242,7 @@ export function Schritt6AbschlussExport() {
                           <span className="font-mono font-semibold text-slate-900">{a.fach_kuerzel}</span>{" "}
                           <strong>{a.bezeichnung}</strong> (Jg. {a.jahrgang}): {ersetzeIsoDatenDe(mitKomma(a.detail))}
                         </div>
-                        <Marke farbe="blau" form="px-1.5 py-0.5 text-[10px] font-semibold uppercase">
+                        <Marke farbe="blau" mass="rounded px-1.5 py-0.5 text-[10px] uppercase">
                           {a.typ}
                         </Marke>
                       </li>

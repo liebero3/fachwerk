@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ersetzeIsoDatenDe,
   formatiereDatumDe,
-  formatiereZeitpunktDe,
+  formatiereZeitpunktBerlin,
   formatiereZeitraumDe,
   lerngruppeMitJahrgang,
   mitKomma,
@@ -65,12 +65,17 @@ describe("formatiereZeitraumDe", () => {
   ])("%s bis %s -> %s", (von, bis, erwartet) => expect(formatiereZeitraumDe(von, bis)).toBe(erwartet));
 });
 
-describe("formatiereZeitpunktDe", () => {
-  it("formatiert Datum mit Uhrzeit optional inkl. Sekunden", () => {
-    expect(formatiereZeitpunktDe("2026-12-17T14:30:05Z")).toBe("17.12.2026, 14:30");
-    expect(formatiereZeitpunktDe("2026-12-17T14:30:05Z", true)).toBe("17.12.2026, 14:30:05");
-    expect(formatiereZeitpunktDe("2026-12-17")).toBe("17.12.2026");
-    expect(formatiereZeitpunktDe(null)).toBe("–");
+describe("formatiereZeitpunktBerlin (Re-Export)", () => {
+  it("rechnet UTC-Zeitstempel inkl. Mitternachtswechsel nach Europe/Berlin (MEZ/MESZ) um und unterstützt Sekunden", () => {
+    expect(formatiereZeitpunktBerlin("2026-12-17T23:30:05.000Z")).toBe("18.12.2026, 00:30 Uhr");
+    expect(formatiereZeitpunktBerlin("2026-12-17T23:30:05.000Z", { mitSekunden: true, mitUhr: false })).toBe(
+      "18.12.2026, 00:30:05",
+    );
+    expect(formatiereZeitpunktBerlin("2026-07-31T22:15:09.000Z")).toBe("01.08.2026, 00:15 Uhr");
+    expect(formatiereZeitpunktBerlin("2026-07-31T22:15:09.000Z", { mitSekunden: true })).toBe(
+      "01.08.2026, 00:15:09 Uhr",
+    );
+    expect(formatiereZeitpunktBerlin(null)).toBe("–");
   });
 });
 

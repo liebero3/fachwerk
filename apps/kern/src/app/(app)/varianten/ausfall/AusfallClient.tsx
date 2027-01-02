@@ -130,7 +130,14 @@ export function AusfallClient({
       body: JSON.stringify(body),
       signal,
     });
-    const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+    let data: T & { error?: string };
+    try {
+      data = (await res.json()) as T & { error?: string };
+    } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) throw err;
+      data = {} as T & { error?: string };
+    }
+    if (signal?.aborted) throw new DOMException("Anfrage abgebrochen", "AbortError");
     if (!res.ok) throw new Error(data.error || "Anfrage fehlgeschlagen.");
     return data;
   }
@@ -153,6 +160,7 @@ export function AusfallClient({
     setRechnet(true);
     sende<{ ergebnis: AusfallErgebnis }>({ aktion: "berechnen", ...grundlage, vorgaben }, ctrl.signal)
       .then((d) => {
+        if (ctrl.signal.aborted) return;
         setErgebnis(d.ergebnis);
         setRechnet(false);
       })

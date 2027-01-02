@@ -10,10 +10,11 @@ import type {
   UvLerngruppeZeile,
   UvWorkspaceDaten,
 } from "@fachwerk/fach";
+import { Auswahl, Knopf, Marke } from "@/components/ui-formular";
 import { ersetzeIsoDatenDe, formatiereDatumDe, formatiereZeitraumDe, mitKomma } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { darfVerwerfen, useUngespeichert } from "@/lib/ungespeichert";
-import { Auswahl, Knopf, Marke, Schublade, stundenAlsCh, useUv, useUvAktion } from "./uv-bausteine";
+import { Schublade, stundenAlsCh, useUv, useUvAktion } from "./uv-bausteine";
 import { erlaubterUvZeitraum, uvStartwerte, uvZeitraumSchnellwahl } from "./uv-zeitraum";
 
 const startwerte = uvStartwerte;
@@ -513,15 +514,15 @@ export function LerngruppenSchublade({
                   <span className="font-mono font-semibold text-slate-900">{lk.kuerzel}</span>{" "}
                   <span className="text-slate-700">{lk.name}</span>
                   {lk.ist_platzhalter && (
-                    <Marke farbe="lila" abstand="ml-1 " form="px-1 text-[10px]">N.N.</Marke>
+                    <Marke farbe="lila" mass="ml-1 rounded px-1 text-[10px]" gewicht="">N.N.</Marke>
                   )}
                   {unterrichtetKlasse && (
-                    <Marke farbe="gruen" abstand="ml-1 " form="px-1 text-[10px]">
+                    <Marke farbe="gruen" mass="ml-1 rounded px-1 text-[10px]" gewicht="">
                       unterrichtet Klasse schon
                     </Marke>
                   )}
                   {lk.ruecksprache_hinweis && (
-                    <Marke farbe="matt" abstand="ml-1 " form="px-1 text-[10px]">Rücksprache</Marke>
+                    <Marke farbe="dunkelgrau" mass="ml-1 rounded px-1 text-[10px]" gewicht="">Rücksprache</Marke>
                   )}
                   <div className="text-[10px] text-slate-500">
                     {rang ?? "fachfremd"} · im Fach {formatHours(fachStd)} Std.
@@ -625,11 +626,11 @@ export function LerngruppenSchublade({
             className="w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs"
           />
           <Auswahl
-            label="Partner-Lerngruppe für den Tausch"
-            wert={tauschPartnerId}
-            onWert={setTauschPartnerId}
+            aria-label="Partner-Lerngruppe für den Tausch"
+            value={tauschPartnerId}
+            onChange={(e) => setTauschPartnerId(e.target.value)}
             leer="— Tausch-Lerngruppe wählen —"
-            optionen={tauschKandidaten.map((t) => [t.lerngruppe_id, tauschText(t)])}
+            optionen={tauschKandidaten.map((t) => [t.lerngruppe_id, tauschText(t)] as const)}
             className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs"
           />
           <div className="flex gap-2">
@@ -687,14 +688,14 @@ export function LerngruppenSchublade({
         {darfBearbeiten && (
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <Auswahl
-              label="Zusatzkraft"
-              wert={doppelPersonId}
-              onWert={setDoppelPersonId}
+              aria-label="Zusatzkraft"
+              value={doppelPersonId}
+              onChange={(e) => setDoppelPersonId(e.target.value)}
               leer="+ Zusatzkraft wählen…"
-              optionen={ws.lehrkraefte.map((lk) => [
-                lk.person_id,
-                `${lk.kuerzel} – ${lk.name} (${formatHours(lk.saldo_aktiv_ch, true)} Std.)`,
-              ])}
+              optionen={ws.lehrkraefte.map(
+                (lk) =>
+                  [lk.person_id, `${lk.kuerzel} – ${lk.name} (${formatHours(lk.saldo_aktiv_ch, true)} Std.)`] as const,
+              )}
               className="flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
             />
             <input
@@ -806,15 +807,15 @@ export function UvPersonenSchublade({
 
       {/* Stundenplan-Eckdaten */}
       <div className="flex flex-wrap gap-1.5 text-[11px]">
-        <Marke farbe="grau" form="px-2 py-0.5">
+        <Marke farbe="grau" mass="rounded px-2 py-0.5" gewicht="">
           Korrekturgruppen: <strong>{person.korrekturgruppen}</strong> (Sek II: {person.oberstufen_kurse})
         </Marke>
-        {person.teilzeit && <Marke farbe="blau" form="px-2 py-0.5">Teilzeit</Marke>}
+        {person.teilzeit && <Marke farbe="blau" mass="rounded px-2 py-0.5" gewicht="">Teilzeit</Marke>}
         {person.ruecksprache_hinweis && (
-          <Marke farbe="dunkel" form="px-2 py-0.5 font-medium">Rücksprache (neutraler Hinweis)</Marke>
+          <Marke farbe="dunkelgrau" mass="rounded px-2 py-0.5" gewicht="font-medium">Rücksprache (neutraler Hinweis)</Marke>
         )}
         {person.abgang_voraussichtlich && (
-          <Marke farbe="rot" form="px-2 py-0.5">Abgang: {formatiereDatumDe(person.abgang_voraussichtlich)}</Marke>
+          <Marke farbe="rot" mass="rounded px-2 py-0.5" gewicht="">Abgang: {formatiereDatumDe(person.abgang_voraussichtlich)}</Marke>
         )}
       </div>
 

@@ -57,7 +57,6 @@ export const FACHSTATUS: Record<string, string> = {
 export const heuteDe = () => lokalesDatumDe();
 
 const ISO_DATUM_AM_ANFANG = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/;
-const ISO_ZEIT_NACH_DATUM = /^\d{4}-\d{2}-\d{2}[T\s](\d{2}:\d{2})(?::(\d{2}))?/;
 const ISO_DATUM_IM_TEXT = /(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])/g;
 
 function istKalenderdatum(jahr: number, monat: number, tag: number): boolean {
@@ -95,19 +94,6 @@ export function formatiereZeitraumDe(
   if (start) return `ab ${start}`;
   if (ende) return `bis ${ende}`;
   return "–";
-}
-
-/**
- * Formatiert einen ISO-Zeitstempel mit Datum und Uhrzeit deutsch („17.12.2026, 14:30“).
- * Ohne Uhrzeitanteil entspricht das Ergebnis `formatiereDatumDe`.
- */
-export function formatiereZeitpunktDe(iso: string | null | undefined, mitSekunden = false): string {
-  const datum = formatiereDatumDe(iso);
-  if (!iso || datum === "–" || datum === iso) return datum;
-  const zeit = ISO_ZEIT_NACH_DATUM.exec(iso.trim());
-  if (!zeit) return datum;
-  const uhr = mitSekunden && zeit[2] ? `${zeit[1]}:${zeit[2]}` : zeit[1];
-  return `${datum}, ${uhr}`;
 }
 
 /** Ersetzt alle gültigen ISO-Daten („JJJJ-MM-TT“) in einem Hinweistext durch „TT.MM.JJJJ“. */

@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { formatHours } from "@fachwerk/schema/client";
 import type { UvLehrkraftZeile } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
-import { Auswahl, Fachleiste, Knopf, Marke, rechts, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
-import { stundenAlsCh, umgeschaltet } from "./uv-bausteine";
+import { Auswahl, Knopf, Marke } from "@/components/ui-formular";
+import { Fachleiste, rechts, stundenAlsCh, umgeschaltet, Umschalter, useUv, useUvAktion } from "./uv-bausteine";
 
 const SPALTEN = [
   "Jg.",
@@ -34,7 +34,7 @@ function PersonenOptionen({ label, personen }: { label: string; personen: UvLehr
 }
 
 export function Schritt2Vorbelegung() {
-  const { ws, fachId, kannSchreiben, oeffneLerngruppe, setzeEntwuerfe } = useUv();
+  const { ws, fachId, kannSchreiben, oeffneLerngruppe, setzeEntwuerfe, aktuellePlanVersion } = useUv();
   const [subTab, setSubTab] = useState<"lerngruppen" | "fachrahmen">("lerngruppen");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const { busy, sendeUv } = useUvAktion();
@@ -44,28 +44,6 @@ export function Schritt2Vorbelegung() {
     std: "12",
     tol: "1",
   });
-  const propVersion = ws.plan.version ?? 1;
-  const planVersionRef = useRef({ planId: ws.plan.plan_id, version: propVersion });
-  useEffect(() => {
-    if (planVersionRef.current.planId !== ws.plan.plan_id) {
-      planVersionRef.current = { planId: ws.plan.plan_id, version: propVersion };
-    } else if (propVersion > planVersionRef.current.version) {
-      planVersionRef.current.version = propVersion;
-    }
-  }, [ws.plan.plan_id, propVersion]);
-
-  function aktuellePlanVersion(): number {
-    if (planVersionRef.current.planId !== ws.plan.plan_id) {
-      planVersionRef.current = { planId: ws.plan.plan_id, version: propVersion };
-    }
-    return Math.max(planVersionRef.current.version, propVersion);
-  }
-
-  function merkePlanVersion(version: number | undefined) {
-    if (typeof version === "number" && planVersionRef.current.planId === ws.plan.plan_id) {
-      planVersionRef.current.version = version;
-    }
-  }
 
   const fachLgs = useMemo(
     () => ws.lerngruppen.filter((l) => l.fach_id === fachId),
@@ -124,7 +102,7 @@ export function Schritt2Vorbelegung() {
   async function handleSaveFachrahmen(e: React.FormEvent) {
     e.preventDefault();
     if (!fr.personId || !fachId) return;
-    const daten = await sendeUv<{ version?: number }>(
+    await sendeUv<{ version?: number }>(
       "fachrahmen_speichern",
       {
         person_id: fr.personId,
@@ -136,11 +114,10 @@ export function Schritt2Vorbelegung() {
       },
       { fehler: "Fachrahmen konnte nicht gespeichert werden.", erfolg: "Optionaler Fachrahmen gespeichert." },
     );
-    merkePlanVersion(daten?.version);
   }
 
   async function handleRemoveFachrahmen(personId: string, stufe: string) {
-    const daten = await sendeUv<{ version?: number }>(
+    await sendeUv<{ version?: number }>(
       "fachrahmen_entfernen",
       {
         person_id: personId,
@@ -153,7 +130,6 @@ export function Schritt2Vorbelegung() {
         erfolg: "Fachrahmen-Eintrag entfernt.",
       },
     );
-    merkePlanVersion(daten?.version);
   }
 
   const fachRahmenGefiltert = ws.fachrahmen.filter((fr) => fr.fach_id === fachId);
@@ -167,7 +143,7 @@ export function Schritt2Vorbelegung() {
         zusatz={(f) => `${f.lerngruppen_anzahl} Gruppen · 📌 ${f.vorbelegungen_anzahl}`}
         hinweis={
           fachGesperrt && (
-            <Marke farbe="gruen" form="px-2 py-0.5 text-[11px] font-semibold">🔒 Fach abgeschlossen</Marke>
+            <Marke farbe="gruen" mass="rounded px-2 py-0.5 text-[11px]">🔒 Fach abgeschlossen</Marke>
           )
         }
       >
@@ -248,7 +224,7 @@ export function Schritt2Vorbelegung() {
                         {lg.bezeichnung}
                       </Knopf>
                       {lg.kooperation !== "nein" && (
-                        <Marke farbe="blau" abstand="ml-1.5 " form="px-1 py-0.5 text-[10px]">
+                        <Marke farbe="blau" mass="ml-1.5 rounded px-1 py-0.5 text-[10px]" gewicht="">
                           {lg.kooperation}
                         </Marke>
                       )}
@@ -278,7 +254,7 @@ export function Schritt2Vorbelegung() {
                           <PersonenOptionen label="Alle Lehrkräfte (alphabetisch)" personen={ws.lehrkraefte} />
                         </select>
                       ) : lg.vorbelegung ? (
-                        <Marke farbe="gelb" form="px-1.5 py-0.5 font-mono font-semibold">
+                        <Marke farbe="gelb" mass="rounded px-1.5 py-0.5 font-mono">
                           📌 {lg.vorbelegung.person_kuerzel}
                         </Marke>
                       ) : (
@@ -363,8 +339,8 @@ export function Schritt2Vorbelegung() {
               <div className="min-w-0 max-w-full">
                 <label className="block text-slate-600">Lehrkraft</label>
                 <Auswahl
-                  wert={fr.personId}
-                  onWert={(personId) => setFr({ ...fr, personId })}
+                  value={fr.personId}
+                  onChange={(e) => setFr({ ...fr, personId: e.target.value })}
                   optionen={ws.lehrkraefte.map(personOption)}
                   className="mt-1 rounded border border-slate-300 bg-white px-2 py-1"
                 />
@@ -372,8 +348,8 @@ export function Schritt2Vorbelegung() {
               <div>
                 <label className="block text-slate-600">Stufe</label>
                 <Auswahl
-                  wert={fr.stufe}
-                  onWert={(stufe) => setFr({ ...fr, stufe })}
+                  value={fr.stufe}
+                  onChange={(e) => setFr({ ...fr, stufe: e.target.value as "alle" | "Sek I" | "Sek II" })}
                   optionen={[["alle", "alle"], ["Sek I", "Sek I"], ["Sek II", "Sek II"]]}
                   className="mt-1 rounded border border-slate-300 bg-white px-2 py-1"
                 />

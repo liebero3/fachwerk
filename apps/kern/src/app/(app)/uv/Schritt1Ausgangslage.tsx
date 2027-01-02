@@ -3,8 +3,9 @@
 import { useState } from "react";
 import { formatHours } from "@fachwerk/schema/client";
 import { Tabelle } from "@/components/ui";
+import { Knopf, Marke } from "@/components/ui-formular";
 import { ersetzeIsoDatenDe, formatiereDatumDe, mitKomma } from "@/lib/anzeige";
-import { Knopf, Marke, rechts, stundenAlsCh, umgeschaltet, useUv, useUvAktion } from "./uv-bausteine";
+import { rechts, stundenAlsCh, umgeschaltet, useUv, useUvAktion } from "./uv-bausteine";
 
 /** Kapazität gegen Bedarf eines Halbjahrs; ohne `halbjahr` gibt es kein gekoppeltes Partner-Halbjahr. */
 function Halbjahresbilanz({
@@ -83,7 +84,7 @@ function Veraenderungen({ titel, leer, zeilen }: { titel: string; leer: string; 
               <Knopf onClick={() => oeffnePerson(person.person_id)} className="text-left hover:underline">
                 <span className="font-mono font-semibold text-slate-900">{person.kuerzel}</span> {person.name}
                 {marke && (
-                  <Marke farbe={marke.farbe} abstand="ml-1.5 " form="px-1.5 py-0.5 text-[10px] font-medium">
+                  <Marke farbe={marke.farbe} mass="ml-1.5 rounded px-1.5 py-0.5 text-[10px]" gewicht="font-medium">
                     {marke.text}
                   </Marke>
                 )}

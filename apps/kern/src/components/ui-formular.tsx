@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type {
-  ButtonHTMLAttributes,
+  ComponentProps,
   InputHTMLAttributes,
   ReactNode,
   SelectHTMLAttributes,
@@ -23,7 +23,7 @@ export function Knopf({
   type = "button",
   className,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { art?: keyof typeof KNOPF_ARTEN; mass?: string; zusatz?: string }) {
+}: ComponentProps<"button"> & { art?: keyof typeof KNOPF_ARTEN; mass?: string; zusatz?: string }) {
   const [vorn, hinten] = KNOPF_ARTEN[art];
   const klassen = className ?? `rounded ${vorn} ${mass} ${hinten}${zusatz && ` ${zusatz}`}`;
   return <button type={type} {...rest} className={klassen} />;
@@ -184,6 +184,7 @@ export const FARBE = {
   gelb: "bg-amber-100 text-amber-950",
   gruen: "bg-emerald-100 text-emerald-900",
   blau: "bg-blue-100 text-blue-900",
+  lila: "bg-purple-100 text-purple-900",
   grau: "bg-slate-100 text-slate-700",
   dunkelgrau: "bg-slate-200 text-slate-800",
 } as const;
@@ -195,17 +196,19 @@ export function dringlichkeitFarbe(dringlichkeit: string): Farbe {
   return dringlichkeit === "hoch" ? "rot" : dringlichkeit === "mittel" ? "gelb" : "grau";
 }
 
-/** Statusmarke; `mass` nimmt Abstände und Schriftgröße auf. */
+/** Statusmarke; `mass` nimmt Abstände und Schriftgröße auf, `gewicht` das Schriftgewicht. */
 export function Marke({
   farbe,
   mass = "rounded px-1.5 py-0.5 text-[11px]",
+  gewicht = "font-semibold",
   children,
 }: {
   farbe: Farbe;
   mass?: string;
+  gewicht?: string;
   children: ReactNode;
 }) {
-  return <span className={`${mass} font-semibold ${FARBE[farbe]}`}>{children}</span>;
+  return <span className={`${mass}${gewicht ? ` ${gewicht}` : ""} ${FARBE[farbe]}`}>{children}</span>;
 }
 
 /** Tabellenzeile über alle Spalten, wenn es nichts anzuzeigen gibt. */
@@ -274,7 +277,7 @@ export function ZeilenKnopf({
   className = "text-left font-medium hover:underline",
   children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement>) {
+}: ComponentProps<"button">) {
   return (
     <button type="button" {...rest} className={className}>
       {children}

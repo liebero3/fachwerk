@@ -28,9 +28,11 @@ export function ebenePrio(ebene: string): number {
 
 export type SaldenMap = Map<string, { soll_ch: Centihours; ist_ch: Centihours; saldo_ch: Centihours }>;
 
-/** Übernimmt die genannten Felder unverändert (und in dieser Reihenfolge) in ein neues Objekt. */
+/** Übernimmt genau die genannten Felder in dieser Reihenfolge (Positivliste, nichts anderes wird weitergereicht). */
 export function felder<T extends object, K extends keyof T>(quelle: T, ...namen: K[]): Pick<T, K> {
-  return Object.fromEntries(namen.map((n) => [n, quelle[n]])) as Pick<T, K>;
+  const res = {} as Pick<T, K>;
+  for (const name of namen) res[name] = quelle[name];
+  return res;
 }
 
 export function ladePlanstand(conn: Pick<FachwerkConnection, "db">, planId: string) {

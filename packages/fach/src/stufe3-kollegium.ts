@@ -9,7 +9,9 @@ import {
   lokalesDatumDe,
   neutralisiereAbgangGrund,
 } from "./stufe3-helfer.ts";
-import { addMonthsIso, gruppiere, nachText, PERSON_KURZ, waehle } from "./stufe3-intern.ts";
+import { gruppiere, nachText, PERSON_KURZ } from "./stufe3-intern.ts";
+import { felder } from "./uv-helfer.ts";
+import { addMonthsIso } from "./validierung.ts";
 import type { AufgabeRec, EinsatzRec, KollegiumZeile, PersonKurz, PlanAbzug, ZuteilungRec } from "./types.ts";
 
 export interface BelastungsbilanzZeile
@@ -165,7 +167,7 @@ export function berechneKollegiumStufe3Daten(
         .sort((a, b) => b.anrechnungsstunden_ch - a.anrechnungsstunden_ch || a.bezeichnung.localeCompare(b.bezeichnung, "de"));
 
       return {
-        ...waehle(z, PERSON_KURZ),
+        ...felder(z, ...PERSON_KURZ),
         personalgruppe: z.personalgruppe,
         unterrichtssoll_ch: z.unterrichtssoll_ch,
         unterricht_ist_ch: z.unterricht_ist_ch + z.doppelbesetzung_ch,
@@ -230,7 +232,7 @@ export function berechneKollegiumStufe3Daten(
       hinweis: string | null,
     ) =>
       ungenutzte.push({
-        ...waehle(kz, PERSON_KURZ),
+        ...felder(kz, ...PERSON_KURZ),
         qualifikation_id: q.qualifikation_id,
         qualifikation_bezeichnung: q.bezeichnung,
         qualifikation_art: q.art,
@@ -299,7 +301,7 @@ export function berechneKollegiumStufe3Daten(
     const aufgabenDetails = av.aufgaben
       .filter((a) => wirksameIds.has(a.aufgabe_id))
       .map((a) => ({
-        ...waehle(a, ["aufgabe_id", "bezeichnung", "rolle", "anrechnung_ch"]),
+        ...felder(a, "aufgabe_id", "bezeichnung", "rolle", "anrechnung_ch"),
         weitere_traeger_kuerzel: kuerzelListe(a.weitere_traeger),
         reserve_kuerzel: kuerzelListe(a.qualifizierte_reserve),
         einzelabhaengig_ohne_reserve: a.einzelabhaengig_ohne_reserve,
@@ -308,7 +310,7 @@ export function berechneKollegiumStufe3Daten(
     if (aufgabenDetails.length === 0) continue;
 
     abgangsvorschau.push({
-      ...waehle(kz, PERSON_KURZ),
+      ...felder(kz, ...PERSON_KURZ),
       datum,
       grund: kz.abgang_voraussichtlich ? neutralisiereAbgangGrund(kz.abgang_art) : "Befristung endet",
       sicherheit: kz.abgang_voraussichtlich ? (kz.abgang_sicherheit ?? "angekündigt") : "feststehend",
@@ -333,7 +335,7 @@ export function berechneKollegiumStufe3Daten(
     if (av.datum <= in18Monaten && av.sicherheit !== "rechnerisch") {
       anlaesse.push({
         id: `ga_abg_${av.person_id}`,
-        ...waehle(av, PERSON_KURZ),
+        ...felder(av, ...PERSON_KURZ),
         kategorie: "abgang_uebergabe",
         dringlichkeit: av.einzelabhaengig_ohne_reserve > 0 || av.datum <= in6Monaten ? "hoch" : "mittel",
         titel: `Übergabe klären (${av.aufgaben_anzahl} Aufgabe${av.aufgaben_anzahl === 1 ? "" : "n"})`,
@@ -351,7 +353,7 @@ export function berechneKollegiumStufe3Daten(
     if (bb.aufgaben_ohne_anrechnung >= 3) {
       anlaesse.push({
         id: `ga_bel_${bb.person_id}`,
-        ...waehle(bb, PERSON_KURZ),
+        ...felder(bb, ...PERSON_KURZ),
         kategorie: "aufgabenbuendelung",
         dringlichkeit: "mittel",
         titel: `Hohe Aufgabenbündelung ohne Anrechnung (${bb.aufgaben_ohne_anrechnung} von ${bb.aufgaben_gesamt})`,
@@ -370,7 +372,7 @@ export function berechneKollegiumStufe3Daten(
     if (!p || !a || p.ist_platzhalter) continue;
     anlaesse.push({
       id: `ga_end_${e.einsatz_id}`,
-      ...waehle(p, PERSON_KURZ),
+      ...felder(p, ...PERSON_KURZ),
       kategorie: "wahlamt_befristung",
       dringlichkeit: e.endet_am <= in6Monaten ? "hoch" : "info",
       titel: `Befristeter Einsatz / Wahlamt endet: ${a.bezeichnung}`,
@@ -388,7 +390,7 @@ export function berechneKollegiumStufe3Daten(
     if (!q) continue;
     anlaesse.push({
       id: `ga_nw_${pq.person_id}_${pq.qualifikation_id}_${pq.gueltig_bis}`,
-      ...waehle(kz, PERSON_KURZ),
+      ...felder(kz, ...PERSON_KURZ),
       kategorie: "nachweis_ablauf",
       dringlichkeit: pq.gueltig_bis < heuteIso ? "hoch" : "mittel",
       titel: `Pflichtnachweis ${pq.gueltig_bis < heuteIso ? "abgelaufen" : "läuft bald ab"}: ${q.bezeichnung}`,
@@ -407,7 +409,7 @@ export function berechneKollegiumStufe3Daten(
     if (!kz || kz.ist_platzhalter) continue;
     anlaesse.push({
       id: `ga_rs_${kz.person_id}`,
-      ...waehle(kz, PERSON_KURZ),
+      ...felder(kz, ...PERSON_KURZ),
       kategorie: "ruecksprache_hinweis",
       dringlichkeit: "info",
       titel: `Rücksprache vor neuen Zusatzaufgaben vereinbart`,
@@ -437,7 +439,7 @@ export function berechneKollegiumStufe3Daten(
       const cnt = traegerByAufgabe.get(a.aufgabe_id)?.length ?? 0;
       wunschBedarf.push({
         wunsch_id: w.wunsch_id,
-        ...waehle(p, ["person_id", "kuerzel", "name"]),
+        ...felder(p, "person_id", "kuerzel", "name"),
         aufgabe_id: a.aufgabe_id,
         aufgabe_bezeichnung: a.bezeichnung,
         richtung: w.richtung,

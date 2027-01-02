@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { PortalRueckImportErgebnis, PortalStatusAnsicht } from "@fachwerk/fach";
 import { Meldung, Tabelle } from "@/components/ui";
 import { Knopf, Marke, TextBereich, TextFeld } from "@/components/ui-formular";
-import { formatiereDatumDe, formatiereZeitpunktDe } from "@/lib/anzeige";
+import { formatiereDatumDe, formatiereZeitpunktBerlin } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
 import { useAktion } from "@/lib/formular";
 
@@ -19,7 +19,7 @@ const PORTAL_FELD = {
   rahmen: "block space-y-1",
   className: "w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono",
 };
-const KASTEN = "rounded-lg border border-slate-200 bg-white p-5 space-y-3";
+const KASTEN = "min-w-0 rounded-lg border border-slate-200 bg-white p-5 space-y-3";
 
 /** Schlüsselbündel in der Form, die Kern und Portal austauschen; ohne Schlüssel leer. */
 const buendelText = (keys: Schluessel | null) =>
@@ -270,7 +270,7 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
           wert={`Hin #${status.letzte_hin_nr} · Rück #${status.letzte_rueck_nr}`}
           text={
             status.letzter_export_am
-              ? `Export ${formatiereZeitpunktDe(status.letzter_export_am)}`
+              ? `Export ${formatiereZeitpunktBerlin(status.letzter_export_am)}`
               : "Noch kein Export"
           }
         />
@@ -540,7 +540,7 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
           </div>
         )}
 
-        <div className="max-h-80 overflow-y-auto rounded border border-slate-200">
+        <div className="max-h-80 overflow-auto rounded border border-slate-200">
           <Tabelle
             kopf={["Kürzel", "Name", "OIDC-Status", "Offene Codes", ["Aktion", "text-right"]]}
             kopfClassName="sticky top-0 bg-slate-50 text-slate-600"
@@ -602,27 +602,29 @@ export function PortalSteuerungClient({ initialStatus }: { initialStatus: Portal
         {status.paket_log.length === 0 ? (
           <p className="text-xs text-slate-500">Noch keine Pakete übertragen.</p>
         ) : (
-          <Tabelle
-            kopf={["Zeitpunkt", "Richtung", "Nr.", "Personen", "Weg", "SHA-256 (Präfix)"]}
-            zelle="px-2 py-1.5"
-          >
-            {status.paket_log.map((l) => (
-              <tr key={l.eintrag_id}>
-                <td className="px-2 py-1.5 font-mono text-slate-700">
-                  {formatiereZeitpunktDe(l.zeitpunkt, true)}
-                </td>
-                <td className="px-2 py-1.5">
-                  <Marke farbe={l.richtung === "hin" ? "blau" : "gruen"}>
-                    {l.richtung === "hin" ? "Kern → Portal" : "Portal → Kern"}
-                  </Marke>
-                </td>
-                <td className="px-2 py-1.5 font-mono">#{l.paket_nr}</td>
-                <td className="px-2 py-1.5 font-mono">{l.personen_anzahl}</td>
-                <td className="px-2 py-1.5 text-slate-600">{l.uebertragungsweg}</td>
-                <td className="px-2 py-1.5 font-mono text-slate-500">{l.paket_sha256.slice(0, 14)}…</td>
-              </tr>
-            ))}
-          </Tabelle>
+          <div className="overflow-x-auto max-w-full">
+            <Tabelle
+              kopf={["Zeitpunkt", "Richtung", "Nr.", "Personen", "Weg", "SHA-256 (Präfix)"]}
+              zelle="px-2 py-1.5"
+            >
+              {status.paket_log.map((l) => (
+                <tr key={l.eintrag_id}>
+                  <td className="px-2 py-1.5 font-mono text-slate-700">
+                    {formatiereZeitpunktBerlin(l.zeitpunkt, { mitSekunden: true, mitUhr: false })}
+                  </td>
+                  <td className="px-2 py-1.5">
+                    <Marke farbe={l.richtung === "hin" ? "blau" : "gruen"}>
+                      {l.richtung === "hin" ? "Kern → Portal" : "Portal → Kern"}
+                    </Marke>
+                  </td>
+                  <td className="px-2 py-1.5 font-mono">#{l.paket_nr}</td>
+                  <td className="px-2 py-1.5 font-mono">{l.personen_anzahl}</td>
+                  <td className="px-2 py-1.5 text-slate-600">{l.uebertragungsweg}</td>
+                  <td className="px-2 py-1.5 font-mono text-slate-500">{l.paket_sha256.slice(0, 14)}…</td>
+                </tr>
+              ))}
+            </Tabelle>
+          </div>
         )}
       </div>
     </div>

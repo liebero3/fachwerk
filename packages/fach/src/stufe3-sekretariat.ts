@@ -10,7 +10,6 @@ import {
 } from "@fachwerk/schema";
 import { ermittleAktuellsteNachweise, istFormaleQualifikation, lokalesDatumDe } from "./stufe3-helfer.ts";
 import {
-  addMonthsIso,
   gruppiere,
   ladePerson,
   ladePlan,
@@ -19,9 +18,9 @@ import {
   PERSON_KURZ,
   pruefeDatum,
   schreibe,
-  waehle,
 } from "./stufe3-intern.ts";
-import { Fachfehler } from "./validierung.ts";
+import { felder } from "./uv-helfer.ts";
+import { addMonthsIso, Fachfehler } from "./validierung.ts";
 import type { PersonKurz, PersonRec, PlanAbzug, QualifikationRec, SvwsBerichtigungRec } from "./types.ts";
 
 const GESPERRTE_SEKRETARIAT_QUAL_ARTEN = [
@@ -205,7 +204,7 @@ export function berechneSekretariatWorkspace(
 
     nachweise.push({
       key,
-      ...waehle(p, PERSON_KURZ),
+      ...felder(p, ...PERSON_KURZ),
       personalgruppe: p.personalgruppe,
       qualifikation_id: q.qualifikation_id,
       qualifikation_bezeichnung: q.bezeichnung,
@@ -244,7 +243,7 @@ export function berechneSekretariatWorkspace(
           : p.befristet_bis <= in6Monaten
             ? "bald_ablaufend"
             : "ok";
-      return { ...waehle(p, VERTRAG_FELDER), status };
+      return { ...felder(p, ...VERTRAG_FELDER), status };
     })
     .sort((a, b) => (a.befristet_bis ?? "9999-99-99").localeCompare(b.befristet_bis ?? "9999-99-99") || a.name.localeCompare(b.name, "de"));
 
@@ -252,9 +251,9 @@ export function berechneSekretariatWorkspace(
   const berichtigungen: SekretariatBerichtigungZeile[] = (abzug.svws_berichtigungen ?? [])
     .filter((b) => b.status === "offen" || b.plan_id === null || !plan || b.plan_id === plan.plan_id)
     .map((b) => ({
-      ...waehle(b, ["berichtigung_id", "plan_id", "code", "text_inhalt", "bezug", "quelle"]),
+      ...felder(b, "berichtigung_id", "plan_id", "code", "text_inhalt", "bezug", "quelle"),
       status: b.status === "erledigt" ? ("erledigt" as const) : ("offen" as const),
-      ...waehle(b, ["erstellt_am", "erledigt_am", "erledigt_von", "notiz"]),
+      ...felder(b, "erstellt_am", "erledigt_am", "erledigt_von", "notiz"),
     }));
 
   // P2-21: Rückmeldungen ohne rohen Freitext der Lehrkraft oder interne SL-Antwort im Sekretariat
@@ -301,11 +300,11 @@ export function berechneSekretariatWorkspace(
     berichtigungen,
     personen_optionen: abzug.personen
       .filter((p) => !p.ist_platzhalter)
-      .map((p) => waehle(p, PERSON_KURZ))
+      .map((p) => felder(p, ...PERSON_KURZ))
       .sort(nachText((p) => p.kuerzel)),
     qualifikationen_optionen: abzug.qualifikationen
       .filter((q) => istSekretariatQualifikationErlaubt(q))
-      .map((q) => waehle(q, ["qualifikation_id", "bezeichnung", "art"]))
+      .map((q) => felder(q, "qualifikation_id", "bezeichnung", "art"))
       .sort(nachText((q) => q.bezeichnung)),
   };
 }
@@ -366,7 +365,7 @@ export function trageNeuenNachweisEin(
       );
     }
 
-    const angaben = waehle(params, ["person_id", "qualifikation_id", "erworben_am", "gueltig_bis"]);
+    const angaben = felder(params, "person_id", "qualifikation_id", "erworben_am", "gueltig_bis");
     conn.db
       .insert(person_qualifikation)
       .values({ ...angaben, id: newPqId, nachweis: nachweisText, erfasst_quelle: "Sekretariat", stand })
@@ -420,7 +419,7 @@ export function aktualisiereExternenVertrag(
 
     const neu = { dienstherr, befristet_bis: params.befristet_bis };
     conn.db.update(person).set({ ...neu, stand }).where(eq(person.person_id, params.person_id)).run();
-    const altWerte = waehle(alt, ["dienstherr", "befristet_bis"]);
+    const altWerte = felder(alt, "dienstherr", "befristet_bis");
     protokoll("person", params.person_id, "externer_vertrag_aktualisiert", altWerte, neu);
 
     return { ok: true };

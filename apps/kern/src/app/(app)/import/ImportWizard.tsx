@@ -5,9 +5,10 @@ import { useRouter } from "next/navigation";
 import { formatHours, hasSqliteMagicBytes, type ImportPaketV1 } from "@fachwerk/schema/client";
 import type { PrueflisteErgebnis, RueckkontrolleBericht } from "@fachwerk/fach";
 import { Fehlermeldung, Tabelle } from "@/components/ui";
+import { Auswahl, Knopf } from "@/components/ui-formular";
 import { ersetzeIsoDatenDe, mitKomma } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
-import { Auswahl, Knopf, umgeschaltet } from "../uv/uv-bausteine";
+import { umgeschaltet } from "../uv/uv-bausteine";
 
 type ImportModus = "aktualisieren" | "planung_zu_gueltig" | "rueckkontrolle";
 
@@ -347,12 +348,13 @@ export function ImportWizard({ uebungsmodusAktiv }: { uebungsmodusAktiv: boolean
                 </label>
                 <Auswahl
                   id="uv-plan-select"
-                  wert={uvPlanId}
-                  onWert={(nextId) => {
+                  value={uvPlanId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
                     setUvPlanId(nextId);
                     void runPreview(paket, nextId);
                   }}
-                  optionen={planungsPlaene.map((p) => [p.plan_id, `${p.halbjahr} – ${p.bezeichnung}`])}
+                  optionen={planungsPlaene.map((p) => [p.plan_id, `${p.halbjahr} – ${p.bezeichnung}`] as const)}
                   className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                 />
               </div>

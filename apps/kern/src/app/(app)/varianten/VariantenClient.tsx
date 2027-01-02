@@ -6,9 +6,10 @@ import { useRouter } from "next/navigation";
 import { formatHours } from "@fachwerk/schema/client";
 import type { HalbjahrDiffDaten, VarianteVergleichDaten } from "@fachwerk/fach";
 import { Meldung, Tabelle, type Statusmeldung } from "@/components/ui";
+import { Auswahl, Knopf } from "@/components/ui-formular";
 import { ersetzeIsoDatenDe, formatiereDatumDe, formatiereZeitraumDe, mitKomma } from "@/lib/anzeige";
 import { sendeJson } from "@/lib/api-client";
-import { Auswahl, Knopf, rechts } from "../uv/uv-bausteine";
+import { rechts } from "../uv/uv-bausteine";
 
 interface VarianteOption {
   plan_id: string;
@@ -63,7 +64,7 @@ function HalbjahrDiffBox({ titel, diff }: { titel: string; diff: HalbjahrDiffDat
 
   return (
     <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
-      <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
         <h3 className="text-sm font-semibold text-slate-900">
           {titel} ({diff.halbjahr})
         </h3>
@@ -77,61 +78,65 @@ function HalbjahrDiffBox({ titel, diff }: { titel: string; diff: HalbjahrDiffDat
         <p className="text-xs text-slate-500">Keine Auswirkung in diesem Halbjahr.</p>
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
-          <div>
+          <div className="min-w-0">
             <h4 className={DIFF_TITEL}>Lehrkräfte ({betroffene_personen.length})</h4>
             {betroffene_personen.length === 0 ? (
               <p className="text-xs text-slate-500">Keine geänderten Deputatssalden.</p>
             ) : (
-              <Tabelle
-                zelle="px-2 py-1.5"
-                kopf={["Person", ...rechts("Soll", "Ist alt → neu", "Saldo alt → neu")]}
-              >
-                {betroffene_personen.map((p) => (
-                  <tr key={p.person_id}>
-                    <td className={DIFF_NAME}>
-                      <span className="font-mono font-semibold">{p.kuerzel}</span> {p.name}
-                    </td>
-                    <td className={DIFF_ZAHL}>{formatHours(p.soll_ch)}</td>
-                    <td className={DIFF_ZAHL}>
-                      {formatHours(p.alt_ist_ch)} → <strong>{formatHours(p.neu_ist_ch)}</strong>
-                    </td>
-                    <td className={DIFF_ZAHL}>
-                      {formatHours(p.alt_saldo_ch, true)} →{" "}
-                      <strong
-                        className={
-                          Math.abs(p.neu_saldo_ch) < Math.abs(p.alt_saldo_ch) ? "text-emerald-800" : "text-amber-900"
-                        }
-                      >
-                        {formatHours(p.neu_saldo_ch, true)}
-                      </strong>
-                    </td>
-                  </tr>
-                ))}
-              </Tabelle>
-            )}
-          </div>
-
-          <div className="space-y-3">
-            {betroffene_faecher.length > 0 && (
-              <div>
-                <h4 className={DIFF_TITEL}>Fächer ({betroffene_faecher.length})</h4>
+              <div className="overflow-x-auto">
                 <Tabelle
                   zelle="px-2 py-1.5"
-                  kopf={["Fach / Stufe", ...rechts("Ist alt → neu", "Fachfremd", "Unbesetzt")]}
+                  kopf={["Person", ...rechts("Soll", "Ist alt → neu", "Saldo alt → neu")]}
                 >
-                  {betroffene_faecher.map((f) => (
-                    <tr key={f.aufgabe_id}>
-                      <td className={DIFF_NAME}>{f.fach_bezeichnung} ({f.stufe})</td>
-                      {[
-                        [f.alt_ist_ch, f.neu_ist_ch],
-                        [f.alt_fachfremd_ch, f.neu_fachfremd_ch],
-                        [f.alt_unbesetzt_ch, f.neu_unbesetzt_ch],
-                      ].map(([alt = 0, neu = 0], i) => (
-                        <td key={i} className={DIFF_ZAHL}>{formatHours(alt)} → {formatHours(neu)}</td>
-                      ))}
+                  {betroffene_personen.map((p) => (
+                    <tr key={p.person_id}>
+                      <td className={DIFF_NAME}>
+                        <span className="font-mono font-semibold">{p.kuerzel}</span> {p.name}
+                      </td>
+                      <td className={DIFF_ZAHL}>{formatHours(p.soll_ch)}</td>
+                      <td className={DIFF_ZAHL}>
+                        {formatHours(p.alt_ist_ch)} → <strong>{formatHours(p.neu_ist_ch)}</strong>
+                      </td>
+                      <td className={DIFF_ZAHL}>
+                        {formatHours(p.alt_saldo_ch, true)} →{" "}
+                        <strong
+                          className={
+                            Math.abs(p.neu_saldo_ch) < Math.abs(p.alt_saldo_ch) ? "text-emerald-800" : "text-amber-900"
+                          }
+                        >
+                          {formatHours(p.neu_saldo_ch, true)}
+                        </strong>
+                      </td>
                     </tr>
                   ))}
                 </Tabelle>
+              </div>
+            )}
+          </div>
+
+          <div className="min-w-0 space-y-3">
+            {betroffene_faecher.length > 0 && (
+              <div>
+                <h4 className={DIFF_TITEL}>Fächer ({betroffene_faecher.length})</h4>
+                <div className="overflow-x-auto">
+                  <Tabelle
+                    zelle="px-2 py-1.5"
+                    kopf={["Fach / Stufe", ...rechts("Ist alt → neu", "Fachfremd", "Unbesetzt")]}
+                  >
+                    {betroffene_faecher.map((f) => (
+                      <tr key={f.aufgabe_id}>
+                        <td className={DIFF_NAME}>{f.fach_bezeichnung} ({f.stufe})</td>
+                        {[
+                          [f.alt_ist_ch, f.neu_ist_ch],
+                          [f.alt_fachfremd_ch, f.neu_fachfremd_ch],
+                          [f.alt_unbesetzt_ch, f.neu_unbesetzt_ch],
+                        ].map(([alt = 0, neu = 0], i) => (
+                          <td key={i} className={DIFF_ZAHL}>{formatHours(alt)} → {formatHours(neu)}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </Tabelle>
+                </div>
               </div>
             )}
 
@@ -486,7 +491,9 @@ export function VariantenClient({
                       </td>
                       <td className="px-2.5 py-2 text-slate-600">
                         {d.hauptplan_konflikt ? (
-                          <span className="font-semibold text-red-900">{d.konflikt_text}</span>
+                          <span className="font-semibold text-red-900">
+                            {d.konflikt_text ? ersetzeIsoDatenDe(mitKomma(d.konflikt_text)) : ""}
+                          </span>
                         ) : (
                           (d.begruendung ?? "–")
                         )}
@@ -520,31 +527,34 @@ export function VariantenClient({
                 </div>
                 <div className="grid gap-2 md:grid-cols-4 text-xs">
                   <Auswahl
-                    label="Lerngruppe"
-                    wert={umbesetzung.lgId}
-                    onWert={(lgId) => setze({ lgId })}
-                    optionen={lerngruppen.map((l) => [
-                      l.lerngruppe_id,
-                      `${l.label} (${formatHours(l.wochenstunden_ch)} Std., aktuell: ${l.aktuell_person_kuerzel ?? "unbesetzt"})`,
-                    ])}
+                    aria-label="Lerngruppe"
+                    value={umbesetzung.lgId}
+                    onChange={(e) => setze({ lgId: e.target.value })}
+                    optionen={lerngruppen.map(
+                      (l) =>
+                        [
+                          l.lerngruppe_id,
+                          `${l.label} (${formatHours(l.wochenstunden_ch)} Std., aktuell: ${l.aktuell_person_kuerzel ?? "unbesetzt"})`,
+                        ] as const,
+                    )}
                     className="rounded border border-slate-300 bg-white px-2 py-1.5 md:col-span-2"
                   />
                   <Auswahl
-                    label="Neue Lehrkraft"
-                    wert={umbesetzung.personId}
-                    onWert={(personId) => setze({ personId })}
-                    optionen={personen.map((p) => [p.person_id, `${p.kuerzel} – ${p.name}`])}
+                    aria-label="Neue Lehrkraft"
+                    value={umbesetzung.personId}
+                    onChange={(e) => setze({ personId: e.target.value })}
+                    optionen={personen.map((p) => [p.person_id, `${p.kuerzel} – ${p.name}`] as const)}
                     className="rounded border border-slate-300 bg-white px-2 py-1.5"
                   />
                   <Auswahl
-                    label="Geltungszeitraum der Umbesetzung"
-                    wert={umbesetzung.zeitraum}
-                    onWert={(zeitraum) => setze({ zeitraum })}
+                    aria-label="Geltungszeitraum der Umbesetzung"
+                    value={umbesetzung.zeitraum}
+                    onChange={(e) => setze({ zeitraum: e.target.value as "zuteilung" | "hj1" | "hj2" })}
                     optionen={[
                       [
                         "zuteilung",
                         `Gesamte Zuteilung (${formatiereZeitraumDe(selectedLg?.aktuell_gilt_ab, selectedLg?.aktuell_gilt_bis)})`,
-                      ],
+                      ] as const,
                       ...(hj1Range
                         ? [["hj1", `Nur 1. HJ (${formatiereZeitraumDe(hj1Range.ab, hj1Range.bis)})`] as const]
                         : []),

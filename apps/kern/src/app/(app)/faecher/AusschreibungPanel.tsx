@@ -4,8 +4,9 @@ import type { ReactNode } from "react";
 import { formatHours } from "@fachwerk/schema/client";
 import type { AusschreibungsGrundlagenDaten } from "@fachwerk/fach";
 import { Tabelle } from "@/components/ui";
+import { Knopf, Marke } from "@/components/ui-formular";
 import { formatiereDatumDe } from "@/lib/anzeige";
-import { Knopf, Marke, rechts } from "../uv/uv-bausteine";
+import { rechts } from "../uv/uv-bausteine";
 
 function Kennzahl({
   titel,
@@ -105,7 +106,7 @@ export function AusschreibungPanel({
                     {a.anrechnung_ch > 0 && ` · ${formatHours(a.anrechnung_ch)} Std. Anrechnung`}
                   </div>
                 </div>
-                <Marke farbe="rot" form="px-2 py-0.5 text-[11px] font-semibold">Keine Reserve erfasst</Marke>
+                <Marke farbe="rot" mass="rounded px-2 py-0.5 text-[11px]">Keine Reserve erfasst</Marke>
               </li>
             ))}
           </ul>

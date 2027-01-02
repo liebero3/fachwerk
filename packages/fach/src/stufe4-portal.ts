@@ -48,29 +48,21 @@ import { berechnePersonenblatt } from "./stufe1a.ts";
 import { protokolliere } from "./protokoll.ts";
 import { istFormaleQualifikation, lokalesDatumDe } from "./stufe3-helfer.ts";
 import {
-  addMonthsIso,
   gruppiere,
   ladePlan,
   nachText,
   nichtGefunden,
   PERSON_KURZ,
   schreibe,
-  waehle,
 } from "./stufe3-intern.ts";
 import type { PersonKurz } from "./types.ts";
-import { Fachfehler, istGueltigesIsoDatum } from "./validierung.ts";
+import { felder } from "./uv-helfer.ts";
+import { addDaysIso, addMonthsIso, Fachfehler, istGueltigesIsoDatum } from "./validierung.ts";
 
 export function normalisiereWunschSichtbarkeit(raw: string | null | undefined): WunschSichtbarkeit {
   if (raw === "auch Aufgabenplanung" || raw === "Aufgabenplanung") return "auch Aufgabenplanung";
   if (raw === "auch die eigene Fachschaft" || raw === "Fachschaft") return "auch die eigene Fachschaft";
   return "nur Schulleitung";
-}
-
-function addDaysIso(isoDate: string, days: number): string {
-  const d = new Date(`${isoDate}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return isoDate;
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
 }
 
 /** OIDC-Zuordnung einer Person (höchstens eine Zeile). */
@@ -178,7 +170,7 @@ export async function ladeOderInitialisierePortalVerbindung(
     const portalSign = lies(existing.portal_sign_pub_jwk_json);
     const portalEnc = lies(existing.portal_enc_pub_jwk_json);
     return {
-      ...waehle(existing, ["id", "portal_url", "sync_token"]),
+      ...felder(existing, "id", "portal_url", "sync_token"),
       ...kern,
       portal_sign_pub_jwk: portalSign,
       portal_enc_pub_jwk: portalEnc,
@@ -187,13 +179,11 @@ export async function ladeOderInitialisierePortalVerbindung(
       portal_enc_fingerabdruck:
         existing.portal_enc_fingerabdruck ?? (portalEnc ? berechneJwkFingerabdruck(portalEnc) : null),
       kanal_id: existing.kanal_id ?? (portalSign && portalEnc ? kanalIdFuer(kern, portalSign, portalEnc) : null),
-      ...waehle(existing, [
-        "letzte_hin_nr",
+      ...felder(existing, "letzte_hin_nr",
         "letzte_rueck_nr",
         "letzter_export_am",
         "letzter_import_am",
-        "aktualisiert_am",
-      ]),
+        "aktualisiert_am"),
     };
   }
 
@@ -319,7 +309,7 @@ export async function ladePortalStatus(
     kanal_id: verb.kanal_id,
     kern_public_keys: zeigeSchluessel(verb.kern_sign_jwk, verb.kern_enc_jwk),
     portal_public_keys: portalKeys,
-    ...waehle(verb, ["letzte_hin_nr", "letzte_rueck_nr", "letzter_export_am", "letzter_import_am"]),
+    ...felder(verb, "letzte_hin_nr", "letzte_rueck_nr", "letzter_export_am", "letzter_import_am"),
     selbstauskunft_aktiv: Boolean(einst?.selbstauskunft_aktiv),
     // P2-12: Strikte Fail-Closed-Vorgabe (nie ?? true!)
     uebungsdaten_aktiv: Boolean(einst?.uebungsdaten_aktiv),
@@ -328,7 +318,7 @@ export async function ladePortalStatus(
       const o = oidcByPerson.get(p.person_id);
       const pc = (codesByPerson.get(p.person_id) ?? []).sort((a, b) => a.gueltig_bis.localeCompare(b.gueltig_bis));
       return {
-        ...waehle(p, PERSON_KURZ),
+        ...felder(p, ...PERSON_KURZ),
         oidc_gekoppelt: Boolean(o?.oidc_sub),
         oidc_provider: o?.extern_id ?? null,
         offene_codes: pc.length,
@@ -379,13 +369,11 @@ export async function speicherePortalKonfiguration(
     nextUrl = trimmed ? validierePortalUrl(trimmed) : null;
   }
 
-  let next = waehle(verb, [
-    "portal_sign_pub_jwk",
+  let next = felder(verb, "portal_sign_pub_jwk",
     "portal_enc_pub_jwk",
     "portal_sign_fingerabdruck",
     "portal_enc_fingerabdruck",
-    "kanal_id",
-  ]);
+    "kanal_id");
   let kanalGewechselt = false;
 
   if (params.portal_sign_pub_jwk !== undefined || params.portal_enc_pub_jwk !== undefined) {
@@ -455,7 +443,7 @@ export async function speicherePortalKonfiguration(
         sync_token: nextToken,
         portal_sign_pub_jwk_json: next.portal_sign_pub_jwk ? JSON.stringify(next.portal_sign_pub_jwk) : null,
         portal_enc_pub_jwk_json: next.portal_enc_pub_jwk ? JSON.stringify(next.portal_enc_pub_jwk) : null,
-        ...waehle(next, ["portal_sign_fingerabdruck", "portal_enc_fingerabdruck", "kanal_id"]),
+        ...felder(next, "portal_sign_fingerabdruck", "portal_enc_fingerabdruck", "kanal_id"),
         // P1-3: Bei neuem Schlüsselpaar / neuer Kanal-ID beide Zähler atomar auf 0 zurücksetzen!
         ...(kanalGewechselt ? { letzte_hin_nr: 0, letzte_rueck_nr: 0 } : {}),
         aktualisiert_am: jetzt,
@@ -671,18 +659,18 @@ export async function erzeugePortalHinPaket(
   // Kataloge für Wunsch- & Kenntnis-Auswahl
   const katalogFaecher = abzug.faecher
     .filter((f) => f.aktiv)
-    .map((f) => waehle(f, ["fach_id", "kuerzel", "bezeichnung"]))
+    .map((f) => felder(f, "fach_id", "kuerzel", "bezeichnung"))
     .sort(nachText((f) => f.bezeichnung));
 
   const katalogAufgaben = abzug.aufgaben
     .filter((a) => a.aktiv !== false && a.art !== "Unterricht")
-    .map((a) => waehle(a, ["aufgabe_id", "bezeichnung", "art", "gvp_bereich"]))
+    .map((a) => felder(a, "aufgabe_id", "bezeichnung", "art", "gvp_bereich"))
     .sort(nachText((a) => a.bezeichnung));
 
   // P0-1: Qualifikations-Katalog für Selbstauskunft strikt auf Positivliste begrenzen (KEINE Pflichtnachweise / Lehrbefähigungen!)
   const katalogQualifikationen = abzug.qualifikationen
     .filter((q) => istSelbstauskunftQualifikationArt(q.art))
-    .map((q) => waehle(q, ["qualifikation_id", "bezeichnung", "art", "fach_id", "stufe"]))
+    .map((q) => felder(q, "qualifikation_id", "bezeichnung", "art", "fach_id", "stufe"))
     .sort((a, b) => a.art.localeCompare(b.art, "de") || a.bezeichnung.localeCompare(b.bezeichnung, "de"));
 
   const planungsPlan =
@@ -697,7 +685,7 @@ export async function erzeugePortalHinPaket(
       const a = aufgabeById.get(l.aufgabe_id);
       const f = a?.fach_id ? fachById.get(a.fach_id) : undefined;
       return {
-        ...waehle(l, ["lerngruppe_id", "bezeichnung", "jahrgang"]),
+        ...felder(l, "lerngruppe_id", "bezeichnung", "jahrgang"),
         fach_kuerzel: f?.kuerzel ?? "?",
         kursart: l.kursart,
       };
@@ -711,7 +699,7 @@ export async function erzeugePortalHinPaket(
     const oidcBindung = oidcByPerson.get(p.person_id) ?? null;
     const pCodes = (codesByPerson.get(p.person_id) ?? [])
       .slice(0, 10)
-      .map((c) => waehle(c, ["code_id", "code_salt", "code_hash", "gueltig_bis"]));
+      .map((c) => felder(c, "code_id", "code_salt", "code_hash", "gueltig_bis"));
 
     // P2-11: Im Produktivbetrieb (uebungsdaten_aktiv = false) strenge DMZ-Datenminimierung:
     // Nur gekoppelte Personen oder Personen mit aktivem Kopplungscode ins ausgelagerte Portal exportieren!
@@ -726,16 +714,16 @@ export async function erzeugePortalHinPaket(
       const q = qualById.get(pq.qualifikation_id);
       const f = q?.fach_id ? fachById.get(q.fach_id) : undefined;
       return {
-        ...waehle(pq, ["id", "qualifikation_id"]),
+        ...felder(pq, "id", "qualifikation_id"),
         bezeichnung: q?.bezeichnung ?? pq.qualifikation_id,
         art: q?.art ?? "Qualifikation",
         fach_kuerzel: f?.kuerzel ?? null,
         stufe: q?.stufe ?? null,
-        ...waehle(pq, ["nachweis", "erfasst_quelle"]),
+        ...felder(pq, "nachweis", "erfasst_quelle"),
         sichtbar_fuer: !istFormaleQualifikation(pq)
           ? normalisiereWunschSichtbarkeit(pq.sichtbar_fuer)
           : null,
-        ...waehle(pq, ["erworben_am", "gueltig_bis"]),
+        ...felder(pq, "erworben_am", "gueltig_bis"),
       };
     });
 
@@ -753,45 +741,44 @@ export async function erzeugePortalHinPaket(
         zielLabel = qualById.get(w.qualifikation_id)?.bezeichnung ?? w.qualifikation_id;
       }
       return {
-        ...waehle(w, ["wunsch_id", "fach_id", "aufgabe_id", "lerngruppe_id", "qualifikation_id"]),
+        ...felder(w, "wunsch_id", "fach_id", "aufgabe_id", "lerngruppe_id", "qualifikation_id"),
         ziel_label: zielLabel,
         richtung: ausListe(w.richtung, ["übernehmen", "weiterführen", "abgeben", "fortbilden"], "übernehmen"),
-        ...waehle(w, ["stufe", "jahrgang", "stunden_von_ch", "stunden_bis_ch", "ab_halbjahr"]),
-        ...waehle(w, ["text_inhalt", "erfasst_am", "verfaellt_am"]),
+        ...felder(w, "stufe", "jahrgang", "stunden_von_ch", "stunden_bis_ch", "ab_halbjahr"),
+        ...felder(w, "text_inhalt", "erfasst_am", "verfaellt_am"),
         sichtbar_fuer: normalisiereWunschSichtbarkeit(w.sichtbar_fuer),
       };
     });
 
     const pVereinbarungen = (vereinbarungenByPerson.get(p.person_id) ?? []).map((v) => ({
-      ...waehle(v, ["vereinbarung_id", "aufgabe_id"]),
+      ...felder(v, "vereinbarung_id", "aufgabe_id"),
       aufgabe_bezeichnung: aufgabeById.get(v.aufgabe_id)?.bezeichnung ?? v.aufgabe_id,
-      ...waehle(v, ["ziel", "unterstuetzung", "termin"]),
+      ...felder(v, "ziel", "unterstuetzung", "termin"),
       status: ausListe(v.status, ["offen", "erreicht", "beendet"], "offen"),
-      ...waehle(v, ["gespraech_am", "sl_bestaetigt_am", "lk_bestaetigt_am", "von_beiden_bestaetigt", "ruecksprache_bis"]),
+      ...felder(v, "gespraech_am", "sl_bestaetigt_am", "lk_bestaetigt_am", "von_beiden_bestaetigt", "ruecksprache_bis"),
       inhalt_hash: gueltigerInhaltHash(v),
     }));
 
     const pRueckmeldungen = (rmByPerson.get(p.person_id) ?? [])
       .map((r) => ({
-        ...waehle(r, ["rueckmeldung_id", "bezug_typ", "bezug_id", "text_inhalt"]),
+        ...felder(r, "rueckmeldung_id", "bezug_typ", "bezug_id", "text_inhalt"),
         status: ausListe(
           r.status,
           ["offen", "im_svws_berichtigen", "im_werkzeug_berichtigt", "bestaetigt"],
           "offen",
         ),
-        ...waehle(r, ["antwort_text", "erstellt_am", "erledigt_am"]),
+        ...felder(r, "antwort_text", "erstellt_am", "erledigt_am"),
       }))
       .sort((a, b) => b.erstellt_am.localeCompare(a.erstellt_am));
 
     personenAusschnitte.push({
-      ...waehle(p, PERSON_KURZ),
-      ...waehle(p, ["personalgruppe", "dienstherr", "status", "amt", "befristet_bis"]),
+      ...felder(p, ...PERSON_KURZ),
+      ...felder(p, "personalgruppe", "dienstherr", "status", "amt", "befristet_bis"),
       oidc_bindung: oidcBindung,
       kopplungscodes: pCodes,
       kopfrechnung: blatt.kopfrechnung,
       unterricht: blatt.unterricht.map((u) =>
-        waehle(u, [
-          "lerngruppe_id",
+        felder(u, "lerngruppe_id",
           "bezeichnung",
           "jahrgang",
           "kursart",
@@ -802,13 +789,12 @@ export async function erzeugePortalHinPaket(
           "deputat_stunden_ch",
           "doppelbesetzung",
           "gilt_ab",
-          "gilt_bis",
-        ]),
+          "gilt_bis"),
       ),
       aufgaben: blatt.aufgaben,
       qualifikationen: pQuals,
       geschichte: blatt.geschichte.map((g) =>
-        waehle(g, ["halbjahr", "art", "unterricht_ist_ch", "einsatz_je_fach", "aufgaben"]),
+        felder(g, "halbjahr", "art", "unterricht_ist_ch", "einsatz_je_fach", "aufgaben"),
       ),
       wuensche: pWuensche,
       vereinbarungen: pVereinbarungen,
@@ -847,7 +833,7 @@ export async function erzeugePortalHinPaket(
     schulname: einst?.schulname ?? "Muster-Schule",
     uebungsdaten_aktiv: uebungsdatenAktiv,
     selbstauskunft_aktiv: selbstauskunftAktiv,
-    planstand: waehle(zielPlan, ["plan_id", "halbjahr", "art", "gilt_ab", "gilt_bis"]),
+    planstand: felder(zielPlan, "plan_id", "halbjahr", "art", "gilt_ab", "gilt_bis"),
     kataloge: {
       faecher: katalogFaecher,
       aufgaben: katalogAufgaben,
@@ -1075,7 +1061,7 @@ export async function uebernehmePortalRueckPaket(
       const row = {
         wunsch_id: m.wunsch_id,
         person_id: m.person_id,
-        ...waehle(d, ["fach_id", "aufgabe_id", "lerngruppe_id", "qualifikation_id", "richtung"]),
+        ...felder(d, "fach_id", "aufgabe_id", "lerngruppe_id", "qualifikation_id", "richtung"),
         stufe: d.stufe ?? null,
         jahrgang: d.jahrgang ?? null,
         stunden_von_ch: d.stunden_von_ch ?? null,
@@ -1165,19 +1151,19 @@ export async function uebernehmePortalRueckPaket(
         warnungen.push("Formale Qualifikation darf durch Selbstauskunft nicht überschrieben werden.");
         continue;
       }
-      const felder = {
-        ...waehle(m.daten, ["qualifikation_id", "sichtbar_fuer"]),
+      const eintragWerte = {
+        ...felder(m.daten, "qualifikation_id", "sichtbar_fuer"),
         erworben_am: m.daten.erworben_am ?? null,
         gueltig_bis: m.daten.gueltig_bis ?? null,
         stand: heute,
       };
       if (ex) {
-        conn.db.update(person_qualifikation).set(felder).where(eq(person_qualifikation.id, m.id)).run();
+        conn.db.update(person_qualifikation).set(eintragWerte).where(eq(person_qualifikation.id, m.id)).run();
       } else {
         conn.db
           .insert(person_qualifikation)
           .values({
-            ...felder,
+            ...eintragWerte,
             id: m.id,
             person_id: m.person_id,
             nachweis: "Selbstauskunft",
@@ -1216,7 +1202,7 @@ export async function uebernehmePortalRueckPaket(
       conn.db
         .insert(rueckmeldung)
         .values({
-          ...waehle(r, ["rueckmeldung_id", "person_id", "bezug_typ", "bezug_id", "erstellt_am"]),
+          ...felder(r, "rueckmeldung_id", "person_id", "bezug_typ", "bezug_id", "erstellt_am"),
           text_inhalt: r.text_inhalt.trim(),
           status: "offen",
         })
@@ -1389,11 +1375,11 @@ export function listeVereinbarungenFuerPerson(
     .where(eq(vereinbarung.person_id, personId))
     .all()
     .map((v) => ({
-      ...waehle(v, ["vereinbarung_id", "person_id", "aufgabe_id"]),
+      ...felder(v, "vereinbarung_id", "person_id", "aufgabe_id"),
       aufgabe_bezeichnung: aufgaben.get(v.aufgabe_id) ?? v.aufgabe_id,
-      ...waehle(v, ["ziel", "unterstuetzung", "termin", "status", "gespraech_am"]),
-      ...waehle(v, ["sl_bestaetigt_am", "lk_bestaetigt_am", "von_beiden_bestaetigt", "ruecksprache_bis", "inhalt_hash"]),
-      ...waehle(v, ["herkunft_paket_nr", "herkunft_sign_fingerabdruck", "version"]),
+      ...felder(v, "ziel", "unterstuetzung", "termin", "status", "gespraech_am"),
+      ...felder(v, "sl_bestaetigt_am", "lk_bestaetigt_am", "von_beiden_bestaetigt", "ruecksprache_bis", "inhalt_hash"),
+      ...felder(v, "herkunft_paket_nr", "herkunft_sign_fingerabdruck", "version"),
     }))
     .sort((a, b) => b.gespraech_am.localeCompare(a.gespraech_am));
 }
@@ -1439,7 +1425,7 @@ export function speichereVereinbarung(
   }
 
   const inhalt = {
-    ...waehle(params, ["person_id", "aufgabe_id", "termin", "status", "gespraech_am", "ruecksprache_bis"]),
+    ...felder(params, "person_id", "aufgabe_id", "termin", "status", "gespraech_am", "ruecksprache_bis"),
     ziel,
     unterstuetzung,
   };
@@ -1494,7 +1480,7 @@ export function speichereVereinbarung(
         "vereinbarung",
         alt.vereinbarung_id,
         "vereinbarung_aktualisiert",
-        waehle(alt, ["status", "von_beiden_bestaetigt"]),
+        felder(alt, "status", "von_beiden_bestaetigt"),
         { status: params.status, von_beiden_bestaetigt: nextBeide },
       );
 
@@ -1565,12 +1551,12 @@ export function listeRueckmeldungen(
     .map((r) => {
       const p = personen.get(r.person_id);
       return {
-        ...waehle(r, ["rueckmeldung_id", "person_id"]),
+        ...felder(r, "rueckmeldung_id", "person_id"),
         kuerzel: p?.kuerzel ?? r.person_id,
         name: p?.name ?? r.person_id,
         vorname: p?.vorname ?? "",
-        ...waehle(r, ["bezug_typ", "bezug_id", "text_inhalt", "status"]),
-        ...waehle(r, ["antwort_text", "erstellt_am", "erledigt_am"]),
+        ...felder(r, "bezug_typ", "bezug_id", "text_inhalt", "status"),
+        ...felder(r, "antwort_text", "erstellt_am", "erledigt_am"),
       };
     })
     .sort((a, b) => {
