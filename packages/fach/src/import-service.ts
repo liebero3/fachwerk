@@ -333,6 +333,7 @@ function lesePlanAbzug(db: FachwerkDb): PlanAbzug {
   return {
     planstaende: db.select().from(planstand).all(),
     faecher: db.select().from(fach).all(),
+    fach_extern: db.select().from(fach_extern).all(),
     personen: db.select().from(person).all(),
     kapazitaeten: db.select().from(kapazitaet).all(),
     qualifikationen: db.select().from(qualifikation).all(),

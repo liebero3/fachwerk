@@ -8,6 +8,7 @@ export * from "./ausfall.ts";
 export * from "./stufe2-uv.ts";
 export * from "./stufe2-export.ts";
 export * from "./stufe2-excel.ts";
+export * from "./stufe2b-untis.ts";
 export * from "./stufe3-helfer.ts";
 export * from "./stufe3-gvp.ts";
 export * from "./stufe3-sekretariat.ts";
