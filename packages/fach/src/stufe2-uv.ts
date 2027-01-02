@@ -440,24 +440,26 @@ export function berechneErweiterteUvKonflikte(
       }
     }
 
-    // 🔴 Blocker: Abwesenheit / Ausscheiden
-    if (p?.abgang_voraussichtlich && p.abgang_voraussichtlich < plan.gilt_ab) {
+    // 🔴 Blocker: Abwesenheit / Ausscheiden (rechnerische Altersgrenze gilt nicht als bekannter Abgang)
+    const abgangBekannt =
+      p?.abgang_voraussichtlich && p.abgang_sicherheit !== "rechnerisch" ? p.abgang_voraussichtlich : null;
+    if (abgangBekannt && abgangBekannt < plan.gilt_ab) {
       melde(
         "blocker",
         "PERSON_ABWESEND",
         bezug,
-        `${krz} ist im Zeitraum bereits ausgeschieden (${p.abgang_voraussichtlich}) – eingesetzt in ${lg.bezeichnung} (${f?.kuerzel ?? "?"}).`,
+        `${krz} ist im Zeitraum bereits ausgeschieden (${abgangBekannt}) – eingesetzt in ${lg.bezeichnung} (${f?.kuerzel ?? "?"}).`,
       );
     } else if (
-      p?.abgang_voraussichtlich &&
-      p.abgang_voraussichtlich <= plan.gilt_bis &&
-      z.gilt_bis > p.abgang_voraussichtlich
+      abgangBekannt &&
+      abgangBekannt <= plan.gilt_bis &&
+      z.gilt_bis > abgangBekannt
     ) {
       melde(
         "blocker",
         "PERSON_ABWESEND",
         bezug,
-        `${krz} scheidet im laufenden Halbjahr aus (${p.abgang_voraussichtlich}) – Anschlusszuteilung in ${lg.bezeichnung} fehlt.`,
+        `${krz} scheidet im laufenden Halbjahr aus (${abgangBekannt}) – Anschlusszuteilung in ${lg.bezeichnung} fehlt.`,
       );
     } else if (kap && kap.umfang_ch > 0 && kap.abwesenheit_ch >= kap.umfang_ch) {
       melde("blocker", "PERSON_ABWESEND", bezug, `${krz} ist im Halbjahr vollständig abwesend (${lg.bezeichnung}).`);
