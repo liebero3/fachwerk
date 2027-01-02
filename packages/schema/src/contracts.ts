@@ -147,6 +147,10 @@ export const ImportPaketV1Schema = z.object({
     gilt_bis: z.string(),
   }),
   profil: z.enum(["klassisch", "klassisch+uv"]).default("klassisch"),
+  /** Z3: Verfahren der pseudonymen Teilgruppen-Bloom-Filter (abwärtskompatibel optional). */
+  teilgruppen_bf_version: z.enum(["v0", "hmac-v1"]).optional(),
+  /** Z3: 16-Hex-Fingerabdruck des schulspezifischen Salts bei `hmac-v1` (niemals der Klartext-Salt). */
+  teilgruppen_bf_salt_fingerprint: z.string().regex(/^[0-9a-f]{16}$/).optional(),
   faecher: z.array(ImportFachSchema).max(500),
   personen: z.array(ImportPersonSchema).max(2000),
   kapazitaeten: z.array(ImportKapazitaetSchema).max(4000),
@@ -163,6 +167,21 @@ export const ImportPaketV1Schema = z.object({
     je_lehrer_anrechnung_ch: z.record(z.string(), z.number().int()),
   }),
   warnungen: z.array(ImportWarnungSchema).max(5000),
+}).superRefine((data, ctx) => {
+  if (data.teilgruppen_bf_version === "hmac-v1" && !data.teilgruppen_bf_salt_fingerprint) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["teilgruppen_bf_salt_fingerprint"],
+      message: "Bei teilgruppen_bf_version 'hmac-v1' ist teilgruppen_bf_salt_fingerprint erforderlich.",
+    });
+  }
+  if (data.teilgruppen_bf_version !== "hmac-v1" && data.teilgruppen_bf_salt_fingerprint !== undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["teilgruppen_bf_salt_fingerprint"],
+      message: "teilgruppen_bf_salt_fingerprint darf nur bei teilgruppen_bf_version 'hmac-v1' gesetzt sein.",
+    });
+  }
 });
 
 export type ImportPaketV1 = z.infer<typeof ImportPaketV1Schema>;
