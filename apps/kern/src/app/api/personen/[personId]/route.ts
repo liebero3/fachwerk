@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { ABGANG_SICHERHEITEN } from "@fachwerk/schema";
 import {
   aktualisierePersonPlanungsdaten,
   berechneAbgangsvorschau,
@@ -24,7 +25,7 @@ const personPatchSchema = z.object({
   befristet_bis: isoDateOrNull,
   abgang_voraussichtlich: isoDateOrNull,
   abgang_art: z.string().trim().max(80).nullable(),
-  abgang_sicherheit: z.enum(["feststehend", "angekündigt", "rechnerisch"]).nullable(),
+  abgang_sicherheit: z.enum(ABGANG_SICHERHEITEN).nullable(),
 });
 
 export async function GET(

@@ -46,6 +46,7 @@ import {
   type ImportPaketV1,
   type ImportWarnung,
 } from "@fachwerk/schema";
+import { holeAbzugGepuffert } from "./abzug-puffer.ts";
 import { berechneVereinbarungInhaltHash } from "@fachwerk/portal-paket";
 import { Fachfehler } from "./validierung.ts";
 import type { PlanAbzug } from "./types.ts";
@@ -305,6 +306,10 @@ export interface PrueflisteErgebnis {
 
 /** Lädt den aktuellen SQLite-Bestand als reinen PlanAbzug für die Fachlogik. */
 export function ladePlanAbzugAusDb(db: FachwerkDb): PlanAbzug {
+  return holeAbzugGepuffert(db, lesePlanAbzug);
+}
+
+function lesePlanAbzug(db: FachwerkDb): PlanAbzug {
   const einstellung = db.select().from(schule_einstellung).limit(1).all()[0] ?? null;
   return {
     planstaende: db.select().from(planstand).all(),
