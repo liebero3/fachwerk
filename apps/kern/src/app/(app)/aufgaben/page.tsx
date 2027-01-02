@@ -42,7 +42,7 @@ export default async function AufgabenPage({
   }
 
   const heute = lokalesDatumDe();
-  const workspace = berechneAufgabenGvpWorkspace(abzug, ctx.plan.plan_id, heute);
+  const workspace = berechneAufgabenGvpWorkspace(abzug, ctx.plan.plan_id, heute, { conn: db });
   if (!workspace) {
     return <p className="text-sm text-slate-600">Planstand konnte nicht geladen werden.</p>;
   }

@@ -10,6 +10,7 @@ import {
   withImmediateTransaction,
   type Centihours,
   type FachwerkConnection,
+  type FachwerkDb,
   type ImportPaketV1,
 } from "@fachwerk/schema";
 import { ermittleWirksameZuteilungen, pruefeUnterrichtsQualifikation } from "./abfragen.ts";
@@ -226,12 +227,33 @@ export function erstelleUvFassung(
   };
 }
 
+function holeDb(connOderDb: FachwerkConnection | FachwerkDb): FachwerkDb {
+  return "db" in connOderDb ? connOderDb.db : connOderDb;
+}
+
+/** Lädt das vollständige `abzug_json` einer einzelnen UV-Fassung gezielt aus SQLite (ohne den Planabzug-Cache zu belasten). */
+export function ladeUvFassungAbzug(
+  connOderDb: FachwerkConnection | FachwerkDb,
+  fassungId: string,
+): UvFassungSnapshot | null {
+  const row = holeDb(connOderDb)
+    .select({ abzug_json: uv_fassung.abzug_json })
+    .from(uv_fassung)
+    .where(eq(uv_fassung.fassung_id, fassungId))
+    .all()[0];
+  if (!row) return null;
+  return JSON.parse(row.abzug_json) as UvFassungSnapshot;
+}
+
 /** Berechnet automatisch die Änderungsliste zwischen einer gespeicherten UV-Fassung und dem aktuellen Stand. */
 export function berechneUvFassungsDiff(
   abzug: PlanAbzug,
   planId: string,
   fassungId: string,
   zuteilungenOverride?: ZuteilungRec[],
+  optionen?: {
+    conn?: FachwerkConnection | FachwerkDb;
+  },
 ): {
   fassung_id: string;
   fassung_bezeichnung: string;
@@ -250,7 +272,20 @@ export function berechneUvFassungsDiff(
     );
   }
 
-  const altSnap = JSON.parse(fRow.abzug_json) as UvFassungSnapshot;
+  let altSnap: UvFassungSnapshot | null = null;
+  if (typeof fRow.abzug_json === "string" && fRow.abzug_json.length > 0) {
+    altSnap = JSON.parse(fRow.abzug_json) as UvFassungSnapshot;
+  }
+  if (!altSnap && optionen?.conn) {
+    altSnap = ladeUvFassungAbzug(optionen.conn, fassungId);
+  }
+  if (!altSnap) {
+    throw new Fachfehler(
+      `Abzugsdaten der UV-Fassung ${fassungId} sind nicht geladen (bitte Datenbankverbindung übergeben).`,
+      500,
+      "UV_FASSUNG_ABZUG_FEHLT",
+    );
+  }
   const neuSnap = erstelleUvSnapshot(abzug, planId, "Aktueller Stand", new Date().toISOString(), zuteilungenOverride);
 
   const zSigByLg = (list: UvFassungSnapshot["zuteilungen"] | undefined): Map<string, string> => {
@@ -584,7 +619,11 @@ export interface UebergabelisteDaten {
 export function berechneWeg1Uebergabeliste(
   abzug: PlanAbzug,
   planId: string,
-  optionen?: { seitFassungId?: string | null; zuteilungenOverride?: ZuteilungRec[] },
+  optionen?: {
+    seitFassungId?: string | null;
+    zuteilungenOverride?: ZuteilungRec[];
+    conn?: FachwerkConnection | FachwerkDb;
+  },
 ): UebergabelisteDaten {
   const jetzt = new Date().toISOString();
   const ws = berechneUvWorkspace(abzug, planId, jetzt.slice(0, 10), {
@@ -601,7 +640,9 @@ export function berechneWeg1Uebergabeliste(
   let entfernteLgEintraege: UvFassungSnapshotZeile[] = [];
 
   if (optionen?.seitFassungId) {
-    const diff = berechneUvFassungsDiff(abzug, planId, optionen.seitFassungId, optionen.zuteilungenOverride);
+    const diff = berechneUvFassungsDiff(abzug, planId, optionen.seitFassungId, optionen.zuteilungenOverride, {
+      conn: optionen.conn,
+    });
     deltaMeta = {
       fassung_id: diff.fassung_id,
       bezeichnung: diff.fassung_bezeichnung,

@@ -397,6 +397,7 @@ export async function POST(req: Request) {
           ctx.planId ?? d.plan_id,
           d.fassung_id,
           ctx.zuteilungenOverride,
+          { conn },
         );
         return NextResponse.json({ ok: true, diff });
       }

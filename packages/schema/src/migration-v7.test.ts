@@ -273,6 +273,8 @@ describe("Migration v7: Indizes und Integritätsregeln", () => {
       },
     };
 
+    const migrationsBis7 = SCHEMA_MIGRATIONS.filter((m) => m.version <= 7);
+
     // Fall 1: v7 -> v8 (mit bereits aktiven v7-Triggern)
     const dbV7 = erzeugeV6(path.join(ordner, "v7-zu-v8.sqlite"));
     try {
@@ -280,7 +282,7 @@ describe("Migration v7: Indizes und Integritätsregeln", () => {
         INSERT INTO planstand (plan_id, halbjahr, gilt_ab, gilt_bis, art, bezeichnung, erfasst_quelle, stand)
         VALUES ('2027/28-1', '2027/28-1', '2027-08-01', '2028-01-31', 'Planung', 'Plan', 'Test', '2026-08-01');
       `);
-      expect(runMigrations(dbV7)).toBe(7);
+      expect(runMigrations(dbV7, { migrations: migrationsBis7 })).toBe(7);
 
       // Auf Stand v7 blockiert der v7-Trigger den künftigen Wert 'Entwurf'.
       expect(() => dbV7.exec(`UPDATE planstand SET art = 'Entwurf' WHERE plan_id = '2027/28-1'`)).toThrow(
@@ -289,7 +291,7 @@ describe("Migration v7: Indizes und Integritätsregeln", () => {
 
       // Bei Abbruch in v8 bleiben Daten und v7-Trigger atomar erhalten.
       expect(() =>
-        runMigrations(dbV7, { migrations: [...SCHEMA_MIGRATIONS, mig8Fehler], schema: v8Schema }),
+        runMigrations(dbV7, { migrations: [...migrationsBis7, mig8Fehler], schema: v8Schema }),
       ).toThrow("Simulierter Migrationsfehler");
       expect(getSchemaVersion(dbV7)).toBe(7);
       expect(
@@ -300,7 +302,7 @@ describe("Migration v7: Indizes und Integritätsregeln", () => {
       );
 
       // Erfolgreiche v7 -> v8 Migration entfernt alte Trigger vorab, führt DML-UPDATE aus und legt v8-Trigger an.
-      expect(runMigrations(dbV7, { migrations: [...SCHEMA_MIGRATIONS, mig8], schema: v8Schema })).toBe(8);
+      expect(runMigrations(dbV7, { migrations: [...migrationsBis7, mig8], schema: v8Schema })).toBe(8);
       expect(
         dbV7.prepare(`SELECT art FROM planstand WHERE plan_id = '2027/28-1'`).pluck().get(),
       ).toBe("Entwurf");
@@ -326,7 +328,7 @@ describe("Migration v7: Indizes und Integritätsregeln", () => {
         INSERT INTO planstand (plan_id, halbjahr, gilt_ab, gilt_bis, art, bezeichnung, erfasst_quelle, stand)
         VALUES ('2027/28-1', '2027/28-1', '2027-08-01', '2028-01-31', 'Planung', 'Plan', 'Test', '2026-08-01');
       `);
-      expect(runMigrations(dbSprung, { migrations: [...SCHEMA_MIGRATIONS, mig8], schema: v8Schema })).toBe(8);
+      expect(runMigrations(dbSprung, { migrations: [...migrationsBis7, mig8], schema: v8Schema })).toBe(8);
       expect(
         dbSprung.prepare(`SELECT art FROM planstand WHERE plan_id = '2027/28-1'`).pluck().get(),
       ).toBe("Entwurf");

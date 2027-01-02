@@ -888,6 +888,126 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
       // Migrationen (einschließlich späterer v8+-Datenmigrationen) abgeschlossen sind.
     },
   },
+  {
+    version: 8,
+    name: "008_datenstruktur_haertung_v8",
+    run: (sqlite) => {
+      const zeitpunkt = new Date().toISOString();
+      const protokolliereDuplikat = sqlite.prepare(
+        `INSERT INTO "aenderungsprotokoll"
+           ("log_id", "zeitpunkt", "benutzer_kennung", "tabelle", "datensatz_id", "aktion", "alt_wert_json", "neu_wert_json")
+         VALUES (?, ?, 'System', 'person_extern', 'Migration 008', 'bestandspruefung_duplikat', NULL, ?)`,
+      );
+      const loescheExternRow = sqlite.prepare(`DELETE FROM "person_extern" WHERE rowid = ?`);
+      let dupLaufNr = 0;
+
+      // 1a. Doppelte SVWS-Zuordnungen (quelle = 'SVWS', nicht-leere extern_id) deterministisch bereinigen:
+      // älteste Zuordnung (kleinste rowid, bei Gleichstand person_id) behalten; Person selbst bleibt erhalten.
+      const svwsDoppelte = sqlite
+        .prepare(
+          `SELECT "extern_id"
+           FROM "person_extern"
+           WHERE "quelle" = 'SVWS' AND "extern_id" IS NOT NULL AND "extern_id" <> ''
+           GROUP BY "extern_id"
+           HAVING COUNT(*) > 1
+           ORDER BY "extern_id"`,
+        )
+        .all() as Array<{ extern_id: string }>;
+
+      const selSvwsGruppe = sqlite.prepare(
+        `SELECT rowid AS "rid", "person_id"
+         FROM "person_extern"
+         WHERE "quelle" = 'SVWS' AND "extern_id" = ?
+         ORDER BY rowid ASC, "person_id" ASC`,
+      );
+
+      for (const grp of svwsDoppelte) {
+        const zeilen = selSvwsGruppe.all(grp.extern_id) as Array<{ rid: number; person_id: string }>;
+        if (zeilen.length < 2) continue;
+        const [behalten, ...entfernen] = zeilen;
+        for (const z of entfernen) {
+          loescheExternRow.run(z.rid);
+        }
+        dupLaufNr += 1;
+        protokolliereDuplikat.run(
+          `LOG_Migration_008_DUP_${String(dupLaufNr).padStart(2, "0")}`,
+          zeitpunkt,
+          JSON.stringify({
+            quelle: "SVWS",
+            extern_id: grp.extern_id,
+            behalten_person_id: behalten!.person_id,
+            entfernte_person_ids: entfernen.map((e) => e.person_id),
+          }),
+        );
+      }
+
+      // 1b. Doppelte OIDC-Zuordnungen (quelle = 'OIDC', Paar (extern_id = provider_id, oidc_sub)) deterministisch bereinigen.
+      // Im Protokoll erscheint niemals das rohe oidc_sub, sondern ausschließlich ein gekürzter SHA-256-Hash.
+      const oidcDoppelte = sqlite
+        .prepare(
+          `SELECT "extern_id", "oidc_sub"
+           FROM "person_extern"
+           WHERE "quelle" = 'OIDC'
+             AND "extern_id" IS NOT NULL AND "extern_id" <> ''
+             AND "oidc_sub" IS NOT NULL AND "oidc_sub" <> ''
+           GROUP BY "extern_id", "oidc_sub"
+           HAVING COUNT(*) > 1
+           ORDER BY "extern_id", "oidc_sub"`,
+        )
+        .all() as Array<{ extern_id: string; oidc_sub: string }>;
+
+      const selOidcGruppe = sqlite.prepare(
+        `SELECT rowid AS "rid", "person_id"
+         FROM "person_extern"
+         WHERE "quelle" = 'OIDC' AND "extern_id" = ? AND "oidc_sub" = ?
+         ORDER BY rowid ASC, "person_id" ASC`,
+      );
+
+      for (const grp of oidcDoppelte) {
+        const zeilen = selOidcGruppe.all(grp.extern_id, grp.oidc_sub) as Array<{ rid: number; person_id: string }>;
+        if (zeilen.length < 2) continue;
+        const [behalten, ...entfernen] = zeilen;
+        for (const z of entfernen) {
+          loescheExternRow.run(z.rid);
+        }
+        dupLaufNr += 1;
+        const subHash = crypto.createHash("sha256").update(grp.oidc_sub).digest("hex").slice(0, 16);
+        protokolliereDuplikat.run(
+          `LOG_Migration_008_DUP_${String(dupLaufNr).padStart(2, "0")}`,
+          zeitpunkt,
+          JSON.stringify({
+            quelle: "OIDC",
+            provider_id: grp.extern_id,
+            sub_hash: subHash,
+            behalten_person_id: behalten!.person_id,
+            entfernte_person_ids: entfernen.map((e) => e.person_id),
+          }),
+        );
+      }
+
+      // 1c. Partielle Unique-Indizes für externe Kennungen anlegen
+      sqlite.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS "ux_person_extern_svws"
+          ON "person_extern" ("extern_id")
+          WHERE "quelle" = 'SVWS' AND "extern_id" IS NOT NULL AND "extern_id" <> '';
+        CREATE UNIQUE INDEX IF NOT EXISTS "ux_person_extern_oidc"
+          ON "person_extern" ("extern_id", "oidc_sub")
+          WHERE "quelle" = 'OIDC' AND "extern_id" IS NOT NULL AND "extern_id" <> ''
+            AND "oidc_sub" IS NOT NULL AND "oidc_sub" <> '';
+      `);
+
+      // 2. Vereinheitlichung des Anrechnungstopfs ('zweckgebundene Zuweisung' -> 'zweckgebunden');
+      // die Prüf-Trigger werden zentral am Ende von runMigrations neu angelegt.
+      sqlite.exec(`
+        UPDATE "bedarf"
+        SET "anrechnung_aus" = 'zweckgebunden'
+        WHERE "anrechnung_aus" = 'zweckgebundene Zuweisung';
+        UPDATE "einsatz"
+        SET "anrechnung_aus" = 'zweckgebunden'
+        WHERE "anrechnung_aus" = 'zweckgebundene Zuweisung';
+      `);
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1]!.version;

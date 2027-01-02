@@ -51,6 +51,7 @@ export async function GET(req: Request) {
       fassungId,
       anrechnungAnzeigen,
       heuteIso: lokalesDatumDe(),
+      conn,
     });
 
     if (format === "csv") {
